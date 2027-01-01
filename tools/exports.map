@@ -1,0 +1,3 @@
+/* Hide all internal symbols in libs61launch*.so so nothing leaks into MPC. */
+/* The launcher entrypoint runs via DT_INIT_ARRAY (__attribute__((constructor))). */
+{ local: *; };
