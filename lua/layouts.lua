@@ -24,6 +24,23 @@ layouts.mpc_button = {
     REDO = 6,
     LOOP = 7,
     METRONOME = 8,
+    QUANTIZE = 9,
+    AUTO = 10,
+    TEMPO = 11,
+    SCALE = 12,
+    ARP = 13,
+    FIXED_VEL = 14,
+    SHIFT = 15,
+    BROWSER = 16,
+    PROGRAM_EDIT = 17,
+    MAIN = 18,
+    ERASE = 19,
+    SCENE = 20,
+    PATTERN = 21,
+    INSTANCE = 22,
+    MIDI = 23,
+    MIXER = 24,
+    SETUP = 25,
 }
 
 layouts.track_param = {
@@ -56,6 +73,13 @@ layouts.timeline_flag = {
 layouts.sequence_flag = {
     USED = 1,
     ACTIVE = 2,
+}
+
+layouts.strip_mode = {
+    OFF = 0,
+    ROLL = 1,
+    FADER = 2,
+    SCRUB = 3,
 }
 
 layouts.HELLO = {
@@ -266,6 +290,76 @@ layouts.STATE_SONG = {
     record_sequence_index_offset = 0,
     record_repeat_count_offset = 1,
     bytes_max = 33,
+}
+
+layouts.STATE_CLIP = {
+    id = 40,
+    track_index_offset = 0,
+    clip_row_offset = 1,
+    state_char_offset = 2,
+    color_r_offset = 3,
+    color_g_offset = 4,
+    color_b_offset = 5,
+    name_len_offset = 6,
+    header_bytes = 7,
+    text_bytes_max = 32,
+    bytes_max = 39,
+}
+
+layouts.STATE_KEY_LIGHTS = {
+    id = 41,
+    first_note_offset = 0,
+    mode_offset = 1,
+    count_offset = 2,
+    header_bytes = 3,
+    opaque_bytes_max = 61,
+    bytes_max = 64,
+}
+
+layouts.CMD_STRIP_ACTION = {
+    id = 42,
+    mode_offset = 0,
+    value_offset = 1,
+    pressed_offset = 2,
+    header_bytes = 3,
+    bytes_max = 3,
+}
+
+layouts.CMD_EFFECTS_RPC = {
+    id = 43,
+    op_offset = 0,
+    arg_a_offset = 1,
+    arg_b_offset = 2,
+    header_bytes = 3,
+    bytes_max = 3,
+}
+
+layouts.CMD_WINDOW_ACTION = {
+    id = 44,
+    action_offset = 0,
+    arg_a_offset = 1,
+    arg_b_offset = 3,
+    header_bytes = 5,
+    bytes_max = 5,
+}
+
+layouts.CMD_SELECT_TRACK = {
+    id = 45,
+    track_index_offset = 0,
+    header_bytes = 1,
+    bytes_max = 1,
+}
+
+layouts.STATE_TRACK_META = {
+    id = 46,
+    track_index_offset = 0,
+    color_r_offset = 1,
+    color_g_offset = 2,
+    color_b_offset = 3,
+    header_bytes = 4,
+    pstring_count_max = 2,
+    pstring_bytes_max = 32,
+    bytes_max = 70,
 }
 
 return layouts

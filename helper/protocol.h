@@ -79,7 +79,14 @@ typedef enum {
     MSG_STATE_TIMELINE = 0x24u,
     MSG_STATE_NOTE = 0x25u,
     MSG_STATE_SEQUENCE = 0x26u,
-    MSG_STATE_SONG = 0x27u
+    MSG_STATE_SONG = 0x27u,
+    MSG_STATE_CLIP = 0x28u,
+    MSG_STATE_KEY_LIGHTS = 0x29u,
+    MSG_CMD_STRIP_ACTION = 0x2Au,
+    MSG_CMD_EFFECTS_RPC = 0x2Bu,
+    MSG_CMD_WINDOW_ACTION = 0x2Cu,
+    MSG_CMD_SELECT_TRACK = 0x2Du,
+    MSG_STATE_TRACK_META = 0x2Eu
 } protocol_message_type_t;
 
 size_t protocol_packed_bytes_len(size_t payload_bytes_len);

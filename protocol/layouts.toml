@@ -36,6 +36,23 @@ UNDO = 0x05
 REDO = 0x06
 LOOP = 0x07
 METRONOME = 0x08
+QUANTIZE = 0x09
+AUTO = 0x0A
+TEMPO = 0x0B
+SCALE = 0x0C
+ARP = 0x0D
+FIXED_VEL = 0x0E
+SHIFT = 0x0F
+BROWSER = 0x10
+PROGRAM_EDIT = 0x11
+MAIN = 0x12
+ERASE = 0x13
+SCENE = 0x14
+PATTERN = 0x15
+INSTANCE = 0x16
+MIDI = 0x17
+MIXER = 0x18
+SETUP = 0x19
 
 [enums.track_param]
 VOLUME = 0x01
@@ -63,6 +80,12 @@ PUNCH = 0x02
 [enums.sequence_flag]
 USED = 0x01
 ACTIVE = 0x02
+
+[enums.strip_mode]
+OFF = 0x00
+ROLL = 0x01
+FADER = 0x02
+SCRUB = 0x03
 
 [messages.HELLO]
 id = 0x10
@@ -268,3 +291,72 @@ tail = { kind = "records", count_field = "step_count", max = 16, fields = [
   { name = "sequence_index", type = "u8" },
   { name = "repeat_count", type = "u8" },
 ] }
+
+[messages.STATE_CLIP]
+id = 0x28
+direction = "mpc_to_helper"
+fields = [
+  { name = "track_index", type = "u8" },
+  { name = "clip_row", type = "u8" },
+  { name = "state_char", type = "u8" },
+  { name = "color_r", type = "u8" },
+  { name = "color_g", type = "u8" },
+  { name = "color_b", type = "u8" },
+  { name = "name_len", type = "u8" },
+]
+tail = { kind = "text", length_field = "name_len", max = 32 }
+
+[messages.STATE_KEY_LIGHTS]
+id = 0x29
+direction = "mpc_to_helper"
+fields = [
+  { name = "first_note", type = "u8" },
+  { name = "mode", type = "u8" },
+  { name = "count", type = "u8" },
+]
+tail = { kind = "opaque", max = 61 }
+
+[messages.CMD_STRIP_ACTION]
+id = 0x2A
+direction = "helper_to_mpc"
+fields = [
+  { name = "mode", type = "u8" },
+  { name = "value", type = "u8" },
+  { name = "pressed", type = "u8" },
+]
+
+[messages.CMD_EFFECTS_RPC]
+id = 0x2B
+direction = "helper_to_mpc"
+fields = [
+  { name = "op", type = "u8" },
+  { name = "arg_a", type = "u8" },
+  { name = "arg_b", type = "u8" },
+]
+
+[messages.CMD_WINDOW_ACTION]
+id = 0x2C
+direction = "helper_to_mpc"
+fields = [
+  { name = "action", type = "u8" },
+  { name = "arg_a", type = "u16le" },
+  { name = "arg_b", type = "u16le" },
+]
+
+[messages.CMD_SELECT_TRACK]
+id = 0x2D
+direction = "helper_to_mpc"
+fields = [
+  { name = "track_index", type = "u8" },
+]
+
+[messages.STATE_TRACK_META]
+id = 0x2E
+direction = "mpc_to_helper"
+fields = [
+  { name = "track_index", type = "u8" },
+  { name = "color_r", type = "u8" },
+  { name = "color_g", type = "u8" },
+  { name = "color_b", type = "u8" },
+]
+tail = { kind = "pstrings", count = 2, max = 32 }

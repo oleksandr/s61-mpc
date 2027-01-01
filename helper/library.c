@@ -977,6 +977,7 @@ void find_plugins(void) {
     }
     look_in(DRIVES, look_at_drive);
     look_at_drive(EFFECTS_ROOT "/storage");
+    look_at_drive(EFFECTS_ROOT "/nvme");
     look_at_drive(EFFECTS_ROOT "/sdcard");
     if (effect_count > 1) qsort(effects, (size_t)effect_count, sizeof *effects, by_group);
     if (instrument_count > 1) {

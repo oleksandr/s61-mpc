@@ -326,6 +326,64 @@ static int test_samples(void) {
     return bad;
 }
 
+static int has_instrument(const char *name) {
+    s61_assert(name != NULL);
+    for (int i = 0; i < instrument_count; i++) {
+        if (strcmp(instruments[i].name, name) == 0) return 1;
+    }
+    return 0;
+}
+
+static int has_place_path(const Place *place, const char *suffix) {
+    s61_assert(place != NULL);
+    s61_assert(suffix != NULL);
+    for (int i = 0; i < place->count; i++) {
+        if (strstr(place->folder[i].path, suffix) != NULL) return 1;
+    }
+    return 0;
+}
+
+static int test_nvme_storage(void) {
+    int bad = 0;
+    put_file("root/nvme/Synths/AIR - MPC - Jura/Presets/000-Init.xpl",
+        "<pluginstate>\n  <PLUGIN name=\"Jura\" format=\"MPC\" file=\"MPC:Jura\" "
+        "isInstrument=\"1\" uid=\"61504A75\" manufacturer=\"AIR\"/>\n"
+        "  <state>1.J</state>\n</pluginstate>\n", 0);
+    put_file("root/media/My Content/VST2 Plugins/me - VST - ExtSynth/plugin.json",
+        "{\"name\": \"ExtSynth\", \"manufacturer\": \"me\", "
+        "\"kind\": \"instrument\", \"uid\": \"AcEx\"}", 0);
+    find_plugins();
+    bad += expect("nvme synths and media plugins are both discovered",
+        has_instrument("Jura") && has_instrument("ExtSynth") && has_instrument("TubeSynth"));
+
+    put_file("root/nvme/MPC Documents/Projects/Live3 Song.xpj", "x", 0);
+    put_file("root/media/My Content/External Song.xpj", "x", 0);
+    int listed = send('J', 0) == PROJECTS_THERE;
+    char *all = projects_text();
+    bad += expect("nvme and media projects are discovered together",
+        listed && strstr(all, "/nvme/MPC Documents/Projects/Live3 Song.xpj") != NULL &&
+        strstr(all, "/media/My Content/External Song.xpj") != NULL);
+    lib_free(all);
+
+    int drives_ok = send('S', 0) == FOLDER_THERE;
+    all = lua_text(FOLDER_FILE);
+    bad += expect("nvme appears as Internal SSD alongside media drives",
+        drives_ok && folder_number(all, "Internal SSD") > 0 &&
+        folder_number(all, "My Content") > 0 && folder_number(all, "SD card") > 0);
+    lib_free(all);
+
+    put_file("root/nvme/Expansions/Gen2 Pack/Gen2 Lead.xpm", XML("Keygroup", ""), 0);
+    put_file("root/nvme/MPC Documents/NVMe Patch.xty", "ACVS\n", 1);
+    send('C', 0);
+    send('I', 1);
+    finish();
+    bad += expect("nvme expansions and MPC Documents keygroups are discovered",
+        has_place_path(&places[KEYGROUPS][EXPANSIONS], "/nvme/Expansions/Gen2 Pack") &&
+        has_place_path(&places[KEYGROUPS][MINE], "/nvme/MPC Documents"));
+    send('C', 0);
+    return bad;
+}
+
 int main(void) {
     char folder[] = "/tmp/s61instrumentsXXXXXX";
     int bad = 0;
@@ -834,6 +892,7 @@ int main(void) {
     bad += expect("a scroll bar for a long list", rows == 40 && is(S_FX_ROW, "6") & is(S_FX_LIST + 6, "/Pack 39") & is(S_FX_BAR, "160 33"));
 
     bad += test_samples();
+    bad += test_nvme_storage();
 
     for (int i = 0; i < 2 * KINDS; i++) clear_place(&places[i / 2][i % 2]);
     clear_list(&disks.rows);

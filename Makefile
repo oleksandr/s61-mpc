@@ -31,6 +31,9 @@ lint: ## Run TigerStyle static lint checks on Python, shell, and C sources
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck install.sh uninstall.sh helper/test.sh; \
 	fi
+	@if command -v luac >/dev/null 2>&1; then \
+		luac -p lua/*.lua kompleteKontrolS61.lua kompleteKontrolS61Controls.lua; \
+	fi
 
 test: ## Run all TigerStyle C (ASan/UBSan), PBT, Lua, and Python tests (~11s)
 	$(PYTHON) tools/build.py --tiger-tests-only

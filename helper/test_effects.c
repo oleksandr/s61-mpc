@@ -116,6 +116,59 @@ static int answers_differ(void) {
     return ok;
 }
 
+static int test_nvme_storage(void) {
+    int bad = 0;
+    preset("nvme/Synths/AIR - MPC - AIR NVMe Delay", "000-Init",
+        "name=\"AIR NVMe Delay\" format=\"MPC\" manufacturer=\"AIR\" "
+        "file=\"MPC:AIR NVMe Delay\" uid=\"61504E44\" isInstrument=\"0\"", "2.ND");
+    preset("media/My Content/Synths/AIR - MPC - AIR Ext Filter", "000-Init",
+        "name=\"AIR Ext Filter\" format=\"MPC\" manufacturer=\"AIR\" "
+        "file=\"MPC:AIR Ext Filter\" uid=\"61504546\" isInstrument=\"0\"", "2.EF");
+    put_file("root/nvme/VST2 Plugins/me - VST - NvmeVerb/plugin.json",
+        "{\"name\": \"NvmeVerb\", \"manufacturer\": \"me\", "
+        "\"kind\": \"effect\", \"uid\": \"AcNv\"}", 0);
+    find_effects();
+    bad += expect("nvme synths and plugins are discovered alongside media",
+        find_effect("AIR NVMe Delay", 0x61504E44u) >= 0 &&
+        find_effect("NvmeVerb", 0x41634E76u) >= 0 &&
+        find_effect("AIR Ext Filter", 0x61504546u) >= 0 &&
+        find_effect("AIR Reverb", 0x61465276u) >= 0);
+
+    mkdir("root/nvme", 0700);
+    mkdir("root/nvme/MPC Documents", 0700);
+    mkdir("root/media/acvs-content", 0700);
+    mkdir("root/media/acvs-content/MPC Documents", 0700);
+    int saw_nvme = 0, saw_gen1 = 0;
+    char path[PATH_MAX];
+    for (int n = 0; n < RACKS_FOLDERS_MAX && racks_folder(n, path); n++) {
+        if (strcmp(path, "root/nvme/MPC Documents/FX Racks") == 0) saw_nvme = 1;
+        if (strcmp(path, "root/media/acvs-content/MPC Documents/FX Racks") == 0) saw_gen1 = 1;
+    }
+    bad += expect("racks_folder finds both nvme and gen1 acvs-content", saw_nvme && saw_gen1);
+
+    const char *nvme_rack = "root/nvme/MPC Documents/FX Racks/" PAD_RACK;
+    const char *gen1_rack = "root/media/acvs-content/MPC Documents/FX Racks/" PAD_RACK;
+    const char *track = "ACVS\n3.11.0.12\nSerialisableTrackData\njson\nLinux\n"
+        "{\"data\": {\"program\": {\"drum\": {\"instruments\": ["
+        "{\"layersv\": [], \"mixable\": {\"sends\": [], \"inserts\": "
+        "{\"insertsEnabled\": true, \"effects\": ["
+        ONE("2", "AIR Reverb", "1631998582", "Room-Tight", "false")
+        "]}}}]}}}}";
+    put_file(TRACK, track, 1);
+    int ok = send('D', 0, 0) == EFFECTS_SOUND && send('Z', 0, 0) == EFFECTS_PAD_SHOWN;
+    send('K', 2, 1);
+    ok = ok && send('G', 0, 0) == EFFECTS_LOAD &&
+         access(nvme_rack, F_OK) == 0 && access(gen1_rack, F_OK) == 0;
+    ok = ok && send('Z', -1, 0) == 0 &&
+         access(nvme_rack, F_OK) != 0 && access(gen1_rack, F_OK) != 0;
+    bad += expect("pad racks write to and clean up nvme alongside gen1", ok);
+
+    send('X', 0, 0);
+    if (system("rm -r root/nvme root/media") != 0) return bad + 1;
+    find_effects();
+    return bad;
+}
+
 int main(void) {
     char folder[] = "/tmp/s61effectsXXXXXX";
     int bad = 0;
@@ -439,6 +492,8 @@ int main(void) {
     bad += expect("the columns of the MPC's mixer", tells);
 
     bad += expect("the layer on the MPC's SAMPLES page", send('Q', 0, 0) == EFFECTS_LAYER + 9);
+
+    bad += test_nvme_storage();
 
     // The thread and its answers.
     bad += expect("it starts", effects_start());

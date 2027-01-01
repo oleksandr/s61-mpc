@@ -64,6 +64,13 @@ protocol.MSG_STATE_TIMELINE = 0x24
 protocol.MSG_STATE_NOTE = 0x25
 protocol.MSG_STATE_SEQUENCE = 0x26
 protocol.MSG_STATE_SONG = 0x27
+protocol.MSG_STATE_CLIP = 0x28
+protocol.MSG_STATE_KEY_LIGHTS = 0x29
+protocol.MSG_CMD_STRIP_ACTION = 0x2A
+protocol.MSG_CMD_EFFECTS_RPC = 0x2B
+protocol.MSG_CMD_WINDOW_ACTION = 0x2C
+protocol.MSG_CMD_SELECT_TRACK = 0x2D
+protocol.MSG_STATE_TRACK_META = 0x2E
 
 -- Operational error codes.
 protocol.ERR_BAD_TYPE = "bad_type"

@@ -8,7 +8,9 @@ import io
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -198,6 +200,94 @@ class TestHelperSourcesAndExportsMap(unittest.TestCase):
     def test_exports_map_hides_all_symbols(self) -> None:
         content = build.EXPORTS_MAP_PATH.read_text(encoding="utf-8")
         self.assertIn("{ local: *; };", content)
+
+
+class TestBuildHelperBinary(unittest.TestCase):
+    """Tests for build._build_helper_binary() compilation and linking behavior."""
+
+    def test_screens_compiled_separately_at_o3_and_linked_once(self) -> None:
+        recorded_argvs: list[list[str]] = []
+
+        def fake_run_command(
+            argv: Sequence[str],
+            *,
+            timeout_seconds: int,
+            verbose: bool,
+            cwd: Path | None = None,
+        ) -> build.CommandResult:
+            del timeout_seconds, verbose, cwd
+            recorded_argvs.append(list(argv))
+            return build.CommandResult(returncode=0, output="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper_dir = root / "helper"
+            out_dir = root / "out"
+            alsa_include_root = root / "alsa_include"
+            spec = build.TARGET_SPECS["arm32"]
+
+            with mock.patch.object(build, "_run_command", side_effect=fake_run_command):
+                build._build_helper_binary(
+                    spec=spec,
+                    compiler_cmd=["zig", "cc"],
+                    common_cflags=["-std=c11", "-O2"],
+                    helper_dir=helper_dir,
+                    out_dir=out_dir,
+                    alsa_include_root=alsa_include_root,
+                    verbose=False,
+                )
+
+            self.assertEqual(len(recorded_argvs), 2)
+            screens_cmd, link_cmd = recorded_argvs
+            expected_screens_c = str(helper_dir / "screens.c")
+            expected_screens_obj = str(alsa_include_root / f"screens_{spec.name}.o")
+            expected_out = str(out_dir / spec.helper_name)
+
+            self.assertIn("-O3", screens_cmd)
+            self.assertGreater(screens_cmd.index("-O3"), screens_cmd.index("-O2"))
+            self.assertIn("-c", screens_cmd)
+            self.assertIn(expected_screens_c, screens_cmd)
+            self.assertEqual(screens_cmd[-2:], ["-o", expected_screens_obj])
+
+            self.assertIn(expected_screens_obj, link_cmd)
+            self.assertIn(expected_out, link_cmd)
+            self.assertNotIn(expected_screens_c, link_cmd)
+            self.assertFalse(any(arg.endswith("screens.c") for arg in link_cmd))
+            for rel_src in build.HELPER_SOURCES:
+                if rel_src != "screens.c":
+                    self.assertIn(str(helper_dir / rel_src), link_cmd)
+
+    def test_screens_compile_failure_raises_before_link(self) -> None:
+        recorded_argvs: list[list[str]] = []
+
+        def fake_run_command(
+            argv: Sequence[str],
+            *,
+            timeout_seconds: int,
+            verbose: bool,
+            cwd: Path | None = None,
+        ) -> build.CommandResult:
+            del timeout_seconds, verbose, cwd
+            recorded_argvs.append(list(argv))
+            return build.CommandResult(returncode=1, output="screens.c error")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = build.TARGET_SPECS["arm32"]
+            with (
+                mock.patch.object(build, "_run_command", side_effect=fake_run_command),
+                self.assertRaises(build.BuildError),
+            ):
+                build._build_helper_binary(
+                    spec=spec,
+                    compiler_cmd=["zig", "cc"],
+                    common_cflags=["-std=c11", "-O2"],
+                    helper_dir=root / "helper",
+                    out_dir=root / "out",
+                    alsa_include_root=root / "alsa_include",
+                    verbose=False,
+                )
+            self.assertEqual(len(recorded_argvs), 1)
 
 
 class TestCliValidation(unittest.TestCase):
