@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -246,13 +248,17 @@ class TestCliValidation(unittest.TestCase):
         self.assertTrue(cfg.verbose)
 
     def test_cli_rejects_invalid_target_and_toolchain(self) -> None:
-        with self.assertRaises(SystemExit) as ctx_target:
+        err_target = io.StringIO()
+        with contextlib.redirect_stderr(err_target), self.assertRaises(SystemExit) as ctx_target:
             build.parse_cli_args(["--target", "mips"])
         self.assertEqual(ctx_target.exception.code, 2)
+        self.assertIn("invalid choice: 'mips'", err_target.getvalue())
 
-        with self.assertRaises(SystemExit) as ctx_tool:
+        err_tool = io.StringIO()
+        with contextlib.redirect_stderr(err_tool), self.assertRaises(SystemExit) as ctx_tool:
             build.parse_cli_args(["--toolchain", "clang"])
         self.assertEqual(ctx_tool.exception.code, 2)
+        self.assertIn("invalid choice: 'clang'", err_tool.getvalue())
 
     def test_resolve_targets_positive_and_negative(self) -> None:
         self.assertEqual(build.resolve_targets("all"), ("arm32", "arm64"))
@@ -357,9 +363,11 @@ class TestBundleLua(unittest.TestCase):
         cfg = bundle_lua.parse_cli_args(["--out", "/tmp/out.lua", "--check"])
         self.assertEqual(cfg.out_path, Path("/tmp/out.lua"))
         self.assertTrue(cfg.check)
-        with self.assertRaises(SystemExit) as ctx:
+        err_timeout = io.StringIO()
+        with contextlib.redirect_stderr(err_timeout), self.assertRaises(SystemExit) as ctx:
             bundle_lua.parse_cli_args(["--timeout-seconds", "0"])
         self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("--timeout-seconds must be positive", err_timeout.getvalue())
 
 
 if __name__ == "__main__":
