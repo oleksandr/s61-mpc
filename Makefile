@@ -6,7 +6,7 @@ PYTHON    ?= python3
 TOOLCHAIN ?= zig
 HOST      ?= mpc.local
 OUT_DIR   ?= helper/out
-BUNDLE    ?= build/s61_bundle.lua
+BUNDLE    ?= kompleteKontrolS61Controls.lua
 
 .PHONY: help test test-legacy test-all build build-native build-arm32 build-arm64 \
         verify bundle-lua discover probe-abi deploy deploy-dry manual manual-html clean

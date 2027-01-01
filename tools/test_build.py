@@ -137,7 +137,7 @@ class TestElfParsingAndVerification(unittest.TestCase):
             size_bytes=4096,
             elf_class="ELF32",
             elf_machine="ARM",
-            needed_libs=("libasound.so.2", "libm.so.6", "libc.so.6"),
+            needed_libs=("libm.so.6", "libc.so.6"),
             glibc_versions=("2.4", "2.28", "2.31"),
             glibc_version_max="2.31",
             tool_available=True,
@@ -147,7 +147,7 @@ class TestElfParsingAndVerification(unittest.TestCase):
                 report=good,
                 expected_class="ELF32",
                 expected_machine="ARM",
-                required_needed=("libasound.so.2", "libc.so.6"),
+                required_needed=("libc.so.6", "libm.so.6"),
                 forbidden_needed=(),
                 glibc_version_max_allowed=(2, 31),
             ),
@@ -175,31 +175,24 @@ class TestElfParsingAndVerification(unittest.TestCase):
         self.assertEqual(len(errors), 5)
 
 
-class TestAlsaStubAndExportsMap(unittest.TestCase):
-    """Tests for ALSA stub generation and exports.map binary hygiene."""
+class TestHelperSourcesAndExportsMap(unittest.TestCase):
+    """Tests for HELPER_SOURCES completeness and exports.map binary hygiene."""
 
-    def test_generate_alsa_stub_source_contains_all_symbols(self) -> None:
-        source = build.generate_alsa_stub_source(build.ALSA_STUB_SYMBOLS)
-        for symbol in build.ALSA_STUB_SYMBOLS:
-            self.assertIn(f"int {symbol}(void) {{ return 0; }}", source)
-
-    def test_generate_alsa_stub_map_contains_version_node(self) -> None:
-        version_map = build.generate_alsa_stub_map(build.ALSA_STUB_SYMBOLS)
-        self.assertIn("ALSA_0.9 {", version_map)
-        self.assertIn("local:", version_map)
-        self.assertIn("*;", version_map)
-        for symbol in build.ALSA_STUB_SYMBOLS:
-            self.assertIn(f"{symbol};", version_map)
-
-    def test_generate_alsa_stub_rejects_empty_and_invalid_symbols(self) -> None:
-        with self.assertRaises(build.InvariantError):
-            build.generate_alsa_stub_source(())
-        with self.assertRaises(build.InvariantError):
-            build.generate_alsa_stub_map(())
-        with self.assertRaises(build.InvariantError):
-            build.generate_alsa_stub_source(("not_alsa_sym",))
-        with self.assertRaises(build.InvariantError):
-            build.generate_alsa_stub_map(("snd_seq_open; system(0)",))
+    def test_helper_sources_include_native_engine_and_exist(self) -> None:
+        expected_engine = (
+            "protocol.c",
+            "transport_alsa.c",
+            "app/app_options.c",
+            "app/app_lights.c",
+            "app/app_controller.c",
+            "app/app_pages_sound.c",
+            "app/app_pages_arrange.c",
+            "app/app_daemon.c",
+        )
+        for rel_path in expected_engine:
+            self.assertIn(rel_path, build.HELPER_SOURCES)
+        for rel_path in build.HELPER_SOURCES:
+            self.assertTrue((build.HELPER_DIR / rel_path).is_file(), f"missing {rel_path}")
 
     def test_exports_map_hides_all_symbols(self) -> None:
         content = build.EXPORTS_MAP_PATH.read_text(encoding="utf-8")
@@ -214,8 +207,6 @@ class TestCliValidation(unittest.TestCase):
         self.assertEqual(cfg.target, "all")
         self.assertEqual(cfg.toolchain, "zig")
         self.assertEqual(cfg.out_dir, build.DEFAULT_OUT_DIR)
-        self.assertIsNone(cfg.gen1_libdir)
-        self.assertIsNone(cfg.gen2_libdir)
         self.assertFalse(cfg.run_tests)
         self.assertFalse(cfg.tiger_tests_only)
         self.assertFalse(cfg.verify_only)
@@ -230,8 +221,6 @@ class TestCliValidation(unittest.TestCase):
                 "gcc",
                 "--out-dir",
                 "/tmp/custom-out",
-                "--gen1-libdir",
-                "/tmp/gen1",
                 "--verify-only",
                 "--test",
                 "--tiger-tests-only",
@@ -241,7 +230,6 @@ class TestCliValidation(unittest.TestCase):
         self.assertEqual(cfg.target, "arm32")
         self.assertEqual(cfg.toolchain, "gcc")
         self.assertEqual(cfg.out_dir, Path("/tmp/custom-out"))
-        self.assertEqual(cfg.gen1_libdir, Path("/tmp/gen1"))
         self.assertTrue(cfg.verify_only)
         self.assertTrue(cfg.run_tests)
         self.assertTrue(cfg.tiger_tests_only)
@@ -267,18 +255,6 @@ class TestCliValidation(unittest.TestCase):
         self.assertEqual(build.resolve_targets("native"), ("native",))
         with self.assertRaises(build.InvariantError):
             build.resolve_targets("riscv64")
-
-    def test_resolve_alsa_libdir_rejects_missing_override_so(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            empty_dir = Path(tmp)
-            cfg = build.parse_cli_args(["--target", "arm32", "--gen1-libdir", str(empty_dir)])
-            with self.assertRaises(build.BuildError):
-                build._resolve_alsa_libdir(
-                    spec=build.TARGET_SPECS["arm32"],
-                    config=cfg,
-                    compiler_cmd=["gcc"],
-                    temp_dir=empty_dir,
-                )
 
     def test_tiger_tests_only_flag_and_strict_flags(self) -> None:
         cfg = build.parse_cli_args(["--tiger-tests-only"])

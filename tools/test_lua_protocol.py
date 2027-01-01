@@ -23,6 +23,7 @@ LUA_FILES: Final[tuple[Path, ...]] = (
     LUA_DIR / "protocol.lua",
     LUA_DIR / "transport_midi.lua",
     LUA_DIR / "mpc_adapter.lua",
+    REPO_ROOT / "kompleteKontrolS61.lua",
 )
 
 SYSEX_START: Final[int] = 0xF0
@@ -293,6 +294,46 @@ assert(calls[4] == "Clip:2:3", "expected Clip:2:3")
 assert(calls[5] == "QLink2:-3:true", "expected QLink2:-3:true")
 
 assert(tr2:handle_sysex(assert(protocol.sysex_encode(protocol.MSG_CMD_ROTATE_QLINK, "\\x02"))))
+
+-- Lifecycle hooks (attach_mpc_hooks) positive and negative space.
+local hook_sent = {}
+local hook_timer_ms = nil
+local hook_timer_stopped = false
+local mock_globals = {
+    mpc = mock_mpc,
+    midiOut = {
+        SendMIDISysex = function(body, port)
+            hook_sent[#hook_sent + 1] = { body = body, port = port }
+        end,
+    },
+    timer = {
+        Start = function(ms) hook_timer_ms = ms end,
+        Stop = function() hook_timer_stopped = true end,
+    },
+}
+mpc_adapter.attach_mpc_hooks(mock_globals, "0.9.2")
+assert(mock_globals.setup.version == "0.9.2", "hook setup.version mismatch")
+local ok_not_loaded, err_not_loaded = mock_globals.HandleMIDISysex(0, "abc")
+assert(not ok_not_loaded and err_not_loaded == "not_loaded", "expected not_loaded before OnLoad")
+
+local ok_hook_load, err_hook_load = mock_globals.OnLoad()
+assert(ok_hook_load and err_hook_load == nil, "hook OnLoad failed")
+assert(hook_timer_ms == 40, "hook timer interval mismatch")
+assert(#hook_sent == 1 and hook_sent[1].port == 0, "hook MSG_HELLO mismatch")
+
+assert(mock_globals.HandleTimer() == 2 and #hook_sent == 3, "hook first timer tick mismatch")
+assert(mock_globals.HandleTimer() == 0 and #hook_sent == 3, "hook unchanged timer tick mismatch")
+mock_track0.Mute.value = false
+assert(mock_globals.HandleTimer() == 1 and #hook_sent == 4, "hook track delta mismatch")
+
+local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
+assert(mock_globals.HandleMIDISysex(stripped_ping), "1-arg stripped HandleMIDISysex failed")
+assert(#hook_sent == 5, "expected pong for 1-arg stripped sysex")
+assert(mock_globals.HandleMIDISysex(0, ping_frame), "2-arg framed HandleMIDISysex failed")
+assert(#hook_sent == 6, "expected pong for 2-arg framed sysex")
+
+mock_globals.OnUnload()
+assert(hook_timer_stopped == true, "hook OnUnload did not stop timer")
 print("LUA_ALL_TESTS_PASSED")
 """
 

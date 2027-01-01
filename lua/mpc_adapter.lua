@@ -1,20 +1,23 @@
 -- Thin MPC OS 3.11 API adapter for s61-mpc (Lua 5.4).
 -- Strictly bridges transport messages to mpc.* API calls with zero UI state machine logic.
 
-local function load_protocol()
-    local ok, mod = pcall(require, "protocol")
+local function load_module(short_name, fallback_name)
+    local ok, mod = pcall(require, short_name)
     if ok then
         return mod
     end
-    return require("lua.protocol")
+    return require(fallback_name)
 end
 
-local protocol = load_protocol()
+local protocol = load_module("protocol", "lua.protocol")
+local transport_midi = load_module("transport_midi", "lua.transport_midi")
 
 local mpc_adapter = {}
 mpc_adapter.__index = mpc_adapter
 
 mpc_adapter.API_VERSION = 0x01
+mpc_adapter.HELPER_PORT_INDEX = 0
+mpc_adapter.TIMER_INTERVAL_MS = 40
 mpc_adapter.TRACK_NAME_BYTES_MAX = 32
 mpc_adapter.QLINK_INDEX_MAX = 15
 mpc_adapter.BPM_X100_MAX = 65535
@@ -50,6 +53,8 @@ mpc_adapter.PARAM_SOLO = 0x04
 
 assert(mpc_adapter.TRACK_NAME_BYTES_MAX <= 64, "TRACK_NAME_BYTES_MAX out of bound")
 assert(mpc_adapter.QLINK_INDEX_MAX == 15, "QLINK_INDEX_MAX must match 16 Q-Links")
+assert(mpc_adapter.TIMER_INTERVAL_MS >= 10, "TIMER_INTERVAL_MS below lower bound")
+assert(mpc_adapter.TIMER_INTERVAL_MS <= 1000, "TIMER_INTERVAL_MS exceeds upper bound")
 
 local string_byte = string.byte
 local string_char = string.char
@@ -256,6 +261,8 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         transport = transport_inst,
         mpc = mpc_api,
         clip_aperture = clip_aperture,
+        last_transport_payload = nil,
+        last_track_payload = nil,
     }, mpc_adapter)
 
     local ok, err_code = transport_inst:on_message(function(msg_type, payload_bytes)
@@ -272,10 +279,10 @@ function mpc_adapter:send_hello(api_version, flags)
     return self.transport:send(protocol.MSG_HELLO, payload)
 end
 
-function mpc_adapter:send_transport_state()
+function mpc_adapter:build_transport_payload()
     local seq = self.mpc.sequencer
     if type(seq) ~= "table" then
-        return false, "missing_sequencer"
+        return nil, "missing_sequencer"
     end
 
     local flags = 0
@@ -299,13 +306,25 @@ function mpc_adapter:send_transport_state()
     local bpm_x100 = clamp_int(math.floor(bpm * 100 + 0.5), 0, mpc_adapter.BPM_X100_MAX)
     local ticks = type(seq.PlayheadPosition) == "function" and seq.PlayheadPosition() or 0
     local payload = string_char(flags) .. encode_u16_le(bpm_x100) .. encode_u32_le(ticks)
-    return self.transport:send(protocol.MSG_STATE_TRANSPORT, payload)
+    return payload, nil
 end
 
-function mpc_adapter:send_track_state()
+function mpc_adapter:send_transport_state()
+    local payload, err_code = self:build_transport_payload()
+    if err_code ~= nil then
+        return false, err_code
+    end
+    local ok, send_err = self.transport:send(protocol.MSG_STATE_TRANSPORT, payload)
+    if ok then
+        self.last_transport_payload = payload
+    end
+    return ok, send_err
+end
+
+function mpc_adapter:build_track_payload()
     local tracks = self.mpc.tracks
     if type(tracks) ~= "table" or type(tracks.currentTrack) ~= "table" then
-        return false, "missing_current_track"
+        return nil, "missing_current_track"
     end
     local current = tracks.currentTrack
     local track_index = clamp_int(read_value(current.Index, 0), 0, 255)
@@ -334,7 +353,43 @@ function mpc_adapter:send_track_state()
     end
 
     local payload = string_char(track_index, flags, vol_u8, pan_u8, #name) .. name
-    return self.transport:send(protocol.MSG_STATE_TRACK, payload)
+    return payload, nil
+end
+
+function mpc_adapter:send_track_state()
+    local payload, err_code = self:build_track_payload()
+    if err_code ~= nil then
+        return false, err_code
+    end
+    local ok, send_err = self.transport:send(protocol.MSG_STATE_TRACK, payload)
+    if ok then
+        self.last_track_payload = payload
+    end
+    return ok, send_err
+end
+
+function mpc_adapter:poll_state_deltas()
+    local sent_count = 0
+
+    local transport_payload = self:build_transport_payload()
+    if transport_payload ~= nil and transport_payload ~= self.last_transport_payload then
+        local ok = self.transport:send(protocol.MSG_STATE_TRANSPORT, transport_payload)
+        if ok then
+            self.last_transport_payload = transport_payload
+            sent_count = sent_count + 1
+        end
+    end
+
+    local track_payload = self:build_track_payload()
+    if track_payload ~= nil and track_payload ~= self.last_track_payload then
+        local ok = self.transport:send(protocol.MSG_STATE_TRACK, track_payload)
+        if ok then
+            self.last_track_payload = track_payload
+            sent_count = sent_count + 1
+        end
+    end
+
+    return sent_count
 end
 
 function mpc_adapter:handle_message(msg_type, payload_bytes)
@@ -354,6 +409,134 @@ function mpc_adapter:handle_message(msg_type, payload_bytes)
         return dispatch_rotate_qlink(self.mpc, payload_bytes)
     end
     return false
+end
+
+local function normalize_sysex_frame(raw_data)
+    if type(raw_data) ~= "string" or #raw_data == 0 then
+        return raw_data
+    end
+    local has_start = string_byte(raw_data, 1) == protocol.SYSEX_START
+    local has_end = string_byte(raw_data, #raw_data) == protocol.SYSEX_END
+    if has_start and has_end then
+        return raw_data
+    end
+    if not has_start and not has_end then
+        return string_char(protocol.SYSEX_START)
+            .. raw_data
+            .. string_char(protocol.SYSEX_END)
+    end
+    return raw_data
+end
+
+local function resolve_mpc_context(globals)
+    local ctrl = globals.kompleteKontrolS61Controls
+    local midi_out = (type(ctrl) == "table" and ctrl.midiOut) or globals.midiOut
+    local timer = (type(ctrl) == "table" and ctrl.timer) or globals.timer
+    local aperture = (type(ctrl) == "table" and ctrl.clipMatrixAperture)
+        or globals.clipMatrixAperture
+    return globals.mpc, midi_out, timer, aperture
+end
+
+local function stop_timer_if_present(timer)
+    if type(timer) == "table" and type(timer.Stop) == "function" then
+        timer.Stop()
+    end
+end
+
+local function start_timer_if_present(timer, interval_ms)
+    if type(timer) == "table" and type(timer.Start) == "function" then
+        timer.Start(interval_ms)
+    end
+end
+
+local function noop_midi_handler()
+end
+
+local function create_on_load_handler(globals, state)
+    return function()
+        local mpc_api, midi_out, timer, aperture = resolve_mpc_context(globals)
+        if type(mpc_api) ~= "table"
+            or type(midi_out) ~= "table"
+            or type(midi_out.SendMIDISysex) ~= "function"
+        then
+            return false, "missing_mpc_runtime"
+        end
+        local sender = transport_midi.mpc_sysex_sender(midi_out, mpc_adapter.HELPER_PORT_INDEX)
+        local tr = transport_midi.new(sender)
+        local adapter = mpc_adapter.new(tr, mpc_api, aperture)
+        state.transport = tr
+        state.adapter = adapter
+        state.loaded = true
+        state.in_timer = false
+        local ok, err_code = adapter:send_hello(mpc_adapter.API_VERSION, 0)
+        start_timer_if_present(timer, mpc_adapter.TIMER_INTERVAL_MS)
+        return ok, err_code
+    end
+end
+
+local function bind_lifecycle_hooks(globals, ctrl, hooks)
+    ctrl.OnLoad = hooks.on_load
+    ctrl.OnUnload = hooks.on_unload
+    ctrl.HandleMIDISysex = hooks.handle_midi_sysex
+    ctrl.HandleTimer = hooks.handle_timer
+    ctrl.HandleMIDINoteOn = noop_midi_handler
+    ctrl.HandleMIDINoteOff = noop_midi_handler
+    ctrl.HandleMIDICC = noop_midi_handler
+
+    globals.OnLoad = hooks.on_load
+    globals.OnUnload = hooks.on_unload
+    globals.HandleMIDISysex = hooks.handle_midi_sysex
+    globals.HandleTimer = hooks.handle_timer
+end
+
+function mpc_adapter.attach_mpc_hooks(globals, version_str)
+    assert(type(globals) == "table", "globals must be a table")
+    assert(type(version_str) == "string" and #version_str > 0, "version_str must be non-empty")
+
+    if type(globals.setup) ~= "table" then
+        globals.setup = {}
+    end
+    globals.setup.version = version_str
+
+    if type(globals.kompleteKontrolS61Controls) ~= "table" then
+        globals.kompleteKontrolS61Controls = {}
+    end
+    local ctrl = globals.kompleteKontrolS61Controls
+    local state = { adapter = nil, transport = nil, loaded = false, in_timer = false }
+
+    local hooks = {
+        on_load = create_on_load_handler(globals, state),
+        on_unload = function()
+            local _, _, timer = resolve_mpc_context(globals)
+            stop_timer_if_present(timer)
+            state.adapter = nil
+            state.transport = nil
+            state.loaded = false
+            state.in_timer = false
+        end,
+        handle_midi_sysex = function(arg1, arg2)
+            if state.transport == nil then
+                return false, "not_loaded"
+            end
+            local raw_data = type(arg2) == "string" and arg2 or arg1
+            if type(raw_data) ~= "string" then
+                return false, protocol.ERR_BAD_TYPE
+            end
+            return state.transport:handle_sysex(normalize_sysex_frame(raw_data))
+        end,
+        handle_timer = function()
+            if not state.loaded or state.adapter == nil or state.in_timer then
+                return 0
+            end
+            state.in_timer = true
+            local ok, sent = pcall(state.adapter.poll_state_deltas, state.adapter)
+            state.in_timer = false
+            return ok and sent or 0
+        end,
+    }
+
+    bind_lifecycle_hooks(globals, ctrl, hooks)
+    return state
 end
 
 return mpc_adapter

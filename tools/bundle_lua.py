@@ -41,10 +41,17 @@ def invariant(condition: bool, message: str) -> None:
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 DEFAULT_LUA_DIR: Final[Path] = REPO_ROOT / "lua"
+DEFAULT_VERSION_HEADER: Final[Path] = REPO_ROOT / "helper" / "version.h"
 SOURCE_BYTES_MAX: Final[int] = 256 * 1024
+VERSION_HEADER_BYTES_MAX: Final[int] = 4096
 BUNDLE_BYTES_MAX: Final[int] = 1024 * 1024
 LUA_CHECK_TIMEOUT_SECONDS: Final[int] = 15
 MODULE_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]*$")
+VERSION_HEADER_RE: Final[re.Pattern[str]] = re.compile(
+    r'^#define\s+VERSION\s+"([^"]+)"\s*$',
+    re.MULTILINE,
+)
+VERSION_VALUE_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}$")
 
 BUNDLE_MODULES: Final[tuple[tuple[str, str], ...]] = (
     ("protocol", "protocol.lua"),
@@ -56,22 +63,90 @@ LUA_VERIFY_SCRIPT: Final[str] = """
 package.path = ""
 package.cpath = ""
 assert(type(arg[1]) == "string" and #arg[1] > 0, "missing bundle path argument")
+
+local sent_sysex = {}
+local timer_started_ms = nil
+local timer_stopped = false
+
+midiOut = {
+    SendMIDISysex = function(body, port)
+        sent_sysex[#sent_sysex + 1] = { body = body, port = port }
+    end,
+}
+timer = {
+    Start = function(ms) timer_started_ms = ms end,
+    Stop = function() timer_stopped = true end,
+}
+mpc = {
+    sequencer = {
+        Playing = { value = false },
+        RecordState = { value = 0 },
+        OverdubState = { value = 0 },
+        Loop = { value = false },
+        MetronomeEnabled = { value = false },
+        GetBPM = function() return 120.0 end,
+        PlayheadPosition = function() return 0 end,
+    },
+    tracks = {
+        currentTrack = {
+            Index = { value = 0 },
+            Name = { value = "Track 1" },
+            Volume = { value = 0.8 },
+            Pan = { value = 0.5 },
+            Mute = { value = false },
+            Solo = { value = false },
+            Armed = { value = false },
+        },
+        normalTracks = { Count = { value = 1 } },
+        masterTracks = { Count = { value = 0 } },
+    },
+}
+
 local chunk, load_err = loadfile(arg[1])
 assert(chunk ~= nil, "loadfile failed: " .. tostring(load_err))
 local bundle = chunk()
 assert(type(bundle) == "table", "bundle must return a table")
+assert(type(setup) == "table" and type(setup.version) == "string" and #setup.version > 0,
+    "missing setup.version")
 assert(type(bundle.protocol) == "table", "missing bundle.protocol")
 assert(type(bundle.transport_midi) == "table", "missing bundle.transport_midi")
 assert(type(bundle.mpc_adapter) == "table", "missing bundle.mpc_adapter")
 assert(require("protocol") == bundle.protocol, "preload protocol mismatch")
 assert(require("transport_midi") == bundle.transport_midi, "preload transport_midi mismatch")
 assert(require("mpc_adapter") == bundle.mpc_adapter, "preload mpc_adapter mismatch")
-local frame, enc_err = bundle.protocol.sysex_encode(bundle.protocol.MSG_HELLO, "s61")
-assert(enc_err == nil and type(frame) == "string", "sysex_encode failed")
-local msg_type, payload, dec_err = bundle.protocol.sysex_decode(frame)
-assert(dec_err == nil, "sysex_decode failed")
-assert(msg_type == bundle.protocol.MSG_HELLO, "decoded msg_type mismatch")
-assert(payload == "s61", "decoded payload mismatch")
+assert(type(OnLoad) == "function" and type(kompleteKontrolS61Controls.OnLoad) == "function",
+    "missing OnLoad hook")
+
+local ok_load, load_hook_err = OnLoad()
+assert(ok_load and load_hook_err == nil, "OnLoad failed: " .. tostring(load_hook_err))
+assert(timer_started_ms == 40, "expected 40 ms timer start")
+assert(#sent_sysex == 1 and sent_sysex[1].port == 0, "expected MSG_HELLO on port 0")
+
+local first_sent = HandleTimer()
+assert(first_sent == 2 and #sent_sysex == 3, "expected transport + track delta on first tick")
+local second_sent = HandleTimer()
+assert(second_sent == 0 and #sent_sysex == 3, "expected zero frames when state unchanged")
+mpc.sequencer.Playing.value = true
+local third_sent = HandleTimer()
+assert(third_sent == 1 and #sent_sysex == 4, "expected transport delta when Playing changed")
+
+local ping_frame, enc_err = bundle.protocol.sysex_encode(bundle.protocol.MSG_PING, "s61")
+assert(enc_err == nil and type(ping_frame) == "string", "sysex_encode failed")
+local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
+assert(HandleMIDISysex(0, stripped_ping), "HandleMIDISysex stripped failed")
+assert(#sent_sysex == 5, "expected MSG_PONG for stripped ping")
+assert(HandleMIDISysex(0, ping_frame), "HandleMIDISysex framed failed")
+assert(#sent_sysex == 6, "expected MSG_PONG for framed ping")
+
+local pong_raw = string.char(bundle.protocol.SYSEX_START)
+    .. sent_sysex[6].body
+    .. string.char(bundle.protocol.SYSEX_END)
+local dec_type, dec_payload, dec_err = bundle.protocol.sysex_decode(pong_raw)
+assert(dec_err == nil and dec_type == bundle.protocol.MSG_PONG and dec_payload == "s61",
+    "decoded MSG_PONG mismatch")
+
+OnUnload()
+assert(timer_stopped == true, "expected timer.Stop on OnUnload")
 print("BUNDLE_LUA_CHECK_OK")
 """.strip()
 
@@ -196,14 +271,46 @@ def format_preload_entry(*, module_name: str, source_text: str) -> str:
     return entry
 
 
-def bundle_lua_modules(module_sources: Sequence[tuple[str, str]]) -> str:
+def read_version_header(*, version_header: Path = DEFAULT_VERSION_HEADER) -> str:
+    """Read and validate the VERSION macro from helper/version.h."""
+    invariant(isinstance(version_header, Path), "version_header must be a Path")
+    if not version_header.is_file():
+        raise BundleError(f"missing version header: {version_header}")
+    try:
+        size_bytes = version_header.stat().st_size
+    except OSError as exc:
+        raise BundleError(f"cannot stat {version_header}: {exc}") from exc
+    if size_bytes == 0 or size_bytes > VERSION_HEADER_BYTES_MAX:
+        raise BundleError(f"version header size out of bounds: {version_header}")
+    try:
+        text = version_header.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise BundleError(f"cannot read {version_header}: {exc}") from exc
+    match = VERSION_HEADER_RE.search(text)
+    if match is None:
+        raise BundleError(f"VERSION macro not found in {version_header}")
+    version = match.group(1)
+    if not VERSION_VALUE_RE.match(version):
+        raise BundleError(f"invalid VERSION format in {version_header}: {version!r}")
+    return version
+
+
+def bundle_lua_modules(
+    module_sources: Sequence[tuple[str, str]],
+    *,
+    version: str = "0.0.0",
+) -> str:
     """Assemble ordered (module_name, source_text) pairs into one Lua 5.4 bundle."""
     invariant(len(module_sources) > 0, "module_sources must be non-empty")
+    invariant(bool(VERSION_VALUE_RE.match(version)), f"invalid version: {version!r}")
     parts: list[str] = [
         "-- Auto-generated self-contained Lua 5.4 bundle for s61-mpc.\n",
         "-- Do not edit manually; regenerate via tools/bundle_lua.py.\n\n",
+        "setup = setup or {}\n",
+        f'setup.version = "{version}"\n\n',
     ]
     seen_names: set[str] = set()
+    require_lines: list[str] = []
     return_lines: list[str] = []
 
     for module_name, source_text in module_sources:
@@ -211,9 +318,14 @@ def bundle_lua_modules(module_sources: Sequence[tuple[str, str]]) -> str:
         seen_names.add(module_name)
         parts.append(format_preload_entry(module_name=module_name, source_text=source_text))
         parts.append("\n")
-        return_lines.append(f'    {module_name} = require("{module_name}"),')
+        require_lines.append(f'local {module_name} = require("{module_name}")')
+        return_lines.append(f"    {module_name} = {module_name},")
 
-    parts.append("return {\n")
+    parts.append("\n".join(require_lines))
+    parts.append("\n")
+    if "mpc_adapter" in seen_names:
+        parts.append("\nmpc_adapter.attach_mpc_hooks(_G, setup.version)\n")
+    parts.append("\nreturn {\n")
     parts.append("\n".join(return_lines))
     parts.append("\n}\n")
 
@@ -222,12 +334,17 @@ def bundle_lua_modules(module_sources: Sequence[tuple[str, str]]) -> str:
     return bundled
 
 
-def bundle_lua_directory(*, lua_dir: Path) -> str:
+def bundle_lua_directory(
+    *,
+    lua_dir: Path,
+    version_header: Path = DEFAULT_VERSION_HEADER,
+) -> str:
     """Read all required Lua modules from lua_dir and build the bundle string."""
     invariant(isinstance(lua_dir, Path), "lua_dir must be a Path")
     if not lua_dir.is_dir():
         raise BundleError(f"Lua source directory not found: {lua_dir}")
 
+    version = read_version_header(version_header=version_header)
     module_sources: list[tuple[str, str]] = []
     for module_name, filename in BUNDLE_MODULES:
         source_path = lua_dir / filename
@@ -235,7 +352,7 @@ def bundle_lua_directory(*, lua_dir: Path) -> str:
         module_sources.append((module_name, source_text))
 
     invariant(len(module_sources) == len(BUNDLE_MODULES), "module source count mismatch")
-    return bundle_lua_modules(module_sources)
+    return bundle_lua_modules(module_sources, version=version)
 
 
 def read_module_source(*, source_path: Path) -> str:

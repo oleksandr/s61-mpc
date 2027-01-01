@@ -68,18 +68,7 @@ make build
 make verify
 ```
 
-`tools/build.py` generates a minimal link-time `libasound.so.2` stub automatically (or accepts `--gen1-libdir` / `--gen2-libdir`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, and verifies version sync and `GLIBC <= 2.31`.
-
-### Legacy: GNU cross compilers (`helper/build.sh`)
-
-On Ubuntu or WSL with GNU ARM cross compilers and each MPC's `/usr/lib/libasound.so.2`:
-
-```sh
-sudo apt install gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu libasound2-dev file
-mkdir ../gen1-lib
-scp root@<mpc-address>:/usr/lib/libasound.so.2 ../gen1-lib/
-helper/build.sh ../gen1-lib -
-```
+`tools/build.py` cross-compiles both targets with zero files copied from an MPC (ALSA is loaded dynamically via `dlopen("libasound.so.2")` inside `transport_alsa.c`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, and verifies version sync and `GLIBC <= 2.31`. You can also pass `TOOLCHAIN=gcc` if you prefer GNU cross-compilers.
 
 ## Testing
 

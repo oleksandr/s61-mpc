@@ -25,7 +25,7 @@ The text is Markdown with a few additions:
     > TIP | text                a box. NOTE works the same way
 
 The script stops when the text names a picture, a drawing, a page or a button that does not exist, or when it
-misses a Setup option of kompleteKontrolS61Controls.lua. It warns about sentences that look passive, about
+misses a Setup option of helper/app/app_options.c. It warns about sentences that look passive, about
 "not X but Y" turns and about paragraphs of more than three sentences.
 """
 import argparse
@@ -658,18 +658,41 @@ def style_check(blocks):
                     die("manual.md must not print this: %s" % s[:120])
 
 
-def lua_setup_options():
-    """The tabs, options and plain lists of choices in setup.tabs of the script."""
-    src = read(os.path.join(PROJECT, "kompleteKontrolS61Controls.lua"))
-    m = re.search(r"\nsetup\.tabs = \{(.*?)\n\};", src, re.S)
-    if not m:
-        die("kompleteKontrolS61Controls.lua: setup.tabs not found")
+def c_setup_options():
+    """The tabs and option names defined in helper/app/app_options.c."""
+    src = read(os.path.join(PROJECT, "helper", "app", "app_options.c"))
+    specs_match = re.search(r"APP_OPTION_SPECS\[[^\]]+\]\s*=\s*\{(.*?)\n\};", src, re.S)
+    if not specs_match:
+        die("helper/app/app_options.c: APP_OPTION_SPECS not found")
+    specs = dict(
+        re.findall(r'\[(APP_OPTION_[A-Z0-9_]+)\]\s*=\s*\{\s*"([^"]+)"', specs_match.group(1))
+    )
+    if not specs:
+        die("helper/app/app_options.c: no option specs parsed")
+
+    tabs_match = re.search(r"APP_SETUP_TABS\[[^\]]+\]\s*=\s*\{(.*?)\n\};", src, re.S)
+    if not tabs_match:
+        die("helper/app/app_options.c: APP_SETUP_TABS not found")
+    tabs = re.findall(
+        r'\{\s*"([^"]+)"\s*,\s*\d+u?\s*,\s*\{([^}]*)\}\s*\}',
+        tabs_match.group(1),
+        re.S,
+    )
+    if not tabs:
+        die("helper/app/app_options.c: no setup tabs parsed")
+
     out = []
-    for title in re.findall(r'\{ title = "([^"]+)"', m.group(1)):
+    for title, option_block in tabs:
         out.append((None, [title]))
-    for name, rest in re.findall(r'\{ name = "([^"]+)"(.*?)(?=\{ name = |\{ title = |$)', m.group(1), re.S):
-        c = re.search(r"choices = \{([^}]*)\}", rest)
-        out.append((name, re.findall(r'"([^"]+)"', c.group(1)) if c else []))
+        seen = set()
+        for symbol in re.findall(r"\bAPP_OPTION_[A-Z0-9_]+\b", option_block):
+            if symbol == "APP_OPTION_INDEX_NONE":
+                continue
+            if symbol not in specs:
+                die("helper/app/app_options.c: unknown option symbol %s" % symbol)
+            if symbol not in seen:
+                seen.add(symbol)
+                out.append((specs[symbol], []))
     return out
 
 
@@ -678,7 +701,7 @@ def checks(text, book):
     plain = re.sub(r"[*`]|\[\[|\]\]", "", text)
     unled = re.sub(r"(?m)(^|\| |^\d+\. |^- |^@c [\d ]+\| )\*\*[^*]{1,40}\.\*\* ", r"\1", text)      # a bold lead-in is a label, not a sentence
     unled = re.sub(r"[*`]|\[\[|\]\]", "", unled)
-    for name, choices in lua_setup_options():
+    for name, choices in c_setup_options():
         if name is None:
             if "**%s**" % choices[0] not in text:
                 errors.append("manual.md has no row for the Setup tab '%s'" % choices[0])

@@ -2,8 +2,9 @@
 """Cross-platform build and binary hygiene verifier for s61-mpc helper binaries.
 
 Builds s61helper and libs61launch.so for MPC Gen 1 (arm32), MPC Gen 2 (arm64),
-and native Linux targets using Zig (default) or GCC cross-compilers, without
-requiring libasound.so.2 to be copied from an MPC device.
+and native Linux targets using Zig (default) or GCC cross-compilers. ALSA
+(libasound.so.2) is loaded at runtime via dlopen, so no link-time ALSA library
+or stub is required.
 
 Exit codes:
     0 = success
@@ -51,8 +52,6 @@ COMMAND_TIMEOUT_SECONDS: Final[int] = 120
 TEST_TIMEOUT_SECONDS: Final[int] = 180
 TIGER_TEST_TIMEOUT_SECONDS: Final[int] = 60
 GLIBC_VERSION_MAX_ZIG: Final[tuple[int, ...]] = (2, 31)
-ALSA_STUB_SONAME: Final[str] = "libasound.so.2"
-ALSA_STUB_VERSION_NODE: Final[str] = "ALSA_0.9"
 TEXT_READ_BYTES_MAX: Final[int] = 4 * 1024 * 1024
 
 TIGER_C_FLAGS: Final[tuple[str, ...]] = (
@@ -88,26 +87,17 @@ HELPER_SOURCES: Final[tuple[str, ...]] = (
     "instruments.c",
     "notes.c",
     "library.c",
+    "protocol.c",
+    "transport_alsa.c",
+    "app/app_options.c",
+    "app/app_lights.c",
+    "app/app_controller.c",
+    "app/app_pages_sound.c",
+    "app/app_pages_arrange.c",
+    "app/app_daemon.c",
 )
 
 LAUNCHER_SOURCE: Final[str] = "s61launch.c"
-
-ALSA_STUB_SYMBOLS: Final[tuple[str, ...]] = (
-    "snd_seq_client_info_get_client",
-    "snd_seq_client_info_get_name",
-    "snd_seq_client_info_set_client",
-    "snd_seq_client_info_sizeof",
-    "snd_seq_connect_from",
-    "snd_seq_create_simple_port",
-    "snd_seq_event_input",
-    "snd_seq_event_output_direct",
-    "snd_seq_open",
-    "snd_seq_poll_descriptors",
-    "snd_seq_poll_descriptors_count",
-    "snd_seq_query_next_client",
-    "snd_seq_set_client_name",
-    "snd_seq_set_client_pool_input",
-)
 
 LAUNCHER_HYGIENE_FLAGS: Final[tuple[str, ...]] = (
     "-fvisibility=hidden",
@@ -129,13 +119,11 @@ GLIBC_SYM_RE: Final[re.Pattern[str]] = re.compile(r"GLIBC_([0-9]+(?:\.[0-9]+)+)"
 NEEDED_RE: Final[re.Pattern[str]] = re.compile(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]")
 ELF_CLASS_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Class:\s+(\S+)\s*$", re.MULTILINE)
 ELF_MACHINE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Machine:\s+(.+?)\s*$", re.MULTILINE)
-ALSA_SYMBOL_RE: Final[re.Pattern[str]] = re.compile(r"^snd_[a-z0-9_]+$")
 
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
 invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
 invariant(TIGER_TEST_TIMEOUT_SECONDS > 0, "TIGER_TEST_TIMEOUT_SECONDS must be positive")
-invariant(len(HELPER_SOURCES) == 14, "HELPER_SOURCES count mismatch")
-invariant(len(ALSA_STUB_SYMBOLS) == 14, "ALSA_STUB_SYMBOLS count mismatch")
+invariant(len(HELPER_SOURCES) == 22, "HELPER_SOURCES count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,8 +290,6 @@ class BuildConfig:
     target: str
     toolchain: str
     out_dir: Path
-    gen1_libdir: Path | None
-    gen2_libdir: Path | None
     zig_path: str | None
     run_tests: bool
     tiger_tests_only: bool
@@ -409,8 +395,6 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BuildConfig:
     parser.add_argument("--target", choices=VALID_TARGETS, default="all")
     parser.add_argument("--toolchain", choices=VALID_TOOLCHAINS, default="zig")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    parser.add_argument("--gen1-libdir", type=Path, default=None)
-    parser.add_argument("--gen2-libdir", type=Path, default=None)
     parser.add_argument("--zig", type=str, default=None)
     parser.add_argument(
         "--test",
@@ -433,8 +417,6 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BuildConfig:
         target=parsed.target,
         toolchain=parsed.toolchain,
         out_dir=parsed.out_dir,
-        gen1_libdir=parsed.gen1_libdir,
-        gen2_libdir=parsed.gen2_libdir,
         zig_path=parsed.zig,
         run_tests=parsed.test,
         tiger_tests_only=parsed.tiger_tests_only,
@@ -449,42 +431,6 @@ def resolve_targets(target_name: str) -> tuple[str, ...]:
     if target_name == "all":
         return ("arm32", "arm64")
     return (target_name,)
-
-
-def generate_alsa_stub_source(symbols: tuple[str, ...]) -> str:
-    """Generate minimal C stub source defining the required snd_seq_* symbols."""
-    invariant(len(symbols) > 0, "ALSA stub symbol list must be non-empty")
-    lines = ["/* Auto-generated link-time stub for libasound.so.2. */"]
-    for symbol in symbols:
-        invariant(
-            bool(ALSA_SYMBOL_RE.match(symbol)),
-            f"invalid ALSA symbol name: {symbol!r}",
-        )
-        lines.append(f"int {symbol}(void) {{ return 0; }}")
-    result = "\n".join(lines) + "\n"
-    invariant(len(lines) == len(symbols) + 1, "stub source line count mismatch")
-    return result
-
-
-def generate_alsa_stub_map(symbols: tuple[str, ...]) -> str:
-    """Generate linker version script exporting stub symbols under ALSA_0.9."""
-    invariant(len(symbols) > 0, "ALSA stub symbol list must be non-empty")
-    exported = []
-    for symbol in symbols:
-        invariant(
-            bool(ALSA_SYMBOL_RE.match(symbol)),
-            f"invalid ALSA symbol name: {symbol!r}",
-        )
-        exported.append(f"        {symbol};")
-    body = "\n".join(exported)
-    return (
-        f"{ALSA_STUB_VERSION_NODE} {{\n"
-        f"    global:\n"
-        f"{body}\n"
-        f"    local:\n"
-        f"        *;\n"
-        f"}};\n"
-    )
 
 
 def parse_version_header(header_path: Path) -> str:
@@ -700,7 +646,7 @@ def verify_outputs(
     for target_name in targets:
         spec = TARGET_SPECS[target_name]
         binary_checks = (
-            (spec.helper_name, ("libasound.so.2", "libc.so.6", "libm.so.6"), ()),
+            (spec.helper_name, ("libc.so.6", "libm.so.6"), ()),
             (spec.launcher_name, ("libc.so.6",), ("libasound.so.2",)),
         )
         for filename, required_libs, forbidden_libs in binary_checks:
@@ -745,7 +691,6 @@ def build_targets(*, config: BuildConfig, repo_root: Path) -> None:
                 repo_root=repo_root,
                 exports_map=exports_map,
                 alsa_include_root=alsa_include_root,
-                temp_dir=temp_dir,
                 zig_argv=zig_argv,
             )
 
@@ -1038,71 +983,6 @@ def _compiler_prefix(*, spec: TargetSpec, toolchain: str, zig_argv: list[str] | 
     return [compiler_path, *spec.gcc_arch_flags]
 
 
-def _resolve_alsa_libdir(
-    *,
-    spec: TargetSpec,
-    config: BuildConfig,
-    compiler_cmd: list[str],
-    temp_dir: Path,
-) -> Path | None:
-    """Return directory containing libasound.so.2, compiling a link-time stub if needed."""
-    override_dir: Path | None = None
-    if spec.name == "arm32":
-        override_dir = config.gen1_libdir
-    elif spec.name == "arm64":
-        override_dir = config.gen2_libdir
-
-    if override_dir is not None:
-        lib_path = override_dir / ALSA_STUB_SONAME
-        if not lib_path.is_file():
-            raise BuildError(f"missing {ALSA_STUB_SONAME} in override libdir: {override_dir}")
-        return override_dir.resolve()
-
-    if spec.name == "native":
-        return None
-
-    return _compile_alsa_stub(
-        spec=spec,
-        compiler_cmd=compiler_cmd,
-        temp_dir=temp_dir,
-        verbose=config.verbose,
-    )
-
-
-def _compile_alsa_stub(
-    *,
-    spec: TargetSpec,
-    compiler_cmd: list[str],
-    temp_dir: Path,
-    verbose: bool,
-) -> Path:
-    """Compile a link-time libasound.so.2 stub in temp_dir for cross-linking."""
-    stub_dir = temp_dir / f"alsa-stub-{spec.name}"
-    stub_dir.mkdir(parents=True, exist_ok=True)
-    stub_c = stub_dir / "alsa_stub.c"
-    stub_map = stub_dir / "alsa_stub.map"
-    stub_so = stub_dir / ALSA_STUB_SONAME
-
-    stub_c.write_text(generate_alsa_stub_source(ALSA_STUB_SYMBOLS), encoding="utf-8")
-    stub_map.write_text(generate_alsa_stub_map(ALSA_STUB_SYMBOLS), encoding="utf-8")
-
-    cmd = [
-        *compiler_cmd,
-        "-shared",
-        "-fPIC",
-        "-O2",
-        f"-Wl,-soname,{ALSA_STUB_SONAME}",
-        f"-Wl,--version-script={stub_map}",
-        "-o",
-        str(stub_so),
-        str(stub_c),
-    ]
-    res = _run_command(cmd, timeout_seconds=COMMAND_TIMEOUT_SECONDS, verbose=verbose)
-    if res.returncode != 0 or not stub_so.is_file():
-        raise BuildError(f"failed to compile ALSA stub for {spec.name}:\n{res.output}")
-    return stub_dir
-
-
 def _build_single_target(
     *,
     spec: TargetSpec,
@@ -1110,17 +990,10 @@ def _build_single_target(
     repo_root: Path,
     exports_map: Path,
     alsa_include_root: Path,
-    temp_dir: Path,
     zig_argv: list[str] | None,
 ) -> None:
     """Build s61helper and libs61launch for a single TargetSpec."""
     compiler_cmd = _compiler_prefix(spec=spec, toolchain=config.toolchain, zig_argv=zig_argv)
-    alsa_libdir = _resolve_alsa_libdir(
-        spec=spec,
-        config=config,
-        compiler_cmd=compiler_cmd,
-        temp_dir=temp_dir,
-    )
     common_cflags = ["-O2", "-Wall", "-Wextra", "-D_GNU_SOURCE="]
     if config.toolchain == "gcc" and spec.use_older_glibc:
         common_cflags.extend(["-include", str(repo_root / "helper" / "older_glibc.h")])
@@ -1133,7 +1006,6 @@ def _build_single_target(
         helper_dir=repo_root / "helper",
         out_dir=config.out_dir,
         alsa_include_root=alsa_include_root,
-        alsa_libdir=alsa_libdir,
         verbose=config.verbose,
     )
     _build_launcher_library(
@@ -1155,7 +1027,6 @@ def _build_helper_binary(
     helper_dir: Path,
     out_dir: Path,
     alsa_include_root: Path,
-    alsa_libdir: Path | None,
     verbose: bool,
 ) -> None:
     """Compile and link the s61helper executable."""
@@ -1164,6 +1035,7 @@ def _build_helper_binary(
     cmd = [
         *compiler_cmd,
         *common_cflags,
+        f"-I{helper_dir}",
         "-isystem",
         str(alsa_include_root),
         "-Wl,-s",
@@ -1171,19 +1043,9 @@ def _build_helper_binary(
         str(out_path),
         *sources,
         "-pthread",
+        "-lm",
+        "-ldl",
     ]
-    if alsa_libdir is not None:
-        cmd.extend(
-            [
-                str(alsa_libdir / ALSA_STUB_SONAME),
-                f"-Wl,-rpath-link,{alsa_libdir}",
-                "-Wl,--allow-shlib-undefined",
-            ]
-        )
-    else:
-        cmd.append("-lasound")
-    cmd.extend(["-lm", "-ldl"])
-
     res = _run_command(cmd, timeout_seconds=COMMAND_TIMEOUT_SECONDS, verbose=verbose)
     if res.returncode != 0:
         raise BuildError(f"failed to build {spec.helper_name}:\n{res.output}")
