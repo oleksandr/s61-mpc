@@ -173,7 +173,17 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
     TigerCTestSpec(
         name="test_sim",
         primary_source="helper/test_sim.c",
-        extra_sources=("helper/protocol.c", "helper/transport_mem.c"),
+        extra_sources=(
+            "helper/protocol.c",
+            "helper/transport_mem.c",
+            "helper/app/app_options.c",
+            "helper/app/app_lights.c",
+            "helper/app/app_pages_sound.c",
+            "helper/app/app_pages_arrange.c",
+            "helper/app/app_feed.c",
+            "helper/app/app_controller.c",
+            "helper/app/app_daemon.c",
+        ),
         extra_cflags=(),
         link_flags=("-lm",),
         uses_screens_obj=True,
