@@ -1060,29 +1060,21 @@ static app_controller_status_t app_controller_on_f_button(
         payload[LAYOUT_CMD_LAUNCH_CLIP_TRACK_INDEX_OFFSET] = track_index;
         payload[LAYOUT_CMD_LAUNCH_CLIP_CLIP_ROW_OFFSET] = controller->clip_row_index;
         return app_controller_send_msg(
-            transport,
-            MSG_CMD_LAUNCH_CLIP,
-            payload,
-            APP_CMD_CLIP_BYTES_LEN);
+            transport, MSG_CMD_LAUNCH_CLIP, payload, APP_CMD_CLIP_BYTES_LEN);
     }
 
     if (controller->active_page == APP_PAGE_MIXER && controller->shift_held) {
         app_track_slot_t *slot = &controller->track_bank[f_index];
         bool next_mute = (slot->flags & APP_TRACK_FLAG_MUTE) == 0u;
-        if (next_mute) {
-            slot->flags |= APP_TRACK_FLAG_MUTE;
-        } else {
-            slot->flags &= (uint8_t)(~APP_TRACK_FLAG_MUTE);
-        }
+        slot->flags = next_mute
+            ? (uint8_t)(slot->flags | APP_TRACK_FLAG_MUTE)
+            : (uint8_t)(slot->flags & (uint8_t)(~APP_TRACK_FLAG_MUTE));
         uint8_t payload[APP_CMD_PARAM_BYTES_LEN];
         payload[LAYOUT_CMD_TRACK_PARAM_TRACK_INDEX_OFFSET] = track_index;
         payload[LAYOUT_CMD_TRACK_PARAM_PARAM_ID_OFFSET] = APP_TRACK_PARAM_MUTE;
         payload[LAYOUT_CMD_TRACK_PARAM_VALUE_OFFSET] = next_mute ? 1u : 0u;
         return app_controller_send_msg(
-            transport,
-            MSG_CMD_TRACK_PARAM,
-            payload,
-            APP_CMD_PARAM_BYTES_LEN);
+            transport, MSG_CMD_TRACK_PARAM, payload, APP_CMD_PARAM_BYTES_LEN);
     }
 
     controller->current_track_index = track_index;

@@ -296,6 +296,8 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
             "helper/app/app_feed.c",
             "helper/app/app_pages_sound.c",
             "helper/app/app_pages_arrange.c",
+            "helper/app/app_daemon.c",
+            "helper/app/app_runtime.c",
         ),
         extra_cflags=(),
         link_flags=(),

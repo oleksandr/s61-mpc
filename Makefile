@@ -23,6 +23,7 @@ help: ## Show available make targets
 
 lint: ## Run TigerStyle static lint checks on Python, shell, and C sources
 	$(PYTHON) -m py_compile tools/*.py helper/make_fonts.py
+	$(PYTHON) tools/check_c_style.py
 	sh -n install.sh uninstall.sh helper/test.sh
 	@if command -v ruff >/dev/null 2>&1; then \
 		ruff check tools/ helper/make_fonts.py && ruff format --check tools/ helper/make_fonts.py; \

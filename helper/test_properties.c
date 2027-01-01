@@ -7,9 +7,12 @@
 #include <time.h>
 
 #include "app/app_controller.h"
+#include "app/app_daemon.h"
 #include "app/app_lights.h"
 #include "app/app_options.h"
+#include "app/app_runtime.h"
 #include "protocol.h"
+#include "protocol_layouts.h"
 #include "s61_assert.h"
 #include "screens.h"
 #include "transport.h"
@@ -20,6 +23,10 @@ enum {
     PROP_OPTIONS_CASES = 3000u,
     PROP_LIGHTS_STEPS = 5000u,
     PROP_CONTROLLER_STEPS = 5000u,
+    PROP_DAEMON_HID_CASES = 3000u,
+    PROP_SEMANTICS_CASES = 2000u,
+    PROP_SUPERVISOR_CASES = 2000u,
+    PROP_PERSISTENCE_CASES = 100u,
 
     PROP_FUZZ_BYTES_MAX = 620u,
     PROP_OPTIONS_RESET_INTERVAL = 200u,
@@ -100,6 +107,10 @@ static void prop_run_decoder_fuzz_totality(uint64_t seed);
 static void prop_run_options_invariants(uint64_t seed);
 static void prop_run_lights_oracle(uint64_t seed, uint8_t key_count, const char *prop_name);
 static void prop_run_controller_invariants(uint64_t seed);
+static void prop_run_daemon_hid_invariants(uint64_t seed);
+static void prop_run_controller_semantics(uint64_t seed);
+static void prop_run_supervisor_invariants(uint64_t seed);
+static void prop_run_options_persistence(uint64_t seed);
 
 int main(int argc, char **argv)
 {
@@ -114,6 +125,10 @@ int main(int argc, char **argv)
     prop_run_lights_oracle(seed, APP_KEY_COUNT_S61, "lights_oracle_s61");
     prop_run_lights_oracle(seed, APP_KEY_COUNT_S49, "lights_oracle_s49");
     prop_run_controller_invariants(seed);
+    prop_run_daemon_hid_invariants(seed);
+    prop_run_controller_semantics(seed);
+    prop_run_supervisor_invariants(seed);
+    prop_run_options_persistence(seed);
 
     clock_t end_ticks = clock();
     double elapsed_ms = 0.0;
@@ -124,7 +139,7 @@ int main(int argc, char **argv)
     (void)printf(
         "PASS test_properties seed=0x%" PRIx64 " "
         "codec=%u fuzz=%u options=%u lights_s61=%u lights_s49=%u controller=%u "
-        "elapsed_ms=%.2f\n",
+        "daemon_hid=%u semantics=%u supervisor=%u persist=%u elapsed_ms=%.2f\n",
         seed,
         (unsigned)PROP_CODEC_CASES,
         (unsigned)PROP_FUZZ_CASES,
@@ -132,6 +147,10 @@ int main(int argc, char **argv)
         (unsigned)PROP_LIGHTS_STEPS,
         (unsigned)PROP_LIGHTS_STEPS,
         (unsigned)PROP_CONTROLLER_STEPS,
+        (unsigned)PROP_DAEMON_HID_CASES,
+        (unsigned)PROP_SEMANTICS_CASES,
+        (unsigned)PROP_SUPERVISOR_CASES,
+        (unsigned)PROP_PERSISTENCE_CASES,
         elapsed_ms);
     return 0;
 }
@@ -1004,4 +1023,254 @@ static void prop_run_controller_invariants(uint64_t seed)
     }
 
     transport_close(&controller_endpoint);
+}
+
+/* --- Property 6: Daemon HID Fuzz, Knob Conservation, and Drain Liveness --- */
+
+static void prop_daemon_check_knob_wrap(
+    const prop_ctx_t *ctx,
+    prng_t *prng,
+    app_daemon_t *daemon,
+    transport_t *peer_endpoint)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(prng != NULL);
+    s61_assert(daemon != NULL);
+
+    uint8_t knob = (uint8_t)prng_range_u32(prng, APP_BANK_TRACK_COUNT);
+    int32_t clicks = (int32_t)prng_range_u32(prng, 9u) - 4;
+    uint16_t start_pos = (uint16_t)prng_range_u32(prng, APP_DAEMON_KNOB_RANGE);
+    uint16_t end_pos = (uint16_t)(((int32_t)start_pos +
+        (clicks * (int32_t)APP_DAEMON_KNOB_COUNTS_PER_CLICK) +
+        (int32_t)APP_DAEMON_KNOB_RANGE) % (int32_t)APP_DAEMON_KNOB_RANGE);
+
+    daemon->hid_state_initialized = true;
+    daemon->prev_knob_positions[knob] = start_pos;
+    daemon->controller.active_page = APP_PAGE_QLINKS;
+
+    uint8_t report[32];
+    (void)memset(report, 0, sizeof(report));
+    report[0] = APP_DAEMON_HID_REPORT_CONTROLS_ID;
+    for (uint8_t idx = 0u; idx < APP_BANK_TRACK_COUNT; idx++) {
+        uint16_t pos = (idx == knob) ? end_pos : daemon->prev_knob_positions[idx];
+        uint16_t off = (uint16_t)(APP_DAEMON_HID_KNOB_OFFSET + (idx * 2u));
+        report[off] = (uint8_t)(pos & 0xFFu);
+        report[off + 1u] = (uint8_t)((pos >> 8u) & 0xFFu);
+    }
+    report[APP_DAEMON_HID_ENCODER_OFFSET] = daemon->prev_encoder_raw;
+    (void)memcpy(&report[1], daemon->prev_flag_bytes, APP_DAEMON_HID_FLAG_BYTES);
+
+    app_daemon_status_t st = app_daemon_on_hid_report(daemon, report, sizeof(report));
+    PROP_CHECK(st == APP_DAEMON_OK, ctx);
+    PROP_CHECK(daemon->prev_knob_positions[knob] == end_pos, ctx);
+
+    transport_message_t out;
+    if (clicks != 0) {
+        PROP_CHECK(transport_recv(peer_endpoint, &out) == TRANSPORT_STATUS_OK, ctx);
+        PROP_CHECK(out.message_type == MSG_CMD_ROTATE_QLINK, ctx);
+        PROP_CHECK((int8_t)out.payload_bytes[LAYOUT_CMD_ROTATE_QLINK_DELTA_OFFSET] == clicks, ctx);
+    }
+    PROP_CHECK(transport_recv(peer_endpoint, &out) == TRANSPORT_STATUS_EMPTY, ctx);
+}
+
+static void prop_run_daemon_hid_invariants(uint64_t seed)
+{
+    s61_assert(seed != 0u);
+    prng_t prng;
+    prng_init(&prng, seed ^ 0x6666666666666666ULL);
+
+    transport_mem_pair_t pair;
+    transport_t daemon_ep;
+    transport_t peer_ep;
+    transport_mem_pair_init(&pair, &daemon_ep, &peer_ep);
+
+    app_daemon_t daemon;
+    app_daemon_config_t cfg = {
+        .transport = &daemon_ep,
+        .slot_sink = NULL,
+        .slot_sink_ctx = NULL,
+        .hid_send = NULL,
+        .hid_send_ctx = NULL,
+        .key_count = APP_KEY_COUNT_S61,
+        .base_midi_note = 36u
+    };
+    app_daemon_init(&daemon, &cfg);
+
+    for (uint32_t i = 0u; i < PROP_DAEMON_HID_CASES; i++) {
+        prop_ctx_t ctx = {"daemon_hid_invariants", seed, i};
+        if ((i & 3u) == 0u) {
+            prop_daemon_check_knob_wrap(&ctx, &prng, &daemon, &peer_ep);
+            continue;
+        }
+        uint8_t fuzz[64];
+        uint16_t len = (uint16_t)prng_range_u32(&prng, sizeof(fuzz) + 1u);
+        prng_fill_bytes(&prng, fuzz, len);
+        if (len > 0u && prng_bool(&prng)) {
+            fuzz[0] = prng_bool(&prng)
+                ? APP_DAEMON_HID_REPORT_CONTROLS_ID
+                : APP_DAEMON_HID_REPORT_STRIP_ID;
+        }
+        app_daemon_status_t st = app_daemon_on_hid_report(&daemon, fuzz, len);
+        PROP_CHECK((unsigned)st <= (unsigned)APP_DAEMON_ERR_IO, &ctx);
+        prop_controller_drain_and_verify(&ctx, &peer_ep);
+    }
+
+    /* Liveness: bounded drain monotonically empties a full inbound queue. */
+    prop_ctx_t drain_ctx = {"daemon_drain_liveness", seed, PROP_DAEMON_HID_CASES};
+    transport_message_t fill = {MSG_STATE_TRANSPORT, LAYOUT_STATE_TRANSPORT_BYTES_MAX, {0u}};
+    for (uint32_t q = 0u; q < TRANSPORT_QUEUE_COUNT_MAX; q++) {
+        PROP_CHECK(transport_send(&peer_ep, &fill) == TRANSPORT_STATUS_OK, &drain_ctx);
+    }
+    uint32_t prev_count = pair.channel_b_to_a.item_count;
+    for (uint32_t step = 0u; step < 16u && prev_count > 0u; step++) {
+        PROP_CHECK(app_daemon_step(&daemon) == APP_DAEMON_OK, &drain_ctx);
+        uint32_t curr_count = pair.channel_b_to_a.item_count;
+        PROP_CHECK(curr_count < prev_count, &drain_ctx);
+        PROP_CHECK((prev_count - curr_count) <= APP_DAEMON_RECV_BUDGET_MAX, &drain_ctx);
+        prev_count = curr_count;
+    }
+    PROP_CHECK(prev_count == 0u, &drain_ctx);
+}
+
+/* --- Property 7: Controller Semantics & State-Message Idempotence --- */
+
+static void prop_run_controller_semantics(uint64_t seed)
+{
+    s61_assert(seed != 0u);
+    prng_t prng;
+    prng_init(&prng, seed ^ 0x7777777777777777ULL);
+
+    transport_mem_pair_t pair;
+    transport_t ctrl_ep;
+    transport_t peer_ep;
+    transport_mem_pair_init(&pair, &ctrl_ep, &peer_ep);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    for (uint32_t i = 0u; i < PROP_SEMANTICS_CASES; i++) {
+        prop_ctx_t ctx = {"controller_semantics", seed, i};
+
+        transport_message_t msg;
+        static const uint8_t state_types[4] = {
+            MSG_STATE_TRANSPORT, MSG_STATE_TRACK, MSG_STATE_MIXER, MSG_STATE_QLINK
+        };
+        msg.message_type = state_types[prng_range_u32(&prng, 4u)];
+        if (msg.message_type == MSG_STATE_TRANSPORT) {
+            msg.payload_bytes_len = LAYOUT_STATE_TRANSPORT_BYTES_MAX;
+            prng_fill_bytes(&prng, msg.payload_bytes, LAYOUT_STATE_TRANSPORT_BYTES_MAX);
+        } else {
+            prop_controller_build_state_msg(&prng, &msg);
+        }
+
+        PROP_CHECK(
+            app_controller_handle_message(&ctrl, &msg, &ctrl_ep) == APP_CONTROLLER_OK, &ctx);
+        app_controller_t after_first = ctrl;
+        PROP_CHECK(
+            app_controller_handle_message(&ctrl, &msg, &ctrl_ep) == APP_CONTROLLER_OK, &ctx);
+        PROP_CHECK(memcmp(&ctrl, &after_first, sizeof(ctrl)) == 0, &ctx);
+
+        /* Play button press emits exactly one CMD_PRESS_BUTTON(PLAY, 1). */
+        PROP_CHECK(
+            app_controller_on_button(&ctrl, APP_BTN_PLAY, true, &ctrl_ep) == APP_CONTROLLER_OK,
+            &ctx);
+        transport_message_t cmd;
+        PROP_CHECK(transport_recv(&peer_ep, &cmd) == TRANSPORT_STATUS_OK, &ctx);
+        PROP_CHECK(cmd.message_type == MSG_CMD_PRESS_BUTTON, &ctx);
+        PROP_CHECK(cmd.payload_bytes_len == LAYOUT_CMD_PRESS_BUTTON_BYTES_MAX, &ctx);
+        PROP_CHECK(
+            cmd.payload_bytes[LAYOUT_CMD_PRESS_BUTTON_BUTTON_ID_OFFSET] == LAYOUT_MPC_BUTTON_PLAY,
+            &ctx);
+        PROP_CHECK(cmd.payload_bytes[LAYOUT_CMD_PRESS_BUTTON_PRESSED_OFFSET] == 1u, &ctx);
+        PROP_CHECK(transport_recv(&peer_ep, &cmd) == TRANSPORT_STATUS_EMPTY, &ctx);
+    }
+
+    /* Disconnected transport returns ERR_TRANSPORT without breaking bounds. */
+    prop_ctx_t disc_ctx = {"controller_disconnected", seed, PROP_SEMANTICS_CASES};
+    transport_close(&ctrl_ep);
+    PROP_CHECK(
+        app_controller_on_button(&ctrl, APP_BTN_PLAY, true, &ctrl_ep) ==
+        APP_CONTROLLER_ERR_TRANSPORT,
+        &disc_ctx);
+    prop_controller_verify_bounds(&disc_ctx, &ctrl);
+}
+
+/* --- Property 8: Supervisor Restart Bound Invariants --- */
+
+static void prop_run_supervisor_invariants(uint64_t seed)
+{
+    s61_assert(seed != 0u);
+    prng_t prng;
+    prng_init(&prng, seed ^ 0x8888888888888888ULL);
+
+    for (uint32_t i = 0u; i < PROP_SUPERVISOR_CASES; i++) {
+        prop_ctx_t ctx = {"supervisor_invariants", seed, i};
+        uint32_t max_fails = 1u + prng_range_u32(&prng, 8u);
+        int64_t window_s = 1 + (int64_t)prng_range_u32(&prng, 120u);
+        uint32_t delay_cfg = 1u + prng_range_u32(&prng, 10u);
+
+        app_supervisor_t sup;
+        app_supervisor_init(&sup, max_fails, window_s, delay_cfg);
+
+        uint32_t delay_out = 0u;
+        PROP_CHECK(
+            app_supervisor_decide(&sup, APP_RUNTIME_EXIT_OK, false, false, 0, &delay_out) ==
+            APP_SUPERVISOR_STOP_OK,
+            &ctx);
+        PROP_CHECK(
+            app_supervisor_decide(&sup, APP_RUNTIME_EXIT_FAULT, true, true, 0, &delay_out) ==
+            APP_SUPERVISOR_STOP_OK,
+            &ctx);
+        PROP_CHECK(
+            app_supervisor_decide(&sup, APP_RUNTIME_EXIT_ERROR, false, false, 0, &delay_out) ==
+            APP_SUPERVISOR_STOP_ERROR,
+            &ctx);
+
+        for (uint32_t f = 0u; f < max_fails; f++) {
+            int code = prng_bool(&prng) ? APP_RUNTIME_EXIT_FAULT : APP_RUNTIME_EXIT_RETRY;
+            PROP_CHECK(
+                app_supervisor_decide(&sup, code, false, false, window_s - 1, &delay_out) ==
+                APP_SUPERVISOR_RESTART,
+                &ctx);
+            PROP_CHECK(delay_out == delay_cfg, &ctx);
+        }
+        PROP_CHECK(
+            app_supervisor_decide(&sup, APP_RUNTIME_EXIT_FAULT, false, false, 0, &delay_out) ==
+            APP_SUPERVISOR_STOP_ERROR,
+            &ctx);
+    }
+}
+
+/* --- Property 9: Options File Persistence Round-Trip --- */
+
+static void prop_run_options_persistence(uint64_t seed)
+{
+    s61_assert(seed != 0u);
+    prng_t prng;
+    prng_init(&prng, seed ^ 0x9999999999999999ULL);
+
+    char temp_path[64];
+    (void)snprintf(
+        temp_path, sizeof(temp_path), "/tmp/s61_prop_opts_%" PRIx64 ".txt", seed);
+
+    for (uint32_t i = 0u; i < PROP_PERSISTENCE_CASES; i++) {
+        prop_ctx_t ctx = {"options_persistence", seed, i};
+        app_options_t saved;
+        app_options_init(&saved);
+
+        for (uint8_t idx = 0u; idx < APP_OPTION_COUNT_MAX; idx++) {
+            const app_option_spec_t *spec = app_options_spec(idx);
+            uint32_t span = (uint32_t)(spec->value_max - spec->value_min) + 1u;
+            uint8_t val = (uint8_t)(spec->value_min + prng_range_u32(&prng, span));
+            PROP_CHECK(app_options_set(&saved, idx, val) == APP_OPTIONS_OK, &ctx);
+        }
+
+        PROP_CHECK(app_options_save_file(&saved, temp_path) == APP_OPTIONS_OK, &ctx);
+        app_options_t loaded;
+        app_options_init(&loaded);
+        PROP_CHECK(app_options_load_file(&loaded, temp_path) == APP_OPTIONS_OK, &ctx);
+        PROP_CHECK(memcmp(loaded.values, saved.values, APP_OPTION_COUNT_MAX) == 0, &ctx);
+    }
+
+    (void)remove(temp_path);
 }
