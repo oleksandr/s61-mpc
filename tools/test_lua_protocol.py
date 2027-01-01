@@ -24,6 +24,7 @@ LUA_FILES: Final[tuple[Path, ...]] = (
     LUA_DIR / "layouts.lua",
     LUA_DIR / "transport_midi.lua",
     LUA_DIR / "mpc_adapter.lua",
+    REPO_ROOT / "kompleteKontrolS61.lua",
 )
 
 SYSEX_START: Final[int] = 0xF0
@@ -34,6 +35,10 @@ PAYLOAD_BYTES_MAX: Final[int] = 512
 PACKED_BYTES_MAX: Final[int] = 586
 SYSEX_BYTES_MIN: Final[int] = 8
 SYSEX_BYTES_MAX: Final[int] = 594
+CC_FRAME_START: Final[int] = 114
+CC_FRAME_DATA: Final[int] = 115
+CC_FRAME_END: Final[int] = 116
+CC_CHANNEL: Final[int] = 0
 LINE_COLS_MAX: Final[int] = 100
 FUNCTION_LINES_MAX: Final[int] = 70
 SUBPROCESS_TIMEOUT_SECONDS: Final[int] = 15
@@ -335,29 +340,246 @@ local mock_globals = {
         Stop = function() hook_timer_stopped = true end,
     },
 }
-mpc_adapter.attach_mpc_hooks(mock_globals, "0.9.2")
-assert(mock_globals.setup.version == "0.9.2", "hook setup.version mismatch")
+local hook_state = mpc_adapter.attach_mpc_hooks(mock_globals, "0.9.3")
+assert(mock_globals.setup.version == "0.9.3", "hook setup.version mismatch")
 local ok_not_loaded, err_not_loaded = mock_globals.HandleMIDISysex(0, "abc")
 assert(not ok_not_loaded and err_not_loaded == "not_loaded", "expected not_loaded before OnLoad")
+local ok_cc_nl, err_cc_nl = mock_globals.HandleMIDICC(0, 114, protocol.MSG_PING)
+assert(not ok_cc_nl and err_cc_nl == "not_loaded", "expected not_loaded for CC before OnLoad")
 
 local ok_hook_load, err_hook_load = mock_globals.OnLoad()
 assert(ok_hook_load and err_hook_load == nil, "hook OnLoad failed")
 assert(hook_timer_ms == 40, "hook timer interval mismatch")
 assert(#hook_sent == 1 and hook_sent[1].port == 0, "hook MSG_HELLO mismatch")
+assert(hook_state.helper_seen == false and hook_state.tick_count == 0, "initial idle state")
 
-assert(mock_globals.HandleTimer() == 3 and #hook_sent == 4, "hook first timer tick mismatch")
-assert(mock_globals.HandleTimer() == 0 and #hook_sent == 4, "hook unchanged timer tick mismatch")
+-- Tick 0 polls immediately, ticks 1..9 are throttled while helper_seen == false.
+assert(mock_globals.HandleTimer() == 3 and #hook_sent == 4, "hook tick 0 poll mismatch")
 mock_track0.Mute.value = false
-assert(mock_globals.HandleTimer() == 2 and #hook_sent == 6, "hook track+mixer delta mismatch")
+for idle_tick = 1, 9 do
+    assert(mock_globals.HandleTimer() == 0, "expected throttled idle tick " .. idle_tick)
+end
+assert(#hook_sent == 4, "no frames should be sent during throttled idle ticks")
+-- Tick 10 polls and picks up the pending track+mixer mutation.
+assert(mock_globals.HandleTimer() == 2 and #hook_sent == 6, "hook tick 10 poll mismatch")
 
+-- First inbound SysEx sets helper_seen = true and disables 1-in-10 throttling immediately.
 local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
 assert(mock_globals.HandleMIDISysex(stripped_ping), "1-arg stripped HandleMIDISysex failed")
+assert(hook_state.helper_seen == true, "expected helper_seen after inbound sysex")
 assert(#hook_sent == 7, "expected pong for 1-arg stripped sysex")
 assert(mock_globals.HandleMIDISysex(0, ping_frame), "2-arg framed HandleMIDISysex failed")
 assert(#hook_sent == 8, "expected pong for 2-arg framed sysex")
 
+-- With helper_seen == true, every consecutive tick polls immediately.
+mock_track0.Mute.value = true
+assert(mock_globals.HandleTimer() == 2 and #hook_sent == 10, "expected unthrottled tick 1")
+mock_track0.Mute.value = false
+assert(mock_globals.HandleTimer() == 2 and #hook_sent == 12, "expected unthrottled tick 2")
+
 mock_globals.OnUnload()
 assert(hook_timer_stopped == true, "hook OnUnload did not stop timer")
+assert(hook_state.helper_seen == false and hook_state.tick_count == 0, "unload reset mismatch")
+"""
+
+LUA_TEST_CC_FRAME_BODY: Final[str] = """
+-- Cross-check protocol.cc_checksum, protocol.unpack_7bit, and transport:handle_cc
+-- against Python reference vectors (empty, small, high-bit, max 512-byte payloads).
+assert(protocol.CC_FRAME_START == 114, "CC_FRAME_START mismatch")
+assert(protocol.CC_FRAME_DATA == 115, "CC_FRAME_DATA mismatch")
+assert(protocol.CC_FRAME_END == 116, "CC_FRAME_END mismatch")
+assert(protocol.CC_CHANNEL == 0, "CC_CHANNEL mismatch")
+
+local cc_received = {}
+local cc_tr = transport.new(function() end)
+assert(cc_tr:on_message(function(mtype, pl)
+    cc_received[#cc_received + 1] = { mtype = mtype, payload = pl }
+end))
+
+for idx, vec in ipairs(vectors) do
+    local payload = from_hex(vec.payload_hex)
+    local packed = from_hex(vec.packed_hex)
+    local cksum = protocol.cc_checksum(vec.msg_type, packed)
+    assert(cksum == vec.cc_checksum, "cc_checksum mismatch at vector " .. idx)
+
+    local unpacked, up_err = protocol.unpack_7bit(packed)
+    assert(up_err == nil and unpacked == payload, "unpack_7bit mismatch at vector " .. idx)
+
+    local before_count = #cc_received
+    local ok_s, err_s = cc_tr:handle_cc(protocol.CC_CHANNEL, protocol.CC_FRAME_START, vec.msg_type)
+    assert(ok_s and err_s == nil, "CC_FRAME_START failed at vector " .. idx)
+    for b_idx = 1, #packed do
+        local ok_d, err_d = cc_tr:handle_cc(
+            protocol.CC_CHANNEL, protocol.CC_FRAME_DATA, string.byte(packed, b_idx)
+        )
+        assert(ok_d and err_d == nil, "CC_FRAME_DATA failed at vector " .. idx)
+    end
+    local ok_e, err_e = cc_tr:handle_cc(protocol.CC_CHANNEL, protocol.CC_FRAME_END, cksum)
+    assert(ok_e and err_e == nil, "CC_FRAME_END failed at vector " .. idx)
+    assert(#cc_received == before_count + 1, "CC dispatch missing at vector " .. idx)
+    assert(cc_received[#cc_received].mtype == vec.msg_type, "CC msg_type mismatch")
+    assert(cc_received[#cc_received].payload == payload, "CC payload mismatch")
+end
+assert(cc_tr.frames_recv_count == #vectors, "CC frames_recv_count mismatch")
+assert(cc_tr.decode_error_count == 0, "unexpected CC decode errors on valid vectors")
+
+-- Unrelated CCs return false, nil without error and do not corrupt an active CC frame.
+local ok_ign, err_ign = cc_tr:handle_cc(0, 7, 64)
+assert(not ok_ign and err_ign == nil, "unrelated CC 7 should be ignored")
+assert(cc_tr.decode_error_count == 0, "unrelated CC must not count as decode error")
+
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_PING))
+local ok_mid_ign, err_mid_ign = cc_tr:handle_cc(0, 113, 99)
+assert(not ok_mid_ign and err_mid_ign == nil, "CC 113 mid-frame must be ignored")
+local ok_mid_ign2, err_mid_ign2 = cc_tr:handle_cc(0, 117, 12)
+assert(not ok_mid_ign2 and err_mid_ign2 == nil, "CC 117 mid-frame must be ignored")
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_END, protocol.MSG_PING))
+assert(cc_received[#cc_received].mtype == protocol.MSG_PING, "mid-frame unrelated CC broke frame")
+assert(cc_received[#cc_received].payload == "", "expected empty payload after ignored CCs")
+
+-- Negative space: stray DATA and stray END when inactive.
+local errs = cc_tr.decode_error_count
+local ok_sd, err_sd = cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x05)
+assert(not ok_sd and err_sd == protocol.ERR_TOO_SHORT, "expected ERR_TOO_SHORT on stray DATA")
+errs = errs + 1
+assert(cc_tr.decode_error_count == errs, "decode_error_count mismatch after stray DATA")
+
+local ok_se, err_se = cc_tr:handle_cc(0, protocol.CC_FRAME_END, 0x05)
+assert(not ok_se and err_se == protocol.ERR_TOO_SHORT, "expected ERR_TOO_SHORT on stray END")
+errs = errs + 1
+assert(cc_tr.decode_error_count == errs, "decode_error_count mismatch after stray END")
+
+-- Negative space: bad checksum rejection.
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_PING))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x00))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x41))
+local bad_ck = (protocol.MSG_PING ~ 0x00 ~ 0x41 ~ 0x01) & 0x7F
+local ok_ck, err_ck = cc_tr:handle_cc(0, protocol.CC_FRAME_END, bad_ck)
+assert(not ok_ck and err_ck == protocol.ERR_BAD_DATA_BYTE, "expected ERR_BAD_DATA_BYTE on checksum")
+assert(cc_tr.cc_active == false, "cc_active must reset after bad checksum")
+errs = errs + 1
+assert(cc_tr.decode_error_count == errs, "decode_error_count mismatch after bad checksum")
+
+-- Negative space: invalid byte value on START / DATA / END.
+local ok_bs, err_bs = cc_tr:handle_cc(0, protocol.CC_FRAME_START, 128)
+assert(not ok_bs and err_bs == protocol.ERR_BAD_MSG_TYPE, "expected ERR_BAD_MSG_TYPE on 128")
+errs = errs + 1
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_PING))
+local ok_bd, err_bd = cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, -1)
+assert(not ok_bd and err_bd == protocol.ERR_BAD_DATA_BYTE, "expected ERR_BAD_DATA_BYTE on -1")
+assert(cc_tr.cc_active == false, "cc_active must reset after bad data byte")
+errs = errs + 1
+assert(cc_tr.decode_error_count == errs, "decode_error_count mismatch after bad data")
+
+-- Negative space: overflow beyond PACKED_BYTES_MAX (586 bytes).
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_STATE_SONG))
+for _ = 1, protocol.PACKED_BYTES_MAX do
+    assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0))
+end
+local ok_ov, err_ov = cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0)
+assert(not ok_ov and err_ov == protocol.ERR_FRAME_TOO_LARGE, "expected ERR_FRAME_TOO_LARGE")
+assert(cc_tr.cc_active == false, "cc_active must reset on overflow")
+errs = errs + 1
+assert(cc_tr.decode_error_count == errs, "decode_error_count mismatch after overflow")
+
+-- Negative space: truncated 7-bit group (single packed byte) with valid checksum.
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_PING))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x00))
+local ok_tr, err_tr = cc_tr:handle_cc(0, protocol.CC_FRAME_END, protocol.MSG_PING)
+assert(not ok_tr and err_tr == protocol.ERR_TRUNCATED_GROUP, "expected ERR_TRUNCATED_GROUP")
+errs = errs + 1
+assert(cc_tr.decode_error_count == errs, "decode_error_count mismatch after truncated group")
+
+-- Positive space: mid-frame restart on new CC 114 cleanly replaces abandoned frame.
+local recv_before_restart = #cc_received
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_STATE_TRACK))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x00))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x55))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_START, protocol.MSG_PONG))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x00))
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_DATA, 0x42))
+local restart_ck = protocol.cc_checksum(protocol.MSG_PONG, "\\x00\\x42")
+assert(cc_tr:handle_cc(0, protocol.CC_FRAME_END, restart_ck))
+assert(#cc_received == recv_before_restart + 1, "restarted frame should dispatch once")
+assert(cc_received[#cc_received].mtype == protocol.MSG_PONG, "restarted msg_type mismatch")
+assert(cc_received[#cc_received].payload == "B", "restarted payload mismatch")
+assert(cc_tr.decode_error_count == errs, "mid-frame restart must not count as error")
+
+-- End-to-end HandleMIDICC dispatch to mpc.controlSurface.play.Hold()/Release()
+-- covering both (channel, cc, value) and (self, channel, cc, value) call shapes,
+-- plus helper_seen wake-up from idle 1-in-10 throttling.
+local surface_events = {}
+local cc_mock_mpc = {
+    sequencer = {
+        Playing = { value = false },
+        RecordState = { value = 0 },
+        OverdubState = { value = 0 },
+        Loop = { value = false },
+        MetronomeEnabled = { value = false },
+        GetBPM = function() return 120.0 end,
+        PlayheadPosition = function() return 0 end,
+    },
+    tracks = {
+        currentTrack = mock_track0,
+        normalTracks = { Count = { value = 1 }, [0] = mock_track0 },
+        masterTracks = { Count = { value = 0 } },
+    },
+    controlSurface = {
+        play = {
+            Hold = function() surface_events[#surface_events + 1] = "play.Hold" end,
+            Release = function() surface_events[#surface_events + 1] = "play.Release" end,
+        },
+    },
+}
+local cc_hook_sent = {}
+local cc_globals = {
+    mpc = cc_mock_mpc,
+    midiOut = {
+        SendMIDISysex = function(body, port)
+            cc_hook_sent[#cc_hook_sent + 1] = { body = body, port = port }
+        end,
+    },
+    timer = { Start = function() end, Stop = function() end },
+}
+local cc_state = mpc_adapter.attach_mpc_hooks(cc_globals, "0.9.3")
+assert(cc_globals.OnLoad(), "cc_globals OnLoad failed")
+assert(cc_globals.HandleTimer() == 3, "cc_globals tick 0 poll failed")
+cc_mock_mpc.sequencer.Playing.value = true
+assert(cc_globals.HandleTimer() == 0, "cc_globals tick 1 should be throttled before helper_seen")
+
+local function send_cc_frame(call_fn, msg_type, payload)
+    local frame = assert(protocol.sysex_encode(msg_type, payload))
+    local packed = string.sub(frame, protocol.HEADER_BYTES + 1, #frame - protocol.FOOTER_BYTES)
+    local ck = protocol.cc_checksum(msg_type, packed)
+    assert(call_fn(protocol.CC_CHANNEL, protocol.CC_FRAME_START, msg_type))
+    for i = 1, #packed do
+        assert(call_fn(protocol.CC_CHANNEL, protocol.CC_FRAME_DATA, string.byte(packed, i)))
+    end
+    assert(call_fn(protocol.CC_CHANNEL, protocol.CC_FRAME_END, ck))
+end
+
+-- 3-arg call shape: HandleMIDICC(channel, cc, value) -> play.Hold()
+send_cc_frame(
+    cc_globals.HandleMIDICC,
+    protocol.MSG_CMD_PRESS_BUTTON,
+    string.char(mpc_adapter.BTN_PLAY, 1)
+)
+assert(cc_state.helper_seen == true, "HandleMIDICC must set helper_seen = true")
+assert(surface_events[1] == "play.Hold", "expected controlSurface.play.Hold()")
+
+-- Immediate unthrottled timer tick right after HandleMIDICC wake-up.
+assert(cc_globals.HandleTimer() == 1, "expected immediate unthrottled poll after HandleMIDICC")
+
+-- 4-arg method call shape: ctrl:HandleMIDICC(channel, cc, value) -> play.Release()
+send_cc_frame(
+    function(ch, cc, val)
+        return cc_globals.kompleteKontrolS61Controls:HandleMIDICC(ch, cc, val)
+    end,
+    protocol.MSG_CMD_PRESS_BUTTON,
+    string.char(mpc_adapter.BTN_PLAY, 0)
+)
+assert(surface_events[2] == "play.Release", "expected controlSurface.play.Release()")
+cc_globals.OnUnload()
 """
 
 LUA_TEST_TIER2C_BODY: Final[str] = """
@@ -658,6 +880,16 @@ def find_lua_binary() -> str | None:
     return None
 
 
+def reference_cc_checksum(msg_type: int, packed: bytes) -> int:
+    """Independent reference XOR checksum matching C/Lua CC-frame wire format."""
+    invariant(0 <= msg_type <= 0x7F, "msg_type out of 7-bit range")
+    checksum = msg_type
+    for byte_val in packed:
+        invariant((byte_val & 0x80) == 0, "packed byte must be 7-bit")
+        checksum ^= byte_val
+    return checksum & 0x7F
+
+
 def build_reference_vectors() -> list[dict[str, object]]:
     """Generate deterministic positive-space test vectors."""
     vectors: list[tuple[int, bytes]] = [
@@ -680,11 +912,15 @@ def build_reference_vectors() -> list[dict[str, object]]:
         dec_type, dec_payload = reference_sysex_decode(expected_frame)
         invariant(dec_type == msg_type, "python reference msg_type roundtrip failed")
         invariant(dec_payload == payload, "python reference payload roundtrip failed")
+        packed = expected_frame[7:-1]
+        cc_checksum = reference_cc_checksum(msg_type, packed)
         encoded_vectors.append(
             {
                 "msg_type": msg_type,
                 "payload_hex": payload.hex(),
                 "frame_hex": expected_frame.hex(),
+                "packed_hex": packed.hex(),
+                "cc_checksum": cc_checksum,
             }
         )
     return encoded_vectors
@@ -746,8 +982,12 @@ def encode_lua_table(vectors: list[dict[str, object]]) -> str:
         msg_type = vec["msg_type"]
         payload_hex = vec["payload_hex"]
         frame_hex = vec["frame_hex"]
+        packed_hex = vec["packed_hex"]
+        cc_checksum = vec["cc_checksum"]
         rows.append(
-            f'{{ msg_type = {msg_type}, payload_hex = "{payload_hex}", frame_hex = "{frame_hex}" }}'
+            f'{{ msg_type = {msg_type}, payload_hex = "{payload_hex}", '
+            f'frame_hex = "{frame_hex}", packed_hex = "{packed_hex}", '
+            f"cc_checksum = {cc_checksum} }}"
         )
     return "{\n" + ",\n".join(rows) + "\n}"
 
@@ -772,6 +1012,7 @@ def build_lua_test_script(vectors_lua: str) -> str:
         + LUA_TEST_PROTOCOL_BODY
         + LUA_TEST_TRANSPORT_BODY
         + LUA_TEST_ADAPTER_BODY
+        + LUA_TEST_CC_FRAME_BODY
         + LUA_TEST_TIER2C_BODY
     )
 

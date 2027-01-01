@@ -33,7 +33,18 @@ enum {
 
     PROTOCOL_PAYLOAD_BYTES_MAX = 512u,
     PROTOCOL_PACKED_BYTES_MAX = 586u,
-    PROTOCOL_SYSEX_BYTES_MAX = 594u
+    PROTOCOL_SYSEX_BYTES_MAX = 594u,
+
+    /*
+     * CC-framed downlink (Helper -> MPC):
+     *   CC 114: frame start, value = message_type (0..127)
+     *   CC 115: packed 7-bit payload byte (0..127), repeated for each packed byte
+     *   CC 116: frame end, value = 7-bit XOR checksum over message_type and packed bytes
+     */
+    PROTOCOL_CC_FRAME_START = 114u,
+    PROTOCOL_CC_FRAME_DATA = 115u,
+    PROTOCOL_CC_FRAME_END = 116u,
+    PROTOCOL_CC_CHANNEL = 0u
 };
 
 typedef enum {
@@ -72,6 +83,24 @@ typedef enum {
 } protocol_message_type_t;
 
 size_t protocol_packed_bytes_len(size_t payload_bytes_len);
+
+uint8_t protocol_cc_checksum(
+    uint8_t message_type,
+    const uint8_t *packed_bytes,
+    size_t packed_bytes_len);
+
+size_t protocol_pack_7bit(
+    const uint8_t *payload_bytes,
+    size_t payload_bytes_len,
+    uint8_t *packed_bytes,
+    size_t packed_bytes_cap);
+
+protocol_status_t protocol_unpack_7bit(
+    const uint8_t *packed_bytes,
+    size_t packed_bytes_len,
+    uint8_t *payload_bytes,
+    size_t payload_bytes_cap,
+    size_t *payload_bytes_len_out);
 
 protocol_status_t protocol_sysex_encode(
     uint8_t message_type,

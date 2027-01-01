@@ -13,6 +13,35 @@ S61_STATIC_ASSERT(
 S61_STATIC_ASSERT(
     PROTOCOL_SYSEX_BYTES_MAX == PROTOCOL_SYSEX_OVERHEAD_BYTES + PROTOCOL_PACKED_BYTES_MAX,
     "Max SysEx frame must equal overhead plus max packed bytes");
+S61_STATIC_ASSERT(
+    PROTOCOL_CC_FRAME_START <= 0x7Fu &&
+    PROTOCOL_CC_FRAME_DATA <= 0x7Fu &&
+    PROTOCOL_CC_FRAME_END <= 0x7Fu,
+    "CC framing controller numbers must be valid 7-bit MIDI CC values");
+S61_STATIC_ASSERT(
+    PROTOCOL_CC_CHANNEL <= 15u,
+    "CC framing channel must be in 0..15");
+
+uint8_t protocol_cc_checksum(
+    uint8_t message_type,
+    const uint8_t *packed_bytes,
+    size_t packed_bytes_len)
+{
+    s61_assert(message_type <= 0x7Fu);
+    s61_assert(packed_bytes_len <= PROTOCOL_PACKED_BYTES_MAX);
+    if (packed_bytes_len > 0u) {
+        s61_assert(packed_bytes != NULL);
+    }
+
+    uint8_t checksum = (uint8_t)(message_type & 0x7Fu);
+    for (size_t index = 0u; index < packed_bytes_len; index++) {
+        s61_assert((packed_bytes[index] & 0x80u) == 0u);
+        checksum = (uint8_t)(checksum ^ packed_bytes[index]);
+    }
+    checksum = (uint8_t)(checksum & 0x7Fu);
+    s61_assert(checksum <= 0x7Fu);
+    return checksum;
+}
 
 size_t protocol_packed_bytes_len(size_t payload_bytes_len)
 {
@@ -30,7 +59,7 @@ size_t protocol_packed_bytes_len(size_t payload_bytes_len)
     return packed_bytes_len;
 }
 
-static size_t protocol_pack_7bit(
+size_t protocol_pack_7bit(
     const uint8_t *payload_bytes,
     size_t payload_bytes_len,
     uint8_t *packed_bytes,
@@ -76,14 +105,16 @@ static size_t protocol_pack_7bit(
     return target_index;
 }
 
-static protocol_status_t protocol_unpack_7bit(
+protocol_status_t protocol_unpack_7bit(
     const uint8_t *packed_bytes,
     size_t packed_bytes_len,
     uint8_t *payload_bytes,
     size_t payload_bytes_cap,
     size_t *payload_bytes_len_out)
 {
-    s61_assert(packed_bytes != NULL);
+    if (packed_bytes_len > 0u) {
+        s61_assert(packed_bytes != NULL);
+    }
     s61_assert(payload_bytes != NULL);
     s61_assert(payload_bytes_len_out != NULL);
 

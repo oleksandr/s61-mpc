@@ -47,7 +47,7 @@ typedef int (*alsa_seq_create_simple_port_fn)(
     const char *,
     unsigned int,
     unsigned int);
-typedef int (*alsa_seq_event_output_direct_fn)(snd_seq_t *, snd_seq_event_t *);
+typedef int (*alsa_seq_event_output_fn)(snd_seq_t *, snd_seq_event_t *);
 typedef int (*alsa_seq_drain_output_fn)(snd_seq_t *);
 typedef int (*alsa_seq_event_input_fn)(snd_seq_t *, snd_seq_event_t **);
 typedef int (*alsa_seq_poll_descriptors_count_fn)(snd_seq_t *, short);
@@ -57,15 +57,19 @@ S61_STATIC_ASSERT(
     sizeof(alsa_seq_open_fn) == sizeof(void *),
     "Function pointer size must match void pointer size for dlsym");
 S61_STATIC_ASSERT(
+    sizeof(alsa_seq_event_output_fn) == sizeof(void *),
+    "Event output function pointer size must match void pointer size for dlsym");
+S61_STATIC_ASSERT(
     sizeof(alsa_seq_drain_output_fn) == sizeof(void *),
     "Drain function pointer size must match void pointer size for dlsym");
 
 /*
  * Per-instance runtime state kept file-scoped so transport.h stays unchanged.
- * Holds multi-chunk SysEx reassembly buffer and snd_seq_drain_output pointer.
+ * Holds multi-chunk SysEx reassembly buffer and ALSA output/drain pointers.
  */
 typedef struct {
     const transport_alsa_t *owner;
+    void *fn_event_output_sym;
     void *fn_drain_output_sym;
     uint8_t sysex_rx_bytes[PROTOCOL_SYSEX_BYTES_MAX];
     size_t sysex_rx_bytes_len;
@@ -164,16 +168,19 @@ static bool transport_alsa_load_symbols(
         alsa->api_symbols[sym_index] = symbol;
     }
 
+    void *output_sym = dlsym(handle, "snd_seq_event_output");
     void *drain_sym = dlsym(handle, "snd_seq_drain_output");
-    if (drain_sym == NULL) {
+    if (output_sym == NULL || drain_sym == NULL) {
         (void)dlclose(handle);
         memset(alsa->api_symbols, 0, sizeof(alsa->api_symbols));
         return false;
     }
 
+    state->fn_event_output_sym = output_sym;
     state->fn_drain_output_sym = drain_sym;
     alsa->dl_handle = handle;
     s61_assert(alsa->dl_handle != NULL);
+    s61_assert(state->fn_event_output_sym != NULL);
     s61_assert(state->fn_drain_output_sym != NULL);
     return true;
 }
@@ -328,25 +335,35 @@ static transport_status_t transport_alsa_map_errno(int rc)
     return TRANSPORT_STATUS_ERR_IO;
 }
 
-static transport_status_t transport_alsa_send_event(
+static transport_status_t transport_alsa_queue_cc_event(
     transport_alsa_t *alsa,
     const transport_alsa_state_t *state,
-    snd_seq_event_t *ev)
+    uint8_t cc_number,
+    uint8_t cc_value)
 {
     s61_assert(alsa != NULL);
     s61_assert(state != NULL);
-    s61_assert(ev != NULL);
+    s61_assert(cc_number <= 0x7Fu);
+    s61_assert(cc_value <= 0x7Fu);
 
-    alsa_seq_event_output_direct_fn fn_out = NULL;
-    alsa_seq_drain_output_fn fn_drain = NULL;
-    memcpy(&fn_out, &alsa->api_symbols[ALSA_SYM_SEQ_EVENT_OUTPUT_DIRECT], sizeof(fn_out));
-    memcpy(&fn_drain, &state->fn_drain_output_sym, sizeof(fn_drain));
+    alsa_seq_event_output_fn fn_out = NULL;
+    memcpy(&fn_out, &state->fn_event_output_sym, sizeof(fn_out));
     s61_assert(fn_out != NULL);
-    s61_assert(fn_drain != NULL);
+
+    snd_seq_event_t ev;
+    snd_seq_ev_clear(&ev);
+    snd_seq_ev_set_source(&ev, (unsigned char)alsa->port_id);
+    snd_seq_ev_set_subs(&ev);
+    snd_seq_ev_set_direct(&ev);
+    snd_seq_ev_set_controller(
+        &ev,
+        (unsigned char)PROTOCOL_CC_CHANNEL,
+        (unsigned int)cc_number,
+        (int)cc_value);
 
     int rc = -EINTR;
     for (uint32_t retry = 0u; retry < ALSA_EINTR_RETRY_COUNT_MAX; retry++) {
-        rc = fn_out((snd_seq_t *)alsa->seq_handle, ev);
+        rc = fn_out((snd_seq_t *)alsa->seq_handle, &ev);
         if (rc != -EINTR) {
             break;
         }
@@ -354,6 +371,19 @@ static transport_status_t transport_alsa_send_event(
     if (rc < 0) {
         return transport_alsa_map_errno(rc);
     }
+    return TRANSPORT_STATUS_OK;
+}
+
+static transport_status_t transport_alsa_drain_output(
+    transport_alsa_t *alsa,
+    const transport_alsa_state_t *state)
+{
+    s61_assert(alsa != NULL);
+    s61_assert(state != NULL);
+
+    alsa_seq_drain_output_fn fn_drain = NULL;
+    memcpy(&fn_drain, &state->fn_drain_output_sym, sizeof(fn_drain));
+    s61_assert(fn_drain != NULL);
 
     int drain_rc = -EINTR;
     for (uint32_t retry = 0u; retry < ALSA_EINTR_RETRY_COUNT_MAX; retry++) {
@@ -400,14 +430,35 @@ static transport_status_t transport_alsa_send(
         return TRANSPORT_STATUS_ERR_MALFORMED;
     }
 
-    snd_seq_event_t ev;
-    snd_seq_ev_clear(&ev);
-    snd_seq_ev_set_source(&ev, (unsigned char)alsa->port_id);
-    snd_seq_ev_set_subs(&ev);
-    snd_seq_ev_set_direct(&ev);
-    snd_seq_ev_set_sysex(&ev, (unsigned int)frame_bytes_len, alsa->tx_frame_bytes);
+    s61_assert(frame_bytes_len >= PROTOCOL_SYSEX_OVERHEAD_BYTES);
+    const uint8_t *packed_bytes = alsa->tx_frame_bytes + PROTOCOL_SYSEX_HEADER_BYTES;
+    size_t packed_bytes_len = frame_bytes_len - PROTOCOL_SYSEX_OVERHEAD_BYTES;
+    uint8_t checksum = protocol_cc_checksum(
+        message->message_type,
+        packed_bytes,
+        packed_bytes_len);
 
-    return transport_alsa_send_event(alsa, state, &ev);
+    transport_status_t status = transport_alsa_queue_cc_event(
+        alsa, state, PROTOCOL_CC_FRAME_START, message->message_type);
+    if (status != TRANSPORT_STATUS_OK) {
+        return status;
+    }
+
+    for (size_t index = 0u; index < packed_bytes_len; index++) {
+        status = transport_alsa_queue_cc_event(
+            alsa, state, PROTOCOL_CC_FRAME_DATA, packed_bytes[index]);
+        if (status != TRANSPORT_STATUS_OK) {
+            return status;
+        }
+    }
+
+    status = transport_alsa_queue_cc_event(
+        alsa, state, PROTOCOL_CC_FRAME_END, checksum);
+    if (status != TRANSPORT_STATUS_OK) {
+        return status;
+    }
+
+    return transport_alsa_drain_output(alsa, state);
 }
 
 static transport_status_t transport_alsa_decode_accumulated(

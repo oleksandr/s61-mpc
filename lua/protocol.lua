@@ -26,10 +26,20 @@ protocol.SYSEX_BYTES_MAX =
     protocol.HEADER_BYTES + protocol.PACKED_BYTES_MAX + protocol.FOOTER_BYTES
 protocol.MSG_TYPE_MAX = 0x7F
 
+-- MIDI CC-frame transport constants (Helper -> MPC, aligned with helper/protocol.h).
+protocol.CC_FRAME_START = 114
+protocol.CC_FRAME_DATA = 115
+protocol.CC_FRAME_END = 116
+protocol.CC_CHANNEL = 0
+
 -- Module-load constant invariants.
 assert(protocol.SYSEX_BYTES_MIN == 8, "SYSEX_BYTES_MIN must be 8")
 assert(protocol.PACKED_BYTES_MAX == 586, "PACKED_BYTES_MAX must be 586")
 assert(protocol.SYSEX_BYTES_MAX == 594, "SYSEX_BYTES_MAX must be 594")
+assert(protocol.CC_FRAME_START == 114, "CC_FRAME_START must be 114")
+assert(protocol.CC_FRAME_DATA == 115, "CC_FRAME_DATA must be 115")
+assert(protocol.CC_FRAME_END == 116, "CC_FRAME_END must be 116")
+assert(protocol.CC_CHANNEL == 0, "CC_CHANNEL must be 0")
 
 -- Message type constants (0x10..0x1F), aligned byte-for-byte with helper/protocol.h.
 protocol.MSG_HELLO = 0x10
@@ -68,6 +78,8 @@ protocol.ERR_HIGH_BIT_DATA = "high_bit_data"
 protocol.ERR_TRUNCATED_GROUP = "truncated_group"
 protocol.ERR_UNUSED_FLAG_BIT = "unused_flag_bit"
 protocol.ERR_DECODED_TOO_LARGE = "decoded_too_large"
+protocol.ERR_TOO_SHORT = "too_short"
+protocol.ERR_BAD_DATA_BYTE = "bad_data_byte"
 
 local string_byte = string.byte
 local string_char = string.char
@@ -201,28 +213,42 @@ function protocol.sysex_encode(msg_type, payload_bytes)
     return frame_bytes, nil
 end
 
-function protocol.sysex_decode(frame_bytes)
-    local msg_type, err_code = validate_frame_envelope(frame_bytes)
-    if err_code ~= nil then
-        return nil, nil, err_code
+function protocol.cc_checksum(msg_type, packed_bytes)
+    assert(is_valid_msg_type(msg_type), "msg_type must be a 7-bit integer")
+    if packed_bytes == nil then
+        packed_bytes = ""
     end
+    assert(type(packed_bytes) == "string", "packed_bytes must be a string")
 
-    local packed_start = protocol.HEADER_BYTES + 1
-    local packed_end = #frame_bytes - protocol.FOOTER_BYTES
-    local packed_len = packed_end - packed_start + 1
+    local checksum = msg_type
+    local packed_len = #packed_bytes
+    for index = 1, packed_len do
+        checksum = checksum ~ string_byte(packed_bytes, index)
+    end
+    return checksum & 0x7F
+end
+
+function protocol.unpack_7bit(packed_bytes)
+    if type(packed_bytes) ~= "string" then
+        return nil, protocol.ERR_BAD_TYPE
+    end
+    local packed_len = #packed_bytes
     if packed_len == 0 then
-        return msg_type, "", nil
+        return "", nil
+    end
+    if packed_len > protocol.PACKED_BYTES_MAX then
+        return nil, protocol.ERR_FRAME_TOO_LARGE
     end
 
     local parts = {}
     local part_count = 0
     local decoded_bytes = 0
-    local cursor = packed_start
+    local cursor = 1
 
-    while cursor <= packed_end do
-        local remaining_packed = packed_end - cursor + 1
+    while cursor <= packed_len do
+        local remaining_packed = packed_len - cursor + 1
         if remaining_packed < 2 then
-            return nil, nil, protocol.ERR_TRUNCATED_GROUP
+            return nil, protocol.ERR_TRUNCATED_GROUP
         end
         local group_packed_len = remaining_packed
         if group_packed_len > protocol.GROUP_PACKED_BYTES_MAX then
@@ -231,12 +257,12 @@ function protocol.sysex_decode(frame_bytes)
         local group_raw_len = group_packed_len - 1
         decoded_bytes = decoded_bytes + group_raw_len
         if decoded_bytes > protocol.PAYLOAD_BYTES_MAX then
-            return nil, nil, protocol.ERR_DECODED_TOO_LARGE
+            return nil, protocol.ERR_DECODED_TOO_LARGE
         end
 
-        local chunk, chunk_err = unpack_7bit_group(frame_bytes, cursor, group_raw_len)
+        local chunk, chunk_err = unpack_7bit_group(packed_bytes, cursor, group_raw_len)
         if chunk_err ~= nil then
-            return nil, nil, chunk_err
+            return nil, chunk_err
         end
         part_count = part_count + 1
         parts[part_count] = chunk
@@ -246,6 +272,22 @@ function protocol.sysex_decode(frame_bytes)
     local payload_bytes = table_concat(parts, "", 1, part_count)
     assert(#payload_bytes == decoded_bytes, "decoded byte count mismatch")
     assert(#payload_bytes <= protocol.PAYLOAD_BYTES_MAX, "decoded payload exceeds max")
+    return payload_bytes, nil
+end
+
+function protocol.sysex_decode(frame_bytes)
+    local msg_type, err_code = validate_frame_envelope(frame_bytes)
+    if err_code ~= nil then
+        return nil, nil, err_code
+    end
+
+    local packed_start = protocol.HEADER_BYTES + 1
+    local packed_end = #frame_bytes - protocol.FOOTER_BYTES
+    local packed_bytes = string.sub(frame_bytes, packed_start, packed_end)
+    local payload_bytes, unpack_err = protocol.unpack_7bit(packed_bytes)
+    if unpack_err ~= nil then
+        return nil, nil, unpack_err
+    end
     return msg_type, payload_bytes, nil
 end
 

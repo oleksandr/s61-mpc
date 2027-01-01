@@ -21,6 +21,28 @@ transport.ERR_SEND_FAILED = "send_failed"
 
 assert(transport.HANDLERS_COUNT_MAX > 0, "HANDLERS_COUNT_MAX must be positive")
 
+local string_char = string.char
+local table_concat = table.concat
+
+local function is_valid_u7(value)
+    if type(value) ~= "number" or math.type(value) ~= "integer" then
+        return false
+    end
+    return value >= 0 and value <= 127
+end
+
+local function dispatch_message(self, msg_type, payload_bytes)
+    self.frames_recv_count = self.frames_recv_count + 1
+    local count = self.handler_count
+    assert(count <= transport.HANDLERS_COUNT_MAX, "handler count exceeds bound")
+    for index = 1, count do
+        local callback = self.handlers[index]
+        if type(callback) == "function" then
+            callback(msg_type, payload_bytes)
+        end
+    end
+end
+
 -- Creates a send_sysex_fn compatible with MPC OS 3.11 midiOut.SendMIDISysex,
 -- which automatically wraps the provided body with leading 0xF0 and trailing 0xF7.
 function transport.mpc_sysex_sender(midi_out, port_index)
@@ -52,6 +74,11 @@ function transport.new(send_sysex_fn)
         frames_sent_count = 0,
         frames_recv_count = 0,
         decode_error_count = 0,
+        cc_active = false,
+        cc_msg_type = 0,
+        cc_bytes = {},
+        cc_len = 0,
+        cc_checksum = 0,
     }
     return setmetatable(instance, transport)
 end
@@ -89,16 +116,70 @@ function transport:handle_sysex(raw_bytes)
         return false, err_code
     end
 
-    self.frames_recv_count = self.frames_recv_count + 1
-    local count = self.handler_count
-    assert(count <= transport.HANDLERS_COUNT_MAX, "handler count exceeds bound")
-    for index = 1, count do
-        local callback = self.handlers[index]
-        if type(callback) == "function" then
-            callback(msg_type, payload_bytes)
-        end
-    end
+    dispatch_message(self, msg_type, payload_bytes)
     return true, nil
+end
+
+function transport:handle_cc(_channel, cc, value)
+    if cc == protocol.CC_FRAME_START then
+        if not is_valid_u7(value) then
+            self.cc_active = false
+            self.decode_error_count = self.decode_error_count + 1
+            return false, protocol.ERR_BAD_MSG_TYPE
+        end
+        self.cc_active = true
+        self.cc_msg_type = value
+        self.cc_len = 0
+        self.cc_checksum = value
+        return true, nil
+    end
+
+    if cc == protocol.CC_FRAME_DATA then
+        if not self.cc_active then
+            self.decode_error_count = self.decode_error_count + 1
+            return false, protocol.ERR_TOO_SHORT
+        end
+        if not is_valid_u7(value) then
+            self.cc_active = false
+            self.decode_error_count = self.decode_error_count + 1
+            return false, protocol.ERR_BAD_DATA_BYTE
+        end
+        if self.cc_len >= protocol.PACKED_BYTES_MAX then
+            self.cc_active = false
+            self.decode_error_count = self.decode_error_count + 1
+            return false, protocol.ERR_FRAME_TOO_LARGE
+        end
+        local next_len = self.cc_len + 1
+        self.cc_len = next_len
+        self.cc_bytes[next_len] = string_char(value)
+        self.cc_checksum = self.cc_checksum ~ value
+        return true, nil
+    end
+
+    if cc == protocol.CC_FRAME_END then
+        if not self.cc_active then
+            self.decode_error_count = self.decode_error_count + 1
+            return false, protocol.ERR_TOO_SHORT
+        end
+        self.cc_active = false
+        if not is_valid_u7(value) or (self.cc_checksum & 0x7F) ~= value then
+            self.decode_error_count = self.decode_error_count + 1
+            return false, protocol.ERR_BAD_DATA_BYTE
+        end
+        local packed_bytes = ""
+        if self.cc_len > 0 then
+            packed_bytes = table_concat(self.cc_bytes, "", 1, self.cc_len)
+        end
+        local payload_bytes, err_code = protocol.unpack_7bit(packed_bytes)
+        if err_code ~= nil then
+            self.decode_error_count = self.decode_error_count + 1
+            return false, err_code
+        end
+        dispatch_message(self, self.cc_msg_type, payload_bytes)
+        return true, nil
+    end
+
+    return false, nil
 end
 
 return transport

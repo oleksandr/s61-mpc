@@ -127,22 +127,29 @@ assert(#sent_sysex == 1 and sent_sysex[1].port == 0, "expected MSG_HELLO on port
 
 local first_sent = HandleTimer()
 assert(first_sent == 2 and #sent_sysex == 3, "expected transport + track delta on first tick")
-local second_sent = HandleTimer()
-assert(second_sent == 0 and #sent_sysex == 3, "expected zero frames when state unchanged")
+local idle_throttled = HandleTimer()
+assert(idle_throttled == 0 and #sent_sysex == 3, "expected idle throttling before helper_seen")
+
+-- Send a CC-framed MSG_PING (empty payload) to wake helper_seen and verify CC downlink.
+assert(HandleMIDICC(0, bundle.protocol.CC_FRAME_START, bundle.protocol.MSG_PING))
+local ping_csum = bundle.protocol.cc_checksum(bundle.protocol.MSG_PING, "")
+assert(HandleMIDICC(0, bundle.protocol.CC_FRAME_END, ping_csum))
+assert(#sent_sysex == 4, "expected MSG_PONG for CC-framed ping")
+
 mpc.sequencer.Playing.value = true
 local third_sent = HandleTimer()
-assert(third_sent == 1 and #sent_sysex == 4, "expected transport delta when Playing changed")
+assert(third_sent == 1 and #sent_sysex == 5, "expected transport delta when Playing changed")
 
 local ping_frame, enc_err = bundle.protocol.sysex_encode(bundle.protocol.MSG_PING, "s61")
 assert(enc_err == nil and type(ping_frame) == "string", "sysex_encode failed")
 local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
 assert(HandleMIDISysex(0, stripped_ping), "HandleMIDISysex stripped failed")
-assert(#sent_sysex == 5, "expected MSG_PONG for stripped ping")
+assert(#sent_sysex == 6, "expected MSG_PONG for stripped ping")
 assert(HandleMIDISysex(0, ping_frame), "HandleMIDISysex framed failed")
-assert(#sent_sysex == 6, "expected MSG_PONG for framed ping")
+assert(#sent_sysex == 7, "expected MSG_PONG for framed ping")
 
 local pong_raw = string.char(bundle.protocol.SYSEX_START)
-    .. sent_sysex[6].body
+    .. sent_sysex[7].body
     .. string.char(bundle.protocol.SYSEX_END)
 local dec_type, dec_payload, dec_err = bundle.protocol.sysex_decode(pong_raw)
 assert(dec_err == nil and dec_type == bundle.protocol.MSG_PONG and dec_payload == "s61",

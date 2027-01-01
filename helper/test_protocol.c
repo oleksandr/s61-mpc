@@ -283,6 +283,118 @@ static void test_decode_data_and_capacity_errors(void)
             0u, &decoded_bytes_len) == PROTOCOL_STATUS_ERR_TOO_LONG);
 }
 
+static void assert_pack_unpack_roundtrip(const uint8_t *payload, size_t len)
+{
+    uint8_t packed[PROTOCOL_PACKED_BYTES_MAX];
+    size_t packed_len = protocol_pack_7bit(payload, len, packed, sizeof(packed));
+    s61_assert(packed_len == protocol_packed_bytes_len(len));
+
+    for (size_t idx = 0u; idx < packed_len; idx++) {
+        s61_assert((packed[idx] & 0x80u) == 0u);
+    }
+
+    uint8_t unpacked[PROTOCOL_PAYLOAD_BYTES_MAX];
+    size_t unpacked_len = 999u;
+    protocol_status_t status = protocol_unpack_7bit(
+        packed,
+        packed_len,
+        unpacked,
+        sizeof(unpacked),
+        &unpacked_len);
+    s61_assert(status == PROTOCOL_STATUS_OK);
+    s61_assert(unpacked_len == len);
+    if (len > 0u) {
+        s61_assert(memcmp(unpacked, payload, len) == 0);
+    }
+}
+
+static void test_pack_unpack_7bit_roundtrips(void)
+{
+    /* Empty payload (0 bytes), including NULL input pointers. */
+    uint8_t packed[PROTOCOL_PACKED_BYTES_MAX];
+    uint8_t unpacked[PROTOCOL_PAYLOAD_BYTES_MAX];
+    size_t unpacked_len = 42u;
+    s61_assert(protocol_pack_7bit(NULL, 0u, packed, sizeof(packed)) == 0u);
+    s61_assert(
+        protocol_unpack_7bit(NULL, 0u, unpacked, sizeof(unpacked), &unpacked_len) ==
+        PROTOCOL_STATUS_OK);
+    s61_assert(unpacked_len == 0u);
+
+    /* 1 byte, 7 bytes, 8 bytes. */
+    const uint8_t one_byte[1] = {0xA5u};
+    assert_pack_unpack_roundtrip(one_byte, sizeof(one_byte));
+
+    const uint8_t seven_bytes[7] = {0x80u, 0x01u, 0xFFu, 0x7Fu, 0x81u, 0x00u, 0xFEu};
+    assert_pack_unpack_roundtrip(seven_bytes, sizeof(seven_bytes));
+
+    const uint8_t eight_bytes[8] = {0x80u, 0x01u, 0xFFu, 0x7Fu, 0x81u, 0x00u, 0xFEu, 0xA5u};
+    assert_pack_unpack_roundtrip(eight_bytes, sizeof(eight_bytes));
+
+    /* All high-bit bytes 0x80..0xFF (128 bytes). */
+    uint8_t high_bytes[128];
+    for (size_t idx = 0u; idx < sizeof(high_bytes); idx++) {
+        high_bytes[idx] = (uint8_t)(0x80u + idx);
+    }
+    assert_pack_unpack_roundtrip(high_bytes, sizeof(high_bytes));
+
+    /* Max 512-byte payload. */
+    uint8_t max_payload[PROTOCOL_PAYLOAD_BYTES_MAX];
+    for (size_t idx = 0u; idx < sizeof(max_payload); idx++) {
+        max_payload[idx] = (uint8_t)((idx * 5u + 0x80u) & 0xFFu);
+    }
+    assert_pack_unpack_roundtrip(max_payload, sizeof(max_payload));
+}
+
+static void test_cc_framing_and_checksum(void)
+{
+    s61_assert(PROTOCOL_CC_FRAME_START == 114u);
+    s61_assert(PROTOCOL_CC_FRAME_DATA == 115u);
+    s61_assert(PROTOCOL_CC_FRAME_END == 116u);
+    s61_assert(PROTOCOL_CC_CHANNEL == 0u);
+
+    /* Empty packed payload: checksum equals message_type. */
+    s61_assert(protocol_cc_checksum(MSG_HELLO, NULL, 0u) == MSG_HELLO);
+    s61_assert(protocol_cc_checksum(0x00u, NULL, 0u) == 0x00u);
+    s61_assert(protocol_cc_checksum(0x7Fu, NULL, 0u) == 0x7Fu);
+
+    /* Known 8-byte payload vector: verify XOR checksum matches packed SysEx slice. */
+    const uint8_t raw_payload[8] = {
+        0x80u, 0x01u, 0xFFu, 0x7Fu, 0x81u, 0x00u, 0xFEu, 0xA5u
+    };
+    uint8_t frame_bytes[PROTOCOL_SYSEX_BYTES_MAX];
+    size_t frame_bytes_len = 0u;
+    s61_assert(
+        protocol_sysex_encode(
+            MSG_CMD_PRESS_BUTTON,
+            raw_payload,
+            sizeof(raw_payload),
+            frame_bytes,
+            sizeof(frame_bytes),
+            &frame_bytes_len) == PROTOCOL_STATUS_OK);
+
+    const uint8_t *packed_slice = frame_bytes + PROTOCOL_SYSEX_HEADER_BYTES;
+    size_t packed_len = frame_bytes_len - PROTOCOL_SYSEX_OVERHEAD_BYTES;
+    s61_assert(packed_len == 10u);
+
+    uint8_t expected_xor = MSG_CMD_PRESS_BUTTON;
+    for (size_t idx = 0u; idx < packed_len; idx++) {
+        expected_xor = (uint8_t)(expected_xor ^ packed_slice[idx]);
+    }
+    expected_xor = (uint8_t)(expected_xor & 0x7Fu);
+
+    uint8_t actual_xor = protocol_cc_checksum(MSG_CMD_PRESS_BUTTON, packed_slice, packed_len);
+    s61_assert(actual_xor == expected_xor);
+    s61_assert(actual_xor <= 0x7Fu);
+
+    /* Max 586 packed bytes checksum stays within 0..127. */
+    uint8_t max_packed[PROTOCOL_PACKED_BYTES_MAX];
+    for (size_t idx = 0u; idx < sizeof(max_packed); idx++) {
+        max_packed[idx] = (uint8_t)(idx & 0x7Fu);
+    }
+    uint8_t max_xor = protocol_cc_checksum(MSG_STATE_SONG, max_packed, sizeof(max_packed));
+    s61_assert(max_xor <= 0x7Fu);
+}
+
 int main(void)
 {
     test_empty_payload_wire_format();
@@ -292,6 +404,8 @@ int main(void)
     test_encode_negative_cases();
     test_decode_header_and_length_errors();
     test_decode_data_and_capacity_errors();
-    (void)printf("PASS  test_protocol (all 7 suites)\n");
+    test_pack_unpack_7bit_roundtrips();
+    test_cc_framing_and_checksum();
+    (void)printf("PASS  test_protocol (all 9 suites)\n");
     return 0;
 }

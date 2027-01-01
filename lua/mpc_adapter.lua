@@ -19,6 +19,7 @@ mpc_adapter.__index = mpc_adapter
 mpc_adapter.API_VERSION = 0x01
 mpc_adapter.HELPER_PORT_INDEX = 0
 mpc_adapter.TIMER_INTERVAL_MS = 40
+mpc_adapter.IDLE_POLL_DIVISOR = 10
 mpc_adapter.TRACK_NAME_BYTES_MAX = layouts.STATE_TRACK.text_bytes_max
 mpc_adapter.MIXER_TRACKS_MAX = layouts.STATE_MIXER.record_count_max
 mpc_adapter.QLINK_INDEX_MAX = 15
@@ -76,6 +77,7 @@ assert(mpc_adapter.SEQUENCE_NAME_BYTES_MAX <= 64, "SEQUENCE_NAME_BYTES_MAX out o
 assert(mpc_adapter.SETUP_OPTIONS_MAX == 20, "SETUP_OPTIONS_MAX must be 20")
 assert(mpc_adapter.TIMER_INTERVAL_MS >= 10, "TIMER_INTERVAL_MS below lower bound")
 assert(mpc_adapter.TIMER_INTERVAL_MS <= 1000, "TIMER_INTERVAL_MS exceeds upper bound")
+assert(mpc_adapter.IDLE_POLL_DIVISOR >= 1, "IDLE_POLL_DIVISOR must be >= 1")
 
 local string_byte = string.byte
 local string_char = string.char
@@ -899,13 +901,76 @@ local function create_on_load_handler(globals, state)
         local sender = transport_midi.mpc_sysex_sender(midi_out, mpc_adapter.HELPER_PORT_INDEX)
         local tr = transport_midi.new(sender)
         local adapter = mpc_adapter.new(tr, mpc_api, aperture)
+        local ok_seen, err_seen = tr:on_message(function()
+            state.helper_seen = true
+        end)
+        assert(ok_seen, "failed to register helper_seen handler: " .. tostring(err_seen))
         state.transport = tr
         state.adapter = adapter
         state.loaded = true
         state.in_timer = false
+        state.tick_count = 0
+        state.helper_seen = false
         local ok, err_code = adapter:send_hello(mpc_adapter.API_VERSION, 0)
         start_timer_if_present(timer, mpc_adapter.TIMER_INTERVAL_MS)
         return ok, err_code
+    end
+end
+
+local function create_handle_midi_sysex(state)
+    return function(arg1, arg2)
+        if state.transport == nil then
+            return false, "not_loaded"
+        end
+        local raw_data = (arg2 ~= nil) and arg2 or arg1
+        if type(raw_data) == "table" then
+            local chars = {}
+            local count = math.min(#raw_data, protocol.SYSEX_BYTES_MAX)
+            for idx = 1, count do
+                local byte_val = raw_data[idx]
+                if type(byte_val) ~= "number" then
+                    return false, protocol.ERR_BAD_TYPE
+                end
+                chars[idx] = string_char(clamp_int(byte_val, 0, 255))
+            end
+            raw_data = table.concat(chars)
+        end
+        if type(raw_data) ~= "string" then
+            return false, protocol.ERR_BAD_TYPE
+        end
+        return state.transport:handle_sysex(normalize_sysex_frame(raw_data))
+    end
+end
+
+local function create_handle_midi_cc(state)
+    return function(arg1, arg2, arg3, arg4)
+        if state.transport == nil then
+            return false, "not_loaded"
+        end
+        local channel, cc, value
+        if type(arg1) == "table" then
+            channel, cc, value = arg2, arg3, arg4
+        else
+            channel, cc, value = arg1, arg2, arg3
+        end
+        return state.transport:handle_cc(channel, cc, value)
+    end
+end
+
+local function create_handle_timer(state)
+    return function()
+        if not state.loaded or state.adapter == nil or state.in_timer then
+            return 0
+        end
+        local tick = state.tick_count
+        state.tick_count = tick + 1
+        if not state.helper_seen and (tick % mpc_adapter.IDLE_POLL_DIVISOR) ~= 0 then
+            return 0
+        end
+        state.in_timer = true
+        local ok, sent = pcall(state.adapter.poll_state_deltas, state.adapter)
+        state.in_timer = false
+        return ok and sent or 0
     end
 end
 
@@ -913,14 +978,15 @@ local function bind_lifecycle_hooks(globals, ctrl, hooks)
     ctrl.OnLoad = hooks.on_load
     ctrl.OnUnload = hooks.on_unload
     ctrl.HandleMIDISysex = hooks.handle_midi_sysex
+    ctrl.HandleMIDICC = hooks.handle_midi_cc
     ctrl.HandleTimer = hooks.handle_timer
     ctrl.HandleMIDINoteOn = noop_midi_handler
     ctrl.HandleMIDINoteOff = noop_midi_handler
-    ctrl.HandleMIDICC = noop_midi_handler
 
     globals.OnLoad = hooks.on_load
     globals.OnUnload = hooks.on_unload
     globals.HandleMIDISysex = hooks.handle_midi_sysex
+    globals.HandleMIDICC = hooks.handle_midi_cc
     globals.HandleTimer = hooks.handle_timer
 end
 
@@ -937,7 +1003,14 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
         globals.kompleteKontrolS61Controls = {}
     end
     local ctrl = globals.kompleteKontrolS61Controls
-    local state = { adapter = nil, transport = nil, loaded = false, in_timer = false }
+    local state = {
+        adapter = nil,
+        transport = nil,
+        loaded = false,
+        in_timer = false,
+        tick_count = 0,
+        helper_seen = false,
+    }
 
     local hooks = {
         on_load = create_on_load_handler(globals, state),
@@ -948,38 +1021,12 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
             state.transport = nil
             state.loaded = false
             state.in_timer = false
+            state.tick_count = 0
+            state.helper_seen = false
         end,
-        handle_midi_sysex = function(arg1, arg2)
-            if state.transport == nil then
-                return false, "not_loaded"
-            end
-            local raw_data = (arg2 ~= nil) and arg2 or arg1
-            if type(raw_data) == "table" then
-                local chars = {}
-                local count = math.min(#raw_data, protocol.SYSEX_BYTES_MAX)
-                for idx = 1, count do
-                    local byte_val = raw_data[idx]
-                    if type(byte_val) ~= "number" then
-                        return false, protocol.ERR_BAD_TYPE
-                    end
-                    chars[idx] = string_char(clamp_int(byte_val, 0, 255))
-                end
-                raw_data = table.concat(chars)
-            end
-            if type(raw_data) ~= "string" then
-                return false, protocol.ERR_BAD_TYPE
-            end
-            return state.transport:handle_sysex(normalize_sysex_frame(raw_data))
-        end,
-        handle_timer = function()
-            if not state.loaded or state.adapter == nil or state.in_timer then
-                return 0
-            end
-            state.in_timer = true
-            local ok, sent = pcall(state.adapter.poll_state_deltas, state.adapter)
-            state.in_timer = false
-            return ok and sent or 0
-        end,
+        handle_midi_sysex = create_handle_midi_sysex(state),
+        handle_midi_cc = create_handle_midi_cc(state),
+        handle_timer = create_handle_timer(state),
     }
 
     bind_lifecycle_hooks(globals, ctrl, hooks)
