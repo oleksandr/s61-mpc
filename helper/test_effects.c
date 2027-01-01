@@ -477,16 +477,17 @@ int main(void) {
     effects_command(odd, 0);
     effects_command(odd, 8);
 
-    if (chdir("/") == 0) {
-        char command[80];
-        snprintf(command, sizeof command, "rm -r '%s'", folder);
-        if (system(command) != 0) return 1;
-    }
     int ticks = send('H', 0, 0) == EFFECTS_TICKS;
     put_file("root/data/Settings/MPC/MPC.settings", "<PROPERTIES>\n  <VALUE name=\"other\" val=\"0\"/>\n  <VALUE name=\"displayAs96PPQN\" val=\"0\"/>\n</PROPERTIES>\n", 0);
     ticks = ticks && send('H', 0, 0) == EFFECTS_TICKS + 1;
     put_file("root/data/Settings/MPC/MPC.settings", "<PROPERTIES>\n  <VALUE name=\"displayAs96PPQN\" val=\"1\"/>\n  <VALUE name=\"other\" val=\"0\"/>\n</PROPERTIES>\n", 0);
     bad += expect("96 or 960 ticks, as the MPC's settings say", ticks && send('H', 0, 0) == EFFECTS_TICKS);
+
+    if (chdir("/") == 0) {
+        char command[80];
+        snprintf(command, sizeof command, "rm -r '%s'", folder);
+        if (system(command) != 0) return 1;
+    }
 
     printf(bad ? "%d failed\n" : "all passed\n", bad);
     return bad != 0;

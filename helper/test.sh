@@ -1,5 +1,6 @@
 #!/bin/sh
-# Test the helper on a PC (Linux or WSL with gcc, python3 and libasound2-dev). No MPC or keyboard needed.
+# Test the helper on a PC (Linux or WSL with gcc, python3 and libasound2-dev).
+# No MPC or keyboard needed.
 cd "$(dirname "$0")" || exit 1
 out="$(mktemp -d)"
 trap 'rm -r "$out"' EXIT
@@ -9,7 +10,8 @@ folders="-DEFFECTS_FOLDER=\"fx\" -DEFFECTS_ROOT=\"root\""
 screens=$!
 (gcc -O2 $flags -o "$out/levels" test_levels.c sequences.c -lm -lpthread && "$out/levels") &
 levels=$!
-(gcc -O1 $flags $folders -o "$out/effects" test_effects.c instruments.c notes.c -ldl -lpthread && "$out/effects") &
+(gcc -O1 $flags $folders -o "$out/effects" test_effects.c instruments.c notes.c \
+    -ldl -lpthread && "$out/effects") &
 effects=$!
 (gcc -O1 $flags $folders -o "$out/instruments" test_instruments.c -ldl && "$out/instruments") &
 instruments=$!
@@ -21,7 +23,11 @@ wait $effects || code=1
 wait $instruments || code=1
 # The scripts and the helper carry the same version.
 if [ -f ../kompleteKontrolS61Controls.lua ]; then
-    [ "$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' version.h)" = "$(sed -n 's/^setup.version = "\([^"]*\)".*/\1/p' ../kompleteKontrolS61Controls.lua)" ] ||
-        { echo "FAIL  the scripts and version.h have different versions"; code=1; }
+    h_ver="$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' version.h)"
+    l_ver="$(sed -n 's/^setup.version = "\([^"]*\)".*/\1/p' ../kompleteKontrolS61Controls.lua)"
+    if [ "$h_ver" != "$l_ver" ]; then
+        echo "FAIL  the scripts and version.h have different versions"
+        code=1
+    fi
 fi
 exit ${code:-0}

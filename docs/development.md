@@ -37,9 +37,7 @@ To minimize Lua overhead inside the MPC audio host and make all UI/protocol logi
 | `helper/protocol.h` / `.c` | Shared v1 binary message IDs and 7-bit MIDI SysEx codec (byte-for-byte matched with `lua/protocol.lua`). |
 | `helper/transport.h` | Transport-agnostic message-framed interface (`init`, `close`, `poll_fd`, `recv`, `send`). |
 | `helper/transport_alsa.c` | Hardened ALSA Sequencer backend with multi-chunk SysEx reassembly and runtime `dlopen("libasound.so.2")` (zero link-time ALSA `.so` dependency). |
-| `helper/transport_unix.h` / `.c` | Native Linux `AF_UNIX` `SOCK_SEQPACKET` IPC backend ready for drop-in swap once Lua C-ABI symbol export is verified on hardware. |
 | `helper/transport_mem.c` | Static bounded in-memory ring-buffer backend for host simulation and property-based testing. |
-| `helper/s61probe.c` | Minimal headerless `luaopen_s61probe` C-ABI probe for checking whether MPC exports Lua 5.4 C API symbols. |
 | `helper/app/app_options.h` / `.c` | Setup tabs/options model, atomic `options.txt` persistence, and binary sync codec. |
 | `helper/app/app_lights.h` / `.c` | Dirty-checked button, encoder ring, touch-strip, and S49/S61 key-light engine. |
 | `helper/app/app_controller.h` / `.c` | Core Track, Mixer, Q-Links, Clips, and Setup state machine with decoupled slot rendering. |
@@ -72,7 +70,13 @@ make verify
 
 ## Testing
 
-Run the full TigerStyle test suite (11 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick deterministic simulator `test_sim` and 28,000-case property-based & reference-oracle suite `test_properties`, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
+Run static lint checks across Python tools and shell scripts:
+
+```sh
+make lint
+```
+
+Run the full TigerStyle test suite (10 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick deterministic simulator `test_sim` and 28,000-case property-based & reference-oracle suite `test_properties`, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
 
 ```sh
 make test

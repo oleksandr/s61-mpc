@@ -1,0 +1,15 @@
+line-length = 100
+target-version = "py311"
+
+[lint]
+select = ["B", "E", "F", "I", "N", "UP", "SIM", "RUF"]
+ignore = [
+    "UP031",  # Legacy percent-formatting in manual/font generators
+    "N802",   # Single-letter SVG/DOM helpers in make_manual.py
+    "N803",
+    "RUF001", # Intentional typographic en-dashes in user manual SVG labels
+]
+
+[format]
+quote-style = "double"
+indent-style = "space"

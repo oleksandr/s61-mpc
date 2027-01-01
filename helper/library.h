@@ -1,5 +1,5 @@
-// What the lists of effects, instruments and keygroups share: reading the files on the MPC's drives, and
-// the plugins that are there.
+// What the lists of effects, instruments and keygroups share: reading the files on the MPC's
+// drives, and the plugins that are there.
 
 #ifndef LIBRARY_H
 #define LIBRARY_H
@@ -21,19 +21,20 @@ void logf_(const char *fmt, ...);
 // ---------------------------------------------------------------- files
 int load_zlib(void);                         /* before any of the rest; 0 if it is missing */
 int is_folder(const char *path);
-char *read_file(const char *path);           /* unpacked if it is gzip, with a 0 after it, or NULL */
+char *read_file(const char *path);           /* unpacked if gzip, NUL-terminated, or NULL */
 int same_file(const struct stat *a, const struct stat *b);
 int read_start(const char *path, char *to, unsigned size);
-void *open_packed(const char *path);          /* to read bit by bit what can be megabytes: NULL if it is not there */
-int read_packed(void *file, char *to, unsigned size);            /* how many bytes: 0 at the end, -1 if it is broken */
-int close_packed(void *file);              /* not 0 if the file was cut off */
+void *open_packed(const char *path);         /* read bit by bit; NULL if not there */
+int read_packed(void *file, char *to, unsigned size); /* bytes read: 0 EOF, -1 broken */
+int close_packed(void *file);                /* not 0 if the file was cut off */
 int write_file(const char *path, const char *data, size_t size);
-int write_scale(const char *path, const char *root, const char *name);   /* for the script: { "C", "Major" }, or { "", "" } */
-#define SCALE_FILE EFFECTS_FOLDER "/scale.lua"           /* the project's, */
-#define SCALE_NOW_FILE EFFECTS_FOLDER "/scalenow.lua"    /* and what the MPC's Pad Perform shows. Must match the script */
-void look_in(const char *folder, void (*look)(const char *));    /* each folder in it */
+/* For the script: { "C", "Major" }, or { "", "" }. */
+int write_scale(const char *path, const char *root, const char *name);
+#define SCALE_FILE EFFECTS_FOLDER "/scale.lua"        /* the project's, */
+#define SCALE_NOW_FILE EFFECTS_FOLDER "/scalenow.lua" /* MPC's Pad Perform; must match script */
+void look_in(const char *folder, void (*look)(const char *)); /* each folder in it */
 
-typedef struct { char *name, *path; } Entry;             /* the name as shown, the file */
+typedef struct { char *name, *path; } Entry; /* the name as shown, the file */
 typedef struct { Entry *entry; int count; } List;
 void clear_list(List *l);
 void read_list(List *l, const char *folder, const char *ending, int deeper);
@@ -44,7 +45,7 @@ typedef struct { char *data; size_t size, room; int failed; } Text;
 void put_n(Text *t, const char *s, size_t n);
 void put(Text *t, const char *s);
 void put_string(Text *t, const char *s);     /* as JSON */
-void unescape(char *to, size_t size, const char *from, const char *end);     /* XML */
+void unescape(char *to, size_t size, const char *from, const char *end); /* XML */
 void show(int slot, const char *t);          /* on the screens */
 void show_number(int slot, int value);
 int top_of(int marked, int count, int shown);
@@ -57,8 +58,10 @@ int true_at(const char *p);
 void string_at(const char *p, char *to, size_t size);
 
 // ---------------------------------------------------------------- the plugins
-enum { DELAY, DYNAMICS, FILTER, HARMONIC, MODULATION, VOICE, EXTERNAL, RACK, GROUPS };       /* of an effect */
-enum { SYNTH, DRUMSYNTH, OWN };                          /* of an instrument */
+enum {
+    DELAY, DYNAMICS, FILTER, HARMONIC, MODULATION, VOICE, EXTERNAL, RACK, GROUPS
+};                                           /* of an effect */
+enum { SYNTH, DRUMSYNTH, OWN };              /* of an instrument */
 typedef struct {
     char name[NAME], maker[NAME], format[8], file[NAME + 8], folder[PATH_MAX];
     unsigned id;

@@ -48,7 +48,10 @@ detect_arch() {
     if [ -n "$ARCH_OVERRIDE" ]; then
         case "$ARCH_OVERRIDE" in
             arm32|arm64) printf '%s\n' "$ARCH_OVERRIDE"; return 0 ;;
-            *) echo "install.sh: unsupported --arch '$ARCH_OVERRIDE' (use arm32 or arm64)" >&2; exit 2 ;;
+            *)
+                echo "install.sh: unsupported --arch '$ARCH_OVERRIDE' (use arm32 or arm64)" >&2
+                exit 2
+                ;;
         esac
     fi
     raw_arch=$(uname -m)
@@ -101,14 +104,33 @@ else
     HELPER_NAME="s61helper64"
 fi
 
-SRC_INI1=$(resolve_file "$SCRIPT_DIR/kompleteKontrolS61.ini" "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61.ini")
-SRC_LUA1=$(resolve_file "$SCRIPT_DIR/kompleteKontrolS61.lua" "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61.lua")
-SRC_INI2=$(resolve_file "$SCRIPT_DIR/kompleteKontrolS61Controls.ini" "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61Controls.ini")
-SRC_LUA2=$(resolve_file "$SCRIPT_DIR/kompleteKontrolS61Controls.lua" "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61Controls.lua")
-SRC_LIC=$(resolve_file "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/$FOLDER/LICENSE")
-SRC_FONT=$(resolve_file "$SCRIPT_DIR/helper/fonts/OFL-TitilliumWeb.txt" "$SCRIPT_DIR/OFL-TitilliumWeb.txt" "$SCRIPT_DIR/$FOLDER/OFL-TitilliumWeb.txt")
-SRC_LAUNCH=$(resolve_file "$SCRIPT_DIR/helper/out/$LAUNCHER_NAME" "$SCRIPT_DIR/$LAUNCHER_NAME" "$SCRIPT_DIR/$FOLDER/$LAUNCHER_NAME")
-SRC_HELPER=$(resolve_file "$SCRIPT_DIR/helper/out/$HELPER_NAME" "$SCRIPT_DIR/$HELPER_NAME" "$SCRIPT_DIR/$FOLDER/$HELPER_NAME")
+SRC_INI1=$(resolve_file \
+    "$SCRIPT_DIR/kompleteKontrolS61.ini" \
+    "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61.ini")
+SRC_LUA1=$(resolve_file \
+    "$SCRIPT_DIR/kompleteKontrolS61.lua" \
+    "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61.lua")
+SRC_INI2=$(resolve_file \
+    "$SCRIPT_DIR/kompleteKontrolS61Controls.ini" \
+    "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61Controls.ini")
+SRC_LUA2=$(resolve_file \
+    "$SCRIPT_DIR/kompleteKontrolS61Controls.lua" \
+    "$SCRIPT_DIR/$FOLDER/kompleteKontrolS61Controls.lua")
+SRC_LIC=$(resolve_file \
+    "$SCRIPT_DIR/LICENSE" \
+    "$SCRIPT_DIR/$FOLDER/LICENSE")
+SRC_FONT=$(resolve_file \
+    "$SCRIPT_DIR/helper/fonts/OFL-TitilliumWeb.txt" \
+    "$SCRIPT_DIR/OFL-TitilliumWeb.txt" \
+    "$SCRIPT_DIR/$FOLDER/OFL-TitilliumWeb.txt")
+SRC_LAUNCH=$(resolve_file \
+    "$SCRIPT_DIR/helper/out/$LAUNCHER_NAME" \
+    "$SCRIPT_DIR/$LAUNCHER_NAME" \
+    "$SCRIPT_DIR/$FOLDER/$LAUNCHER_NAME")
+SRC_HELPER=$(resolve_file \
+    "$SCRIPT_DIR/helper/out/$HELPER_NAME" \
+    "$SCRIPT_DIR/$HELPER_NAME" \
+    "$SCRIPT_DIR/$FOLDER/$HELPER_NAME")
 
 echo "install.sh: target=$TARGET_DIR arch=$ARCH"
 if [ "$DRY_RUN" -eq 1 ]; then

@@ -15,15 +15,15 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 
@@ -65,7 +65,14 @@ TIGER_C_FLAGS: Final[tuple[str, ...]] = (
     "-fsanitize=address,undefined",
 )
 TIGER_LEGACY_OBJ_FLAGS: Final[tuple[str, ...]] = (
+    "-std=c11",
     "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wpedantic",
+    "-Wshadow",
+    "-D_GNU_SOURCE=",
     "-fsanitize=address,undefined",
 )
 
@@ -253,18 +260,9 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         uses_screens_obj=False,
         optional=False,
     ),
-    TigerCTestSpec(
-        name="test_transport_unix",
-        primary_source="helper/test_transport_unix.c",
-        extra_sources=("helper/protocol.c", "helper/transport_unix.c"),
-        extra_cflags=("-D_POSIX_C_SOURCE=200809L",),
-        link_flags=(),
-        uses_screens_obj=False,
-        optional=False,
-    ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 11, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 10, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,9 +618,7 @@ def verify_elf_report(
         observed = parse_glibc_version_tuple(report.glibc_version_max)
         if observed > glibc_version_max_allowed:
             limit_str = ".".join(str(x) for x in glibc_version_max_allowed)
-            errors.append(
-                f"{name}: max GLIBC_{report.glibc_version_max} exceeds GLIBC_{limit_str}"
-            )
+            errors.append(f"{name}: max GLIBC_{report.glibc_version_max} exceeds GLIBC_{limit_str}")
     return errors
 
 
@@ -994,7 +990,16 @@ def _build_single_target(
 ) -> None:
     """Build s61helper and libs61launch for a single TargetSpec."""
     compiler_cmd = _compiler_prefix(spec=spec, toolchain=config.toolchain, zig_argv=zig_argv)
-    common_cflags = ["-O2", "-Wall", "-Wextra", "-D_GNU_SOURCE="]
+    common_cflags = [
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wpedantic",
+        "-Wshadow",
+        "-D_GNU_SOURCE=",
+    ]
     if config.toolchain == "gcc" and spec.use_older_glibc:
         common_cflags.extend(["-include", str(repo_root / "helper" / "older_glibc.h")])
 

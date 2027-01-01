@@ -7,11 +7,7 @@ Standard library only. All subprocess and socket operations enforce explicit tim
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
 import ipaddress
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -19,6 +15,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, Literal
 
 EXIT_CODE_OK: Final[int] = 0
@@ -330,8 +330,10 @@ def dispatch_cli(args: argparse.Namespace) -> int:
         return EXIT_CODE_OK
 
     if not args.host:
-        print("error: --host is required for --deploy, --probe-abi, --restart, and --logs",
-              file=sys.stderr)
+        print(
+            "error: --host is required for --deploy, --probe-abi, --restart, and --logs",
+            file=sys.stderr,
+        )
         return EXIT_CODE_USAGE
 
     target = SshTarget(host=args.host.strip(), user=args.user.strip(), port=args.port)
@@ -611,9 +613,7 @@ def discover_devices(
     if not (SSH_PORT_MIN <= port <= SSH_PORT_MAX):
         raise DiscoveryError(f"--port out of range: {port}")
 
-    targets: list[tuple[str, Literal["mdns", "subnet"]]] = [
-        (name, "mdns") for name in hostnames
-    ]
+    targets: list[tuple[str, Literal["mdns", "subnet"]]] = [(name, "mdns") for name in hostnames]
     if subnet_cidr is not None:
         subnet_ips = expand_subnet_hosts(subnet_cidr)
         targets.extend((ip_str, "subnet") for ip_str in subnet_ips)
@@ -668,18 +668,18 @@ def build_abi_probe_script() -> str:
     return (
         "PID=$(pidof MPC 2>/dev/null | awk '{print $1}'); "
         "printf 'MPC_PID=%s\\n' \"$PID\"; "
-        "if [ -n \"$PID\" ]; then "
-        "  EXE=$(readlink -f \"/proc/$PID/exe\" 2>/dev/null); "
+        'if [ -n "$PID" ]; then '
+        '  EXE=$(readlink -f "/proc/$PID/exe" 2>/dev/null); '
         "  printf 'MPC_EXE=%s\\n' \"$EXE\"; "
-        "  if [ -n \"$EXE\" ]; then "
+        '  if [ -n "$EXE" ]; then '
         "    echo '@@LDD_BEGIN'; "
-        "    ldd \"$EXE\" 2>/dev/null || true; "
+        '    ldd "$EXE" 2>/dev/null || true; '
         "    echo '@@LDD_END'; "
         "    echo '@@DYNSYM_BEGIN'; "
-        "    readelf --dyn-syms -W \"$EXE\" 2>/dev/null || true; "
-        "    for lib in $(ldd \"$EXE\" 2>/dev/null | awk "
+        '    readelf --dyn-syms -W "$EXE" 2>/dev/null || true; '
+        '    for lib in $(ldd "$EXE" 2>/dev/null | awk '
         "'/[Ll]ua/ {for (i=1; i<=NF; i++) if ($i ~ /^\\//) print $i}'); do "
-        "      readelf --dyn-syms -W \"$lib\" 2>/dev/null || true; "
+        '      readelf --dyn-syms -W "$lib" 2>/dev/null || true; '
         "    done; "
         "    echo '@@DYNSYM_END'; "
         "  fi; "
@@ -798,7 +798,7 @@ def stream_mpc_logs(
         "fi; "
         "journalctl -f -n 50 | sed 's/^/[journal] /'"
     )
-    cmd = build_ssh_base_command(target) + [f"sh -c {shlex.quote(remote_script)}"]
+    cmd = [*build_ssh_base_command(target), f"sh -c {shlex.quote(remote_script)}"]
     try:
         subprocess.run(cmd, check=False, timeout=timeout_s)
     except FileNotFoundError as exc:
@@ -829,14 +829,14 @@ def detect_remote_devices_dir(*, target: SshTarget, runner: CommandRunner) -> st
     remote_script = (
         "for root in /nvme /media/az01-internal-sd* /media/az01-internal* "
         "/media/acvs-content* /media/acvs-synths*; do "
-        "  [ -d \"$root\" ] || continue; "
-        f"  if [ -d \"$root/MPC Documents/Devices/{folder}\" ] || "
-        "     [ -d \"$root/MPC Documents\" ]; then "
+        '  [ -d "$root" ] || continue; '
+        f'  if [ -d "$root/MPC Documents/Devices/{folder}" ] || '
+        '     [ -d "$root/MPC Documents" ]; then '
         f"    printf '%s/MPC Documents/Devices/%s\\n' \"$root\" {folder}; exit 0; "
         "  fi; "
         "done; "
         "for root in /nvme /media/az01-internal-sd* /media/az01-internal*; do "
-        "  [ -d \"$root\" ] || continue; "
+        '  [ -d "$root" ] || continue; '
         f"  printf '%s/MPC Documents/Devices/%s\\n' \"$root\" {folder}; exit 0; "
         "done; "
         "exit 1"
@@ -849,9 +849,7 @@ def detect_remote_devices_dir(*, target: SshTarget, runner: CommandRunner) -> st
     )
     detected = completed.stdout.strip().splitlines()
     if not detected or not detected[0].startswith("/"):
-        raise DeployToolError(
-            "could not locate MPC internal storage; pass --remote-dir explicitly"
-        )
+        raise DeployToolError("could not locate MPC internal storage; pass --remote-dir explicitly")
     return detected[0]
 
 
@@ -884,7 +882,7 @@ def run_ssh_command(
     """Execute a POSIX shell snippet on the target MPC with an explicit timeout."""
     invariant(len(remote_script) > 0, "remote_script must be non-empty")
     invariant(0.1 <= timeout_s <= SSH_COMMAND_TIMEOUT_S_MAX, "timeout_s out of bounds")
-    cmd = build_ssh_base_command(target) + [f"sh -c {shlex.quote(remote_script)}"]
+    cmd = [*build_ssh_base_command(target), f"sh -c {shlex.quote(remote_script)}"]
     completed = runner(cmd, timeout_s)
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()

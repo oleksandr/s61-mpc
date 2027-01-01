@@ -570,7 +570,15 @@ int main(void) {
     put_file(PACK "Mid/M.xpm", XML("Keygroup", ""), 0);
     put_file(PACK "Early/E.xpm", XML("Keygroup", ""), 0);
     put_file(PACK "Early/Folder.xty/Inside.xpm", XML("Keygroup", ""), 0);
-    put_file(PACK "Early/Broken.xpm", "\x1f\x8b\x08nonsense", 0);
+    /* Valid 10-byte gzip header + corrupt deflate payload fails on both zlib and zlib-ng. */
+    {
+        static const unsigned char broken_gz[14] = {
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xff, 0xff, 0xff, 0xff
+        };
+        FILE *bf = fopen(PACK "Early/Broken.xpm", "wb");
+        if (!bf || fwrite(broken_gz, 1, sizeof broken_gz, bf) != sizeof broken_gz || fclose(bf) != 0)
+            return 1;
+    }
     for (int i = 0; i < 2 * KINDS; i++) clear_place(&places[i / 2][i % 2]);
     looked = 0;
     send('C', 0);

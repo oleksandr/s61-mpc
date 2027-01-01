@@ -8,7 +8,7 @@ HOST      ?= mpc.local
 OUT_DIR   ?= helper/out
 BUNDLE    ?= kompleteKontrolS61Controls.lua
 
-.PHONY: help test test-legacy test-all build build-native build-arm32 build-arm64 \
+.PHONY: help lint test test-legacy test-all build build-native build-arm32 build-arm64 \
         verify bundle-lua discover probe-abi deploy deploy-dry manual manual-html clean
 
 .DEFAULT_GOAL := help
@@ -20,6 +20,16 @@ help: ## Show available make targets
 	@printf "  TOOLCHAIN=%s  (zig | gcc)\n" "$(TOOLCHAIN)"
 	@printf "  HOST=%s  (MPC hostname or IP for deploy/probe)\n" "$(HOST)"
 	@printf "  OUT_DIR=%s\n" "$(OUT_DIR)"
+
+lint: ## Run TigerStyle static lint checks on Python, shell, and C sources
+	$(PYTHON) -m py_compile tools/*.py helper/make_fonts.py
+	sh -n install.sh uninstall.sh helper/test.sh
+	@if command -v ruff >/dev/null 2>&1; then \
+		ruff check tools/ helper/make_fonts.py && ruff format --check tools/ helper/make_fonts.py; \
+	fi
+	@if command -v shellcheck >/dev/null 2>&1; then \
+		shellcheck install.sh uninstall.sh helper/test.sh; \
+	fi
 
 test: ## Run all TigerStyle C (ASan/UBSan), PBT, Lua, and Python tests (~11s)
 	$(PYTHON) tools/build.py --tiger-tests-only

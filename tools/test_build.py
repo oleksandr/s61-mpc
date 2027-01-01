@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import contextlib
 import io
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -39,9 +39,8 @@ class TestVersionParsing(unittest.TestCase):
                 build.parse_version_header(header)
 
     def test_parse_version_header_missing_file_raises(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(build.BuildError):
-                build.parse_version_header(Path(tmp) / "nonexistent.h")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(build.BuildError):
+            build.parse_version_header(Path(tmp) / "nonexistent.h")
 
     def test_parse_lua_version_valid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,7 +279,6 @@ class TestCliValidation(unittest.TestCase):
                 "test_app_options",
                 "test_app_lights",
                 "test_app_controller",
-                "test_transport_unix",
             }.issubset(spec_names)
         )
 
@@ -306,9 +304,7 @@ class TestBundleLua(unittest.TestCase):
         with self.assertRaises(bundle_lua.InvariantError):
             bundle_lua.bundle_lua_modules([])
         with self.assertRaises(bundle_lua.InvariantError):
-            bundle_lua.bundle_lua_modules(
-                [("protocol", "return {}"), ("protocol", "return {}")]
-            )
+            bundle_lua.bundle_lua_modules([("protocol", "return {}"), ("protocol", "return {}")])
 
     def test_bundle_repo_lua_directory_and_write_check(self) -> None:
         bundled = bundle_lua.bundle_lua_directory(lua_dir=bundle_lua.DEFAULT_LUA_DIR)

@@ -14,14 +14,14 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
-from dataclasses import dataclass
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 
@@ -258,7 +258,7 @@ def format_preload_entry(*, module_name: str, source_text: str) -> str:
     invariant(len(source_text) > 0, f"Lua source for {module_name} must be non-empty")
     normalized = source_text.replace("\r\n", "\n").rstrip("\n")
     entry = (
-        f'-- BEGIN MODULE: {module_name}\n'
+        f"-- BEGIN MODULE: {module_name}\n"
         f'package.preload["{module_name}"] = function(...)\n'
         f"{normalized}\n"
         f"end\n"
@@ -438,9 +438,7 @@ def verify_bundle_with_lua(
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            raise BundleError(
-                f"Lua verification timed out after {timeout_seconds}s"
-            ) from exc
+            raise BundleError(f"Lua verification timed out after {timeout_seconds}s") from exc
         except OSError as exc:
             raise BundleError(f"failed to launch {lua_bin}: {exc}") from exc
 

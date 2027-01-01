@@ -395,11 +395,11 @@ static void s61_resolve_sidecar_paths(s61_runtime_t *runtime)
     }
 
     size_t dir_bytes_len = (size_t)(last_slash - exe_path) + 1u;
-    size_t max_name_len = sizeof(S61_OPTIONS_FILENAME);
-    if (sizeof(S61_SAMPLES_FILENAME) > max_name_len) {
-        max_name_len = sizeof(S61_SAMPLES_FILENAME);
+    size_t name_bytes_max = sizeof(S61_OPTIONS_FILENAME);
+    if (sizeof(S61_SAMPLES_FILENAME) > name_bytes_max) {
+        name_bytes_max = sizeof(S61_SAMPLES_FILENAME);
     }
-    if (dir_bytes_len + max_name_len > sizeof(runtime->options_path)) {
+    if (dir_bytes_len + name_bytes_max > sizeof(runtime->options_path)) {
         return;
     }
 

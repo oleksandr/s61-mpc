@@ -511,8 +511,7 @@ def encode_lua_table(vectors: list[dict[str, object]]) -> str:
         payload_hex = vec["payload_hex"]
         frame_hex = vec["frame_hex"]
         rows.append(
-            f'{{ msg_type = {msg_type}, payload_hex = "{payload_hex}", '
-            f'frame_hex = "{frame_hex}" }}'
+            f'{{ msg_type = {msg_type}, payload_hex = "{payload_hex}", frame_hex = "{frame_hex}" }}'
         )
     return "{\n" + ",\n".join(rows) + "\n}"
 

@@ -77,7 +77,7 @@ static app_controller_status_t app_controller_on_f_button(
     app_controller_t *controller,
     uint8_t f_index,
     transport_t *transport);
-static uint8_t app_controller_clamp_u8(int32_t value, uint8_t max_value);
+static uint8_t app_controller_clamp_u8(int32_t value, uint8_t value_max);
 static app_controller_status_t app_controller_apply_qlink_knob(
     app_controller_t *controller,
     uint8_t knob_index,
@@ -855,15 +855,15 @@ static app_controller_status_t app_controller_on_f_button(
     return APP_CONTROLLER_OK;
 }
 
-static uint8_t app_controller_clamp_u8(int32_t value, uint8_t max_value)
+static uint8_t app_controller_clamp_u8(int32_t value, uint8_t value_max)
 {
-    s61_assert(max_value <= APP_PARAM_VALUE_MAX);
+    s61_assert(value_max <= APP_PARAM_VALUE_MAX);
 
     if (value < 0) {
         return 0u;
     }
-    if (value > (int32_t)max_value) {
-        return max_value;
+    if (value > (int32_t)value_max) {
+        return value_max;
     }
     return (uint8_t)value;
 }

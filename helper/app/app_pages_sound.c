@@ -373,9 +373,9 @@ static void app_pages_sound_update_scrollbar(app_sound_list_t *list)
         return;
     }
 
-    uint16_t max_offset = (uint16_t)(list->total_item_count - APP_LIST_LEFT_ROWS);
-    if (list->scroll_offset > max_offset) {
-        list->scroll_offset = max_offset;
+    uint16_t offset_max = (uint16_t)(list->total_item_count - APP_LIST_LEFT_ROWS);
+    if (list->scroll_offset > offset_max) {
+        list->scroll_offset = offset_max;
     }
 
     uint32_t height_px =
@@ -388,7 +388,7 @@ static void app_pages_sound_update_scrollbar(app_sound_list_t *list)
     }
 
     uint32_t travel_px = (uint32_t)APP_LIST_SCROLLBAR_PX_MAX - height_px;
-    uint32_t top_px = (travel_px * (uint32_t)list->scroll_offset) / (uint32_t)max_offset;
+    uint32_t top_px = (travel_px * (uint32_t)list->scroll_offset) / (uint32_t)offset_max;
 
     list->scrollbar_top_px = (uint8_t)top_px;
     list->scrollbar_height_px = (uint8_t)height_px;

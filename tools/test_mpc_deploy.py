@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -27,8 +27,9 @@ def _create_fake_repo(
     """Populate a minimal synthetic s61-mpc repository tree for isolated staging tests."""
     (root / "helper" / "fonts").mkdir(parents=True)
     (root / "helper" / "out").mkdir(parents=True)
-    (root / "helper" / "version.h").write_text('#pragma once\n#define VERSION "0.9.2"\n',
-                                               encoding="utf-8")
+    (root / "helper" / "version.h").write_text(
+        '#pragma once\n#define VERSION "0.9.2"\n', encoding="utf-8"
+    )
     for rel_path in md.COMMON_DEPLOY_FILES:
         file_path = root / rel_path
         file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,21 +150,23 @@ class AbiProbeParserTests(unittest.TestCase):
     """Test parsing of MPC Lua ABI probe output (exported vs hidden/missing symbols)."""
 
     def test_all_required_symbols_exported_supported(self) -> None:
-        raw_output = "\n".join([
-            "MPC_PID=1234",
-            "MPC_EXE=/usr/bin/MPC",
-            "@@LDD_BEGIN",
-            "    liblua5.4.so => /usr/lib/liblua5.4.so (0x0000ffff80000000)",
-            "    libc.so.6 => /lib/libc.so.6 (0x0000ffff7f000000)",
-            "@@LDD_END",
-            "@@DYNSYM_BEGIN",
-            "Symbol table '.dynsym' contains 3 entries:",
-            "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
-            "    10: 0000000000012340    64 FUNC    GLOBAL DEFAULT   12 lua_pushstring",
-            "    11: 0000000000012400    80 FUNC    GLOBAL DEFAULT   12 lua_tolstring@@LUA_5.4",
-            "    12: 0000000000012500    48 FUNC    WEAK   DEFAULT   12 luaL_setfuncs",
-            "@@DYNSYM_END",
-        ])
+        raw_output = "\n".join(
+            [
+                "MPC_PID=1234",
+                "MPC_EXE=/usr/bin/MPC",
+                "@@LDD_BEGIN",
+                "    liblua5.4.so => /usr/lib/liblua5.4.so (0x0000ffff80000000)",
+                "    libc.so.6 => /lib/libc.so.6 (0x0000ffff7f000000)",
+                "@@LDD_END",
+                "@@DYNSYM_BEGIN",
+                "Symbol table '.dynsym' contains 3 entries:",
+                "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
+                "    10: 0000000000012340    64 FUNC    GLOBAL DEFAULT   12 lua_pushstring",
+                "    11: 0000000000012400    80 FUNC    GLOBAL DEFAULT   12 lua_tolstring@@LUA_5.4",
+                "    12: 0000000000012500    48 FUNC    WEAK   DEFAULT   12 luaL_setfuncs",
+                "@@DYNSYM_END",
+            ]
+        )
         result = md.parse_abi_probe_output(raw_output)
         self.assertTrue(result.supported)
         self.assertEqual(result.mpc_pid, "1234")
@@ -174,19 +177,21 @@ class AbiProbeParserTests(unittest.TestCase):
         self.assertTrue(result.verdict.startswith("SUPPORTED:"))
 
     def test_hidden_or_undefined_symbols_not_supported(self) -> None:
-        raw_output = "\n".join([
-            "MPC_PID=4321",
-            "MPC_EXE=/usr/bin/MPC",
-            "@@LDD_BEGIN",
-            "    libc.so.6 => /lib/libc.so.6 (0x0000ffff7f000000)",
-            "@@LDD_END",
-            "@@DYNSYM_BEGIN",
-            "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
-            "    10: 0000000000012340    64 FUNC    LOCAL  HIDDEN    12 lua_pushstring",
-            "    11: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND lua_tolstring",
-            "    12: 0000000000012500    48 FUNC    GLOBAL HIDDEN    12 luaL_setfuncs",
-            "@@DYNSYM_END",
-        ])
+        raw_output = "\n".join(
+            [
+                "MPC_PID=4321",
+                "MPC_EXE=/usr/bin/MPC",
+                "@@LDD_BEGIN",
+                "    libc.so.6 => /lib/libc.so.6 (0x0000ffff7f000000)",
+                "@@LDD_END",
+                "@@DYNSYM_BEGIN",
+                "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
+                "    10: 0000000000012340    64 FUNC    LOCAL  HIDDEN    12 lua_pushstring",
+                "    11: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND lua_tolstring",
+                "    12: 0000000000012500    48 FUNC    GLOBAL HIDDEN    12 luaL_setfuncs",
+                "@@DYNSYM_END",
+            ]
+        )
         result = md.parse_abi_probe_output(raw_output)
         self.assertFalse(result.supported)
         self.assertEqual(result.lua_libraries, ())
@@ -195,15 +200,17 @@ class AbiProbeParserTests(unittest.TestCase):
         self.assertTrue(result.verdict.startswith("NOT SUPPORTED:"))
 
     def test_partial_exported_symbols_not_supported(self) -> None:
-        raw_output = "\n".join([
-            "MPC_PID=555",
-            "MPC_EXE=/usr/bin/MPC",
-            "@@LDD_BEGIN",
-            "@@LDD_END",
-            "@@DYNSYM_BEGIN",
-            "    10: 0000000000012340    64 FUNC    GLOBAL DEFAULT   12 lua_pushstring",
-            "@@DYNSYM_END",
-        ])
+        raw_output = "\n".join(
+            [
+                "MPC_PID=555",
+                "MPC_EXE=/usr/bin/MPC",
+                "@@LDD_BEGIN",
+                "@@LDD_END",
+                "@@DYNSYM_BEGIN",
+                "    10: 0000000000012340    64 FUNC    GLOBAL DEFAULT   12 lua_pushstring",
+                "@@DYNSYM_END",
+            ]
+        )
         result = md.parse_abi_probe_output(raw_output)
         self.assertFalse(result.supported)
         self.assertEqual(result.symbols_exported, ("lua_pushstring",))
@@ -266,7 +273,7 @@ class DryRunAndDeploymentFlowTests(unittest.TestCase):
         self.assertEqual(plan.arch, "arm32")
         self.assertEqual(len(recorded), 2)
         self.assertTrue(all(cmd[0] == "ssh" for cmd in recorded))
-        self.assertFalse(any("scp" == cmd[0] for cmd in recorded))
+        self.assertFalse(any(cmd[0] == "scp" for cmd in recorded))
 
     def test_real_deploy_sequence_preserves_user_files(self) -> None:
         recorded: list[list[str]] = []

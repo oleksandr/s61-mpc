@@ -92,8 +92,10 @@ static void test_atomic_save_reload_and_dirty_check(const char *dir_path)
     char tmp_path[APP_OPTIONS_PATH_BYTES_MAX];
     int path_len = snprintf(file_path, sizeof(file_path), "%s/options.txt", dir_path);
     int tmp_len = snprintf(tmp_path, sizeof(tmp_path), "%s/options.txt.tmp", dir_path);
-    s61_assert(path_len > 0 && (size_t)path_len < sizeof(file_path));
-    s61_assert(tmp_len > 0 && (size_t)tmp_len < sizeof(tmp_path));
+    s61_assert(path_len > 0);
+    s61_assert((size_t)path_len < sizeof(file_path));
+    s61_assert(tmp_len > 0);
+    s61_assert((size_t)tmp_len < sizeof(tmp_path));
 
     app_options_t saved;
     app_options_init(&saved);
@@ -134,7 +136,8 @@ static void test_corrupt_and_truncated_file_recovery(const char *dir_path)
 
     char file_path[APP_OPTIONS_PATH_BYTES_MAX];
     int path_len = snprintf(file_path, sizeof(file_path), "%s/corrupt.txt", dir_path);
-    s61_assert(path_len > 0 && (size_t)path_len < sizeof(file_path));
+    s61_assert(path_len > 0);
+    s61_assert((size_t)path_len < sizeof(file_path));
 
     app_options_t options;
     app_options_init(&options);
@@ -196,8 +199,10 @@ static void test_save_error_cleans_up_tmp(const char *dir_path)
     char tmp_path[APP_OPTIONS_PATH_BYTES_MAX];
     int dir_len = snprintf(target_dir, sizeof(target_dir), "%s/target_is_dir", dir_path);
     int tmp_len = snprintf(tmp_path, sizeof(tmp_path), "%s/target_is_dir.tmp", dir_path);
-    s61_assert(dir_len > 0 && (size_t)dir_len < sizeof(target_dir));
-    s61_assert(tmp_len > 0 && (size_t)tmp_len < sizeof(tmp_path));
+    s61_assert(dir_len > 0);
+    s61_assert((size_t)dir_len < sizeof(target_dir));
+    s61_assert(tmp_len > 0);
+    s61_assert((size_t)tmp_len < sizeof(tmp_path));
     s61_assert(mkdir(target_dir, 0755) == 0);
 
     app_options_t options;
