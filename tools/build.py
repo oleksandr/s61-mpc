@@ -1147,8 +1147,27 @@ def _build_helper_binary(
     alsa_include_root: Path,
     verbose: bool,
 ) -> None:
-    """Compile and link the s61helper executable."""
-    sources = [str(helper_dir / name) for name in HELPER_SOURCES]
+    """Compile and link the s61helper executable (screens.c compiled at -O3)."""
+    screens_obj = alsa_include_root / f"screens_{spec.name}.o"
+    screens_cmd = [
+        *compiler_cmd,
+        *common_cflags,
+        "-O3",
+        f"-I{helper_dir}",
+        "-c",
+        str(helper_dir / "screens.c"),
+        "-o",
+        str(screens_obj),
+    ]
+    screens_res = _run_command(
+        screens_cmd, timeout_seconds=COMMAND_TIMEOUT_SECONDS, verbose=verbose
+    )
+    if screens_res.returncode != 0:
+        raise BuildError(
+            f"failed to compile screens.c for {spec.helper_name}:\n{screens_res.output}"
+        )
+
+    sources = [str(helper_dir / name) for name in HELPER_SOURCES if name != "screens.c"]
     out_path = out_dir / spec.helper_name
     cmd = [
         *compiler_cmd,
@@ -1159,6 +1178,7 @@ def _build_helper_binary(
         "-Wl,-s",
         "-o",
         str(out_path),
+        str(screens_obj),
         *sources,
         "-pthread",
         "-lm",

@@ -42,7 +42,7 @@ body:
     attributes:
       label: Version of the scripts
       description: Press Setup on the keyboard. The top right shows it.
-      placeholder: 0.9.2
+      placeholder: 0.9.3
     validations:
       required: true
   - type: textarea

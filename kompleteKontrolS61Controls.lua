@@ -254,13 +254,19 @@ local usedHeld = {};                       -- M's or S's note -> true once F1-F8
 
 local texts = {};                          -- slot -> the text the screens should show
 local sentTexts = {};                      -- slot -> the text last sent
+local newTexts = {};                       -- slot -> true: changed since display.sendTexts looked at it
+local function setText(slot, text)
+    if texts[slot] ~= text then
+        texts[slot], newTexts[slot] = text, true;
+    end
+end
 local readPopup;                           -- function, see below
 local slow = {};                           -- values that take a function call to read
 
 -- What the MPC's audio engine is asked for. Each answer waits for the next block of audio, 3 ms, and the MPC draws nothing
 -- meanwhile. So what each tick needs is asked for once and kept, and a tick has room for few questions. Between ticks,
 -- where a button wants to know, it is asked for again. All other values are free, the colors of the pads as well.
-local engine = { tick = 0, inTick = false, kept = {}, readAt = {}, reads = {
+local engine = { tick = 0, inTick = false, kept = {}, readAt = {}, told = {}, run = {}, reads = {
     pulse = function()
         return mpc.sequencer.PlayheadPosition(), kompleteKontrolS61Controls.timer.Now();
     end,
@@ -273,15 +279,78 @@ local engine = { tick = 0, inTick = false, kept = {}, readAt = {}, reads = {
     bank = function() return mpc.controlSurface.pads.CurrentBank.value; end,
 } };
 
--- The value, no older than so many ticks: 1 = from this tick. For "pulse" also when it was read.
+-- The value, no older than so many ticks: 1 = from this tick.
 function engine.get(name, ticks)
     local at = engine.readAt[name];
-    if not engine.inTick or at == nil or engine.tick - at >= ticks then
-        local value, ms = engine.reads[name]();
-        engine.kept[name], engine.readAt[name] = value, engine.tick;
-        engine.pulseMs = ms or engine.pulseMs;
+    if not engine.inTick or at == nil or engine.tick - at >= (engine.told[name] or ticks) then
+        engine.kept[name], engine.readAt[name] = engine.reads[name](), engine.tick;
     end
-    return engine.kept[name], engine.pulseMs;
+    return engine.kept[name];
+end
+
+-- The MPC tells when one of these changes. They are still asked for every 5 seconds or so, not all in the same tick, in
+-- case a change was missed.
+function engine.startHearing()
+    local places = {
+        record = { mpc.sequencer.RecordState, 97 }, overdub = { mpc.sequencer.OverdubState, 101 },
+        tempo = { mpc.project.BPM, 103 }, bank = { mpc.controlSurface.pads.CurrentBank, 107 },
+    };
+    for name, place in pairs(places) do
+        local listens = pcall(function()
+            place[1]:listen(function(value)
+                engine.kept[name], engine.readAt[name] = value, engine.tick;
+                engine.readAt.speed = name ~= "tempo" and engine.readAt.speed or nil;
+            end, engine.listener);
+        end);
+        engine.told[name] = listens and place[2] or nil;
+    end
+end
+engine.listener = "kompleteKontrolS61Controls";
+
+function engine.stopHearing()
+    for _, property in ipairs({ mpc.sequencer.RecordState, mpc.sequencer.OverdubState, mpc.project.BPM,
+        mpc.controlSurface.pads.CurrentBank }) do
+        pcall(function() property:stopListening(engine.listener); end);
+    end
+    engine.told = {};
+end
+
+-- The playhead, when that was, and whether it is calculated. While the MPC plays on evenly, every other tick goes on from
+-- the last answer. Near the end of a bar or of the loop it asks, as the playhead can jump there.
+function engine.playhead()
+    local run, playing = engine.run, mpc.sequencer.Playing.value;
+    if engine.inTick and run.tick == engine.tick then
+        return run.pulse, run.ms, run.guessed;
+    end
+    local perMs = playing and engine.get("speed", 20) * pulsesPerQuarter / 60000 or 0;
+    -- slow.pulse is another one where a button of the S61 has just moved it.
+    if engine.inTick and playing and run.steady and run.readTick == engine.tick - 1 and slow.pulse == run.readPulse then
+        local now, length = kompleteKontrolS61Controls.timer.Now(), engine.kept.length;
+        local passed = (now - run.readMs) & 0xFFFFFFFF;
+        local pulse = math.floor(run.readPulse + passed * perMs + 0.5);
+        local soon = pulse + 30 * perMs;
+        if passed < 150 and soon // pulsesPerBar == run.readPulse // pulsesPerBar and length ~= nil and
+            (soon < length or run.readPulse >= length) then
+            run.tick, run.pulse, run.ms, run.guessed = engine.tick, pulse, now, true;
+            return pulse, now, true;
+        end
+    end
+    local pulse, ms = engine.reads.pulse();
+    local moved = run.readPulse ~= nil and pulse - run.readPulse or 0;
+    run.steady = playing and moved > 0 and engine.tick - run.readTick <= 2 and
+        math.abs(moved - ((ms - run.readMs) & 0xFFFFFFFF) * perMs) <= 60 * perMs;
+    run.tick, run.pulse, run.ms, run.guessed = engine.tick, pulse, ms, false;
+    run.readTick, run.readPulse, run.readMs = engine.tick, pulse, ms;
+    return pulse, ms, false;
+end
+
+-- Without the S61 nobody sees what a tick does. Once all is put back after it was unplugged, one tick in 10 is enough to
+-- keep up with the MPC.
+function engine.startRest()
+    engine.restFrom = engine.tick + 100;
+end
+function engine.rests(connected)
+    return not connected and engine.tick > (engine.restFrom or 0) and engine.tick % 10 ~= 0;
 end
 
 -- Whether Rec or Overdub is primed or on, or with state 2, only on.
@@ -597,7 +666,7 @@ end
 function encoder.updateTexts()
     local place = encoder.place();
     rested = held[encoderTouchNote] and math.min(rested + 1, restTicks) or 0;
-    texts[slots.encoder] = place ~= nil and (grammar.jobs[place] ~= nil and "t" or "1") or "";
+    setText(slots.encoder, place ~= nil and (grammar.jobs[place] ~= nil and "t" or "1") or "");
     local home = encoder.home();
     if home ~= "correct" then
         field.correct = 1;                                             -- the window opens on its first one
@@ -605,11 +674,11 @@ function encoder.updateTexts()
     if kompleteKontrolS61 ~= nil and knobPages[(kompleteKontrolS61.GetPage())] ~= "track" then
         field.track = 1;
     end
-    texts[slots.field] = tostring(encoder.field(currentPopup() == "TC" and "correct" or "track") - 1);
+    setText(slots.field, tostring(encoder.field(currentPopup() == "TC" and "correct" or "track") - 1));
     local covered = focus ~= nil and focus >= 4;                       -- a knob whose value it would hide
-    texts[slots.encoderTouch] = rested == restTicks and not covered and "1" or "";
+    setText(slots.encoderTouch, rested == restTicks and not covered and "1" or "");
     for i, job in ipairs(jobsNow(place)) do
-        texts[slots.encoderJob + i - 1] = job;
+        setText(slots.encoderJob + i - 1, job);
     end
 end
 
@@ -1547,10 +1616,6 @@ end
 
 ----------------------------------------- SCREENS ---------------------------------------------
 
-local function setText(slot, text)
-    texts[slot] = text;
-end
-
 local function hexColor(argb)
     return string.format("%06x", argb & 0xFFFFFF);
 end
@@ -1721,6 +1786,14 @@ function display.isHeld(slot)
     return whole ~= nil and holding > 0 and (slot == nil or heldSlots[slot] == true);
 end
 
+-- All of them, to a helper that just started and has none.
+function display.sendTextsAgain()
+    sentTexts = {};
+    for slot in pairs(texts) do
+        newTexts[slot] = true;
+    end
+end
+
 -- Send the texts that changed, and a few others again.
 function display.sendTexts(messagesLeft)
     local parts, length, messages = {}, 0, 0;
@@ -1740,14 +1813,22 @@ function display.sendTexts(messagesLeft)
         length = length + #part;
         sentTexts[slot] = texts[slot];
     end
-    for slot = 0, lastSlot do
+    local changed = {};
+    for slot in pairs(newTexts) do
+        if texts[slot] == nil or texts[slot] == sentTexts[slot] then
+            newTexts[slot] = nil;
+        elseif not display.isHeld(slot) then
+            changed[#changed + 1] = slot;
+        end
+    end
+    table.sort(changed);
+    for _, slot in ipairs(changed) do
         if messages >= messagesLeft then
             flush();
             return;
         end
-        if texts[slot] ~= nil and texts[slot] ~= sentTexts[slot] and not display.isHeld(slot) then
-            add(slot);
-        end
+        newTexts[slot] = nil;
+        add(slot);
     end
     for _ = 1, refreshPerTick do
         refreshSlot = (refreshSlot + 1) % (lastSlot + 1);
@@ -1829,9 +1910,12 @@ end
 -- Values that take a function call. While playing, the position is read every time and the others now
 -- and then.
 local function readPosition()
-    local pulse = math.max(0, (engine.get("pulse", 1)));
+    local pulse, _, guessed = engine.playhead();
+    pulse = math.max(0, pulse);
     slow.bar = pulse // pulsesPerBar + 1;
-    followBeat(pulse);
+    if not guessed then
+        followBeat(pulse);
+    end
     slow.onBeat = pulse % pulsesPerQuarter < pulsesPerQuarter / 4 and pulse ~= slow.pulse;     -- it stands still in a count-in
     slow.pulse = pulse;
     slow.position = string.format("%d %d %s", slow.bar, pulse % pulsesPerBar // pulsesPerBeat + 1,
@@ -2547,7 +2631,7 @@ end)();
 -- own, because Lua allows 200 local names in each.
 (function()
 
-setup.version = "0.9.2";                                 -- the same as in helper/version.h
+setup.version = "0.9.3";                                 -- the same as in helper/version.h
 setup.note, setup.light = 35, 40;
 
 -- Numbers of choices that the rest of the script asks for.
@@ -3685,23 +3769,23 @@ end
 function mirror.update()
     steppingTicks = math.max(0, steppingTicks - 1);
     stepping = steppingTicks > 0 and stepping or nil;
-    texts[slots.popup] = isEffect() and "INSERT EFFECT" or string.upper(mpc.tracks.currentTrack.Name.value);
+    setText(slots.popup, isEffect() and "INSERT EFFECT" or string.upper(mpc.tracks.currentTrack.Name.value));
     for key = 1, mirror.tabKeys do
-        texts[slots.button + key - 1] = "TAB " .. key;
+        setText(slots.button + key - 1, "TAB " .. key);
     end
-    texts[slots.button + mirror.closeKey - 1] = "CLOSE";
-    texts[slots.button + mirror.touchKey - 1] = mirror.touching and "TOUCH ON" or "TOUCH";
-    texts[slots.pointer] = mirror.touching and x .. " " .. y or "";
+    setText(slots.button + mirror.closeKey - 1, "CLOSE");
+    setText(slots.button + mirror.touchKey - 1, mirror.touching and "TOUCH ON" or "TOUCH");
+    setText(slots.pointer, mirror.touching and x .. " " .. y or "");
     if mirror.touching and (focus == 0 or focus == 1) then
-        texts[slots.focus] = "";                             -- its Q-Link is not what it moves
+        setText(slots.focus, "");                             -- its Q-Link is not what it moves
     end
     for knob = 0, 1 do
         if mirror.takesKnob(knob) then
             mirror.names[knob] = texts[slots.knobName + knob];
             shownQLinks[knob], barKnobs[knob] = nil, nil;
-            texts[slots.knobName + knob] = "FINGER";
-            texts[slots.knobValue + knob] = knob == 0 and "Left/right" or "Up/down";
-            texts[slots.knobBar + knob] = tostring(knob == 0 and (x - left) * 1000 // (right - left) or (y - top) * 1000 // (bottom - top));
+            setText(slots.knobName + knob, "FINGER");
+            setText(slots.knobValue + knob, knob == 0 and "Left/right" or "Up/down");
+            setText(slots.knobBar + knob, tostring(knob == 0 and (x - left) * 1000 // (right - left) or (y - top) * 1000 // (bottom - top)));
         end
     end
     if mirror.screen.isOpen() then
@@ -3854,10 +3938,10 @@ end
 function screen.update()
     for i = 1, 6 do
         local finger = screen.finger(i);
-        texts[slots.button + i - 1] = finger ~= nil and finger.name or "";
+        setText(slots.button + i - 1, finger ~= nil and finger.name or "");
     end
-    texts[slots.popup] = string.upper(mpc.engineMode.CurrentMode.value);
-    texts[slots.button + mirror.closeKey - 1] = (over == list or over == letters) and "BACK" or "CLOSE";
+    setText(slots.popup, string.upper(mpc.engineMode.CurrentMode.value));
+    setText(slots.button + mirror.closeKey - 1, (over == list or over == letters) and "BACK" or "CLOSE");
 end
 
 end)();
@@ -4694,6 +4778,7 @@ local shortestMs = 100;                                  -- how long a very shor
 local gapMs = 40;                                        -- dark before the end, so that a repeated note shows
 local aheadMs = 25;                                      -- the lights follow in steps of 50 ms
 local lateMs = 150;                                      -- how late a clip can be noticed that started on a beat
+local restLateMs = 650;                                  -- the same while the S61 is not connected, see engine.rests
 local checkTicks = 5;                                    -- how often to look for changed notes
 local handsOffTicks = 60;                                -- without a change on the screens above before a read
 local editedTicks = 20;                                  -- how long after one of them was open a change counts as made there
@@ -4877,8 +4962,11 @@ local function movedSince(pulse, ms, perMs)
 end
 
 -- The place in the sequence, or nil if it is not known.
-local function placeInSequence(pulse)
+local function placeInSequence(pulse, guessed)
     local counts = countsOn[mpc.engineMode.CurrentMode.value];
+    if guessed and counts then
+        return pass.from ~= nil and pulse - pass.from or nil;
+    end
     local length = engine.get("length", counts and 1 or 10);
     if not counts then
         pass.from, pass.length = 0, length;
@@ -5002,11 +5090,11 @@ function keyLights.follow()
         end
         return;
     end
-    local pulse, ms = engine.get("pulse", 1);
-    local perMs = engine.get("speed", 5) * pulsesPerQuarter / 60000;
+    local pulse, ms, guessed = engine.playhead();
+    local perMs = engine.get("speed", 20) * pulsesPerQuarter / 60000;
     local stands = pulse == lastPulse;                   -- in a count-in
-    followClips(pulse, movedSince(pulse, ms, perMs), lateMs * perMs);
-    local inSequence = placeInSequence(pulse);
+    followClips(pulse, movedSince(pulse, ms, perMs), (effects.connected and lateMs or restLateMs) * perMs);
+    local inSequence = placeInSequence(pulse, guessed);
     wasPlaying, lastPulse, lastMs = true, pulse, ms;
     if known == nil or known.notes == nil then
         return;
@@ -7310,13 +7398,13 @@ function arrange.update()
     end
     for column = 0, reads and tracksPerGroup - 1 or -1 do
         local track, index, isMaster = kompleteKontrolS61.GetStrip(column);
-        texts[slots.songSource + column] = track ~= nil and not isMaster and sourceOf(column, index) or "";
+        setText(slots.songSource + column, track ~= nil and not isMaster and sourceOf(column, index) or "");
     end
-    texts[slots.songView] = "1 " .. song.bars .. " " .. song.bars;
-    texts[slots.songHead] = math.min(place(slow.pulse or 0), timelineWidth - 1);
-    texts[slots.songLoop] = loopFrom ~= nil and range(loopFrom, loopFrom) or range(song.from, song.to);
-    texts[slots.songPunch] = punch.on and range(punch.from, punch.to) or "";
-    texts[slots.songAway] = countAway();
+    setText(slots.songView, "1 " .. song.bars .. " " .. song.bars);
+    setText(slots.songHead, math.min(place(slow.pulse or 0), timelineWidth - 1));
+    setText(slots.songLoop, loopFrom ~= nil and range(loopFrom, loopFrom) or range(song.from, song.to));
+    setText(slots.songPunch, punch.on and range(punch.from, punch.to) or "");
+    setText(slots.songAway, countAway());
 end
 
 ------------------------------ Called by the buttons and knobs --------------------------
@@ -16644,11 +16732,12 @@ function kompleteKontrolS61Controls.HandleMIDICC(channel, cc, value)
         tools.reset();
         sequences.reset();
         effects.connected = value > 0;
+        engine.startRest();
         kompleteKontrolS61.SetSpeed(setup.speed());
         addingTrack = false;
         display.resolutionFor = nil;
         keyLights.askSoon();
-        sentTexts = {};                                  -- a helper that just started has none
+        display.sendTextsAgain();
         sentLights = {};
         keyLights.sendAgain();
         sentStrip = nil;
@@ -16713,6 +16802,10 @@ function kompleteKontrolS61Controls.HandleTimer()
         return;
     end
     tools.progress = 0;                                  -- ticks that the MPC has shown "Progress"
+    if engine.rests(effects.connected) then
+        engine.inTick = false;
+        return;
+    end
     grammar.safely(grammar.tick);
     grammar.safely(display.followSwitch);
     if legendWait ~= nil then
@@ -16768,8 +16861,7 @@ function kompleteKontrolS61Controls.OnLoad()
     modeBefore = nil;
     modeOpened = nil;
     sentLights = {};
-    texts = {};
-    sentTexts = {};
+    texts, sentTexts, newTexts = {}, {}, {};
     slow = {};
     barKnobs = {};
     shownQLinks = {};
@@ -16819,6 +16911,9 @@ function kompleteKontrolS61Controls.OnLoad()
     end
 
     updateLights();
+    engine.kept, engine.readAt, engine.run = {}, {}, {};
+    engine.startHearing();
+    engine.startRest();
     kompleteKontrolS61Controls.timer.Start(timerMs);
     show("Buttons and encoder connected");
 
@@ -16829,6 +16924,7 @@ end
 
 function kompleteKontrolS61Controls.OnUnload()
     kompleteKontrolS61Controls.timer.Stop();
+    engine.stopHearing();
     kompleteKontrolS61Controls.clipMatrixAperture.Hide();
     touchStrip.finish();
     panel.reset();

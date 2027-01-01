@@ -9,7 +9,7 @@ The newest changes come first. Each heading links to its commit.
 **Added**
 - Framebuffer pixel-parser fuzz/totality PBT suite (`helper/test_fb_parsers_pbt.c`) testing `meters.c`, `wave.c`, `scale.c`, `window.c`, and `sequences.c` in both upright Gen 2 (`1280x800`) and rotated Gen 1 (`800x1280`) layouts under ASan/UBSan.
 - File/JSON/XML/notes parser fuzz/totality PBT suite (`helper/test_file_parsers_pbt.c`, 8,500 cases).
-- Typed `levels_sink_t` callback interface and `levels_get_stats()` capture diagnostics in `helper/levels.{h,c}`, wired into `helper/s61helper.c` alongside bounded `effects_fd()` pipe draining and `s61helper --probe` one-shot hardware diagnostics.
+- Typed `levels_sink_t` callback interface and `levels_get_stats()` capture diagnostics in `helper/levels.{h,c}`, wired into `helper/s61helper.c` alongside `s61helper --probe` one-shot hardware diagnostics.
 - Injectable I/O ops and unit test suites for USB (`usb_io_ops_t`, `helper/test_usb.c` covering S61 `0x1620` & S49 `0x1610`), display bulk framing (`display_usb_ops_t`, `display_flush_once()`, `helper/test_display.c`), and explicit `screens_state_t` rendering (`helper/test_screens_pbt.c`, 27 pages × S61/S49 + fuzz determinism).
 - Expanded `lua/mpc_adapter.lua` protocol parity for 8-track `STATE_MIXER`, 16 `STATE_QLINK`, `STATE_TIMELINE`, `STATE_SEQUENCE`, `PARAM_MONITOR` / `SEND_1..4`, and `SETUP_OPTION_SET` / `SETUP_OPTIONS_SYNC`.
 
@@ -30,6 +30,17 @@ The newest changes come first. Each heading links to its commit.
 **Changed**
 - Rebuilt `helper/test_sim.c` around the real `app_daemon` and `app_controller` using shared `protocol_layouts.h` wire layouts.
 - Hardened `app_daemon_init` preconditions and ensured `app_daemon_step` flushes LEDs/screens even on transient transport errors.
+
+### [Version 0.9.3](https://github.com/anthonytheinventor/s61-mpc/releases/tag/v0.9.3)
+
+This release gives the MPC more time for its own screen and fixes the meters with wide channel strips.
+
+### [Less work for the MPC](https://github.com/anthonytheinventor/s61-mpc/commit/30ac4b3)
+
+**Changed**
+- The S61 asks the MPC about a third fewer questions on drum tracks and less than half as many on plugin tracks. That leaves the MPC more time to draw its own screen.
+- The script nearly stops while the S61 is unplugged, and catches up as soon as you plug it in again.
+- The helper draws the S61's screens with about 40% less work.
 
 ## December 31, 2026
 
