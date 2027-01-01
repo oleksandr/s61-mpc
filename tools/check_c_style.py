@@ -34,6 +34,7 @@ CORE_FILES: Final[tuple[str, ...]] = (
     "helper/app/app_controller.c",
     "helper/app/app_daemon.c",
     "helper/app/app_runtime.c",
+    "helper/app/app_backend.c",
 )
 
 LEGACY_FILES: Final[tuple[str, ...]] = (

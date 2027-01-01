@@ -1071,6 +1071,172 @@ assert(not empty_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.cha
 assert(empty_adapter:build_track_meta_payload(0) == nil)
 assert(empty_adapter:build_clip_payload(0, 0) == nil)
 assert(empty_adapter:build_key_lights_payload() == nil)
+assert(empty_adapter:build_song_payload() == nil)
+assert(empty_adapter:build_sound_knob_payload(0) == nil)
+"""
+
+LUA_TEST_MILESTONE3C_BODY: Final[str] = """
+-- Milestone 3C: Startup Project Detection, Project RPCs, Song & Sound Knob Polling.
+;(function()
+-- 1. Select Project detection: normalTracks.Count == 0 emits MSG_STATE_MIXER (0, 0),
+--    while empty {} still returns nil, "missing_tracks".
+local empty_mx, empty_mx_err = empty_adapter:build_mixer_payload(0)
+assert(empty_mx == nil and empty_mx_err == "missing_tracks", "empty {} must fail missing_tracks")
+
+local proj_sel_out = {}
+local proj_sel_tr = transport.new(function(raw) proj_sel_out[#proj_sel_out + 1] = raw end)
+local proj_sel_mpc = {
+    tracks = {
+        normalTracks = { Count = { value = 0 } },
+        masterTracks = { Count = { value = 0 } },
+    },
+}
+local proj_sel_adapter = mpc_adapter.new(proj_sel_tr, proj_sel_mpc, nil)
+local ps_mx, ps_mx_err = proj_sel_adapter:build_mixer_payload(0)
+assert(ps_mx_err == nil and ps_mx == string.char(0, 0), "0 tracks must emit (0, 0) mixer payload")
+assert(proj_sel_adapter:poll_state_deltas() == 1 and #proj_sel_out == 1, "select project poll")
+local ps_mt, ps_dec = protocol.sysex_decode(proj_sel_out[1])
+assert(ps_mt == protocol.MSG_STATE_MIXER and ps_dec == string.char(0, 0), "select project wire")
+assert(proj_sel_adapter:poll_state_deltas() == 0, "select project delta suppression")
+
+-- Absent masterTracks with normalTracks.Count == 0 also emits (0, 0).
+local proj_sel_no_master = mpc_adapter.new(proj_sel_tr, {
+    tracks = { normalTracks = { Count = { value = 0 } } },
+}, nil)
+local ps_nm, ps_nm_err = proj_sel_no_master:build_mixer_payload(0)
+assert(ps_nm_err == nil and ps_nm == string.char(0, 0), "absent masterTracks must emit (0, 0)")
+end)()
+
+;(function()
+-- 2. CMD_EFFECTS_RPC: op 1 (New / OpenEmptyProject / emptyProject.Hold+Release),
+--    op 2 (Open), op 3 (Save).
+local proj_events = {}
+local proj_tr = transport.new(function() end)
+local proj_adapter = mpc_adapter.new(proj_tr, {
+    project = {
+        New = function() proj_events[#proj_events + 1] = "project.New" end,
+        Open = function(idx) proj_events[#proj_events + 1] = "project.Open:" .. idx end,
+        Save = function() proj_events[#proj_events + 1] = "project.Save" end,
+    },
+    effects = {
+        Dispatch = function(op) proj_events[#proj_events + 1] = "fx:" .. op end,
+    },
+}, nil)
+assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0)))
+assert(proj_adapter.last_effects_rpc.op == 1, "op 1 last_effects_rpc")
+assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, 5, 0)))
+assert(proj_adapter.last_effects_rpc.op == 2 and proj_adapter.last_effects_rpc.arg_a == 5)
+assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(3, 0, 0)))
+assert(proj_adapter.last_effects_rpc.op == 3, "op 3 last_effects_rpc")
+assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 1, 2)))
+assert(proj_events[1] == "project.New", "expected project.New")
+assert(proj_events[2] == "project.Open:5", "expected project.Open:5")
+assert(proj_events[3] == "project.Save", "expected project.Save")
+assert(proj_events[4] == "fx:4", "expected effects.Dispatch fallback for op 4")
+
+-- op 1 fallback chain: ui.OpenEmptyProject() then controlSurface.emptyProject.Hold/Release().
+local ui_events = {}
+local ui_adapter = mpc_adapter.new(proj_tr, {
+    ui = {
+        OpenEmptyProject = function() ui_events[#ui_events + 1] = "ui.OpenEmptyProject" end,
+    },
+}, nil)
+assert(ui_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0)))
+assert(ui_events[1] == "ui.OpenEmptyProject", "expected ui.OpenEmptyProject")
+
+local surf_events = {}
+local surf_adapter = mpc_adapter.new(proj_tr, {
+    controlSurface = {
+        emptyProject = {
+            Hold = function() surf_events[#surf_events + 1] = "empty.Hold" end,
+            Release = function() surf_events[#surf_events + 1] = "empty.Release" end,
+        },
+    },
+}, nil)
+assert(surf_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0)))
+assert(surf_events[1] == "empty.Hold" and surf_events[2] == "empty.Release")
+end)()
+
+;(function()
+-- 3. STATE_SONG (0x27) & STATE_SOUND_KNOB (0x23) encoding + delta suppression.
+local s3c_out = {}
+local s3c_tr = transport.new(function(raw) s3c_out[#s3c_out + 1] = raw end)
+local s3c_mpc = {
+    song = {
+        steps = {
+            Count = { value = 2 },
+            [0] = { SequenceIndex = { value = 0 }, RepeatCount = { value = 4 } },
+            [1] = { SequenceIndex = { value = 20 }, RepeatCount = { value = 120 } },
+        },
+    },
+    sound = {
+        knobs = {
+            [0] = {
+                Name = { value = string.rep("K", 60) },
+                ValueText = { value = "50%" },
+                BarPermille = { value = 500 },
+                Bipolar = { value = true },
+            },
+            [7] = {
+                Name = { value = "Reso" },
+                ValueText = { value = "75%" },
+                Value = { value = 0.75 },
+            },
+        },
+    },
+}
+local s3c = mpc_adapter.new(s3c_tr, s3c_mpc, nil)
+
+local song_pl, song_err = s3c:build_song_payload()
+assert(song_err == nil and #song_pl == 1 + 2 * 2, "song payload len mismatch")
+assert(string.byte(song_pl, 1) == 2, "song step_count mismatch")
+assert(string.byte(song_pl, 2) == 0 and string.byte(song_pl, 3) == 4, "song step 0 mismatch")
+assert(string.byte(song_pl, 4) == 15 and string.byte(song_pl, 5) == 99, "song step 1 clamp")
+
+local sk0, sk0_err = s3c:build_sound_knob_payload(0)
+assert(sk0_err == nil and string.byte(sk0, 1) == 0, "sound knob 0 index mismatch")
+assert(
+    string.byte(sk0, 2) == (mpc_adapter.KNOB_FLAG_USED | mpc_adapter.KNOB_FLAG_BIPOLAR),
+    "sound knob 0 flags mismatch"
+)
+assert(read_u16_le(sk0, 3) == 500, "sound knob 0 bar_permille mismatch")
+assert(string.byte(sk0, 5) == 47, "sound knob 0 name truncation mismatch")
+assert(string.byte(sk0, 5 + 47 + 1) == 3, "sound knob 0 value_text len mismatch")
+assert(string.sub(sk0, 5 + 47 + 2) == "50%", "sound knob 0 value_text mismatch")
+
+local sk7, sk7_err = s3c:build_sound_knob_payload(7)
+assert(sk7_err == nil and string.byte(sk7, 1) == 7, "sound knob 7 index mismatch")
+assert(string.byte(sk7, 2) == mpc_adapter.KNOB_FLAG_USED, "sound knob 7 flags mismatch")
+assert(read_u16_le(sk7, 3) == 750, "sound knob 7 float scale mismatch")
+local sk_bad, sk_bad_err = s3c:build_sound_knob_payload(8)
+assert(sk_bad == nil and sk_bad_err == "bad_sound_knob_index", "expected bad_sound_knob_index")
+
+-- Poll deltas: 1 song + 2 sound knobs = 3 messages, then 0 on repeat.
+assert(s3c:poll_state_deltas() == 3 and #s3c_out == 3, "s3c initial poll count mismatch")
+assert(s3c:poll_state_deltas() == 0 and #s3c_out == 3, "s3c delta suppression failed")
+
+s3c_mpc.song.steps[0].RepeatCount.value = 8
+s3c_mpc.sound.knobs[0].BarPermille.value = 600
+assert(s3c:poll_state_deltas() == 2 and #s3c_out == 5, "s3c incremental delta count mismatch")
+assert(s3c:poll_state_deltas() == 0 and #s3c_out == 5, "s3c post-delta suppression failed")
+
+-- Fallback sequencer.songSteps (1-indexed).
+local seq_song_adapter = mpc_adapter.new(s3c_tr, {
+    sequencer = {
+        songSteps = {
+            { sequenceIndex = 2, repeatCount = 3 },
+        },
+    },
+}, nil)
+local seq_song_pl, seq_song_err = seq_song_adapter:build_song_payload()
+assert(seq_song_err == nil and #seq_song_pl == 3, "sequencer.songSteps fallback len mismatch")
+assert(
+    string.byte(seq_song_pl, 1) == 1
+        and string.byte(seq_song_pl, 2) == 2
+        and string.byte(seq_song_pl, 3) == 3,
+    "sequencer.songSteps fallback values mismatch"
+)
+end)()
 
 print("LUA_ALL_TESTS_PASSED")
 """
@@ -1295,6 +1461,7 @@ def build_lua_test_script(vectors_lua: str) -> str:
         + LUA_TEST_CC_FRAME_BODY
         + LUA_TEST_TIER2C_BODY
         + LUA_TEST_MILESTONE2E_BODY
+        + LUA_TEST_MILESTONE3C_BODY
     )
 
 

@@ -17,7 +17,11 @@ enum {
     APP_SOUND_KNOB_COUNT = 8u,
     APP_SOUND_KNOB_BAR_MAX = 1000u,
     APP_SOUND_FOCUS_NONE = 0xFFu,
-    APP_SOUND_TEXT_BYTES_MAX = 47u
+    APP_SOUND_TEXT_BYTES_MAX = 47u,
+
+    APP_SOUND_RPC_OP_EMPTY_PROJECT = 1u,
+    APP_SOUND_RPC_OP_OPEN_PROJECT = 2u,
+    APP_SOUND_RPC_OP_SELECT_ITEM = 3u
 };
 
 typedef enum {
@@ -38,8 +42,12 @@ typedef enum {
     APP_LIST_KIND_PLUGINS = 1u,
     APP_LIST_KIND_KEYGROUPS = 2u,
     APP_LIST_KIND_KITS = 3u,
-    APP_LIST_KIND_COUNT = 4u
+    APP_LIST_KIND_PROJECTS = 4u,
+    APP_SOUND_LIST_PROJECTS = 4u,
+    APP_LIST_KIND_COUNT = 5u
 } app_list_kind_t;
+
+typedef app_list_kind_t app_sound_list_kind_t;
 
 typedef enum {
     APP_LIST_SIDE_LEFT = 0u,
@@ -88,6 +96,10 @@ typedef struct {
     uint8_t selected_slot_index;
     bool bypass_all;
     app_sound_list_t list;
+    uint8_t project_row_count;
+    uint16_t project_total_count;
+    uint16_t project_scroll_offset;
+    char project_rows[APP_LIST_LEFT_ROWS][APP_SOUND_TEXT_BYTES_MAX + 1u];
     app_sound_knob_t knobs[APP_SOUND_KNOB_COUNT];
     uint8_t focus_knob_index;
     char sound_title[APP_SOUND_TEXT_BYTES_MAX + 1u];
@@ -144,6 +156,18 @@ app_sound_status_t app_pages_sound_scroll_list(
 app_sound_status_t app_pages_sound_switch_side(
     app_pages_sound_t *state,
     app_list_side_t side);
+
+void app_pages_sound_open_projects(app_pages_sound_t *state);
+
+app_sound_status_t app_pages_sound_encoder_turn(
+    app_pages_sound_t *state,
+    int8_t delta);
+
+bool app_pages_sound_encoder_push(
+    app_pages_sound_t *state,
+    uint8_t *rpc_op_out,
+    uint8_t *rpc_arg_a_out,
+    uint8_t *rpc_arg_b_out);
 
 app_sound_status_t app_pages_sound_set_knob(
     app_pages_sound_t *state,

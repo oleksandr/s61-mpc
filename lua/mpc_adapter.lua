@@ -32,6 +32,14 @@ mpc_adapter.CLIP_ROWS_MAX = 8
 mpc_adapter.KEY_LIGHTS_PADS_COUNT = 16
 mpc_adapter.KEY_LIGHTS_DRUM_FIRST_NOTE = 36
 mpc_adapter.KEY_LIGHTS_MODE_DRUM = 1
+mpc_adapter.SONG_STEPS_MAX = layouts.STATE_SONG.record_count_max
+mpc_adapter.SONG_SEQUENCE_MAX = 15
+mpc_adapter.SONG_REPEAT_MIN = 1
+mpc_adapter.SONG_REPEAT_MAX = 99
+mpc_adapter.SOUND_KNOB_COUNT = 8
+mpc_adapter.SOUND_KNOB_INDEX_MAX = 7
+mpc_adapter.SOUND_KNOB_BAR_MAX = 1000
+mpc_adapter.SOUND_KNOB_PSTRING_MAX = layouts.STATE_SOUND_KNOB.pstring_bytes_max
 mpc_adapter.EFFECTS_RPC_OP_MIN = 1
 mpc_adapter.EFFECTS_RPC_OP_MAX = 16
 mpc_adapter.SETUP_OPTIONS_MAX = layouts.SETUP_OPTIONS_SYNC.opaque_bytes_max
@@ -51,11 +59,13 @@ mpc_adapter.TRACK_FLAG_MUTE = layouts.track_flag.MUTE
 mpc_adapter.TRACK_FLAG_SOLO = layouts.track_flag.SOLO
 mpc_adapter.TRACK_FLAG_ARMED = layouts.track_flag.ARMED
 
--- Timeline and sequence flag bits.
+-- Timeline, sequence, and sound knob flag bits.
 mpc_adapter.TIMELINE_FLAG_LOOP = layouts.timeline_flag.LOOP
 mpc_adapter.TIMELINE_FLAG_PUNCH = layouts.timeline_flag.PUNCH
 mpc_adapter.SEQUENCE_FLAG_USED = layouts.sequence_flag.USED
 mpc_adapter.SEQUENCE_FLAG_ACTIVE = layouts.sequence_flag.ACTIVE
+mpc_adapter.KNOB_FLAG_USED = layouts.knob_flag.USED
+mpc_adapter.KNOB_FLAG_BIPOLAR = layouts.knob_flag.BIPOLAR
 
 -- Button IDs (MSG_CMD_PRESS_BUTTON byte 0).
 mpc_adapter.BTN_PLAY = layouts.mpc_button.PLAY
@@ -112,6 +122,9 @@ assert(
     mpc_adapter.KEY_LIGHTS_PADS_COUNT * 3 <= layouts.STATE_KEY_LIGHTS.opaque_bytes_max,
     "KEY_LIGHTS pad RGB bytes exceed opaque_bytes_max"
 )
+assert(mpc_adapter.SONG_STEPS_MAX == 16, "SONG_STEPS_MAX must be 16")
+assert(mpc_adapter.SOUND_KNOB_COUNT == 8, "SOUND_KNOB_COUNT must be 8")
+assert(mpc_adapter.SOUND_KNOB_PSTRING_MAX <= 64, "SOUND_KNOB_PSTRING_MAX out of bound")
 assert(mpc_adapter.SETUP_OPTIONS_MAX == 20, "SETUP_OPTIONS_MAX must be 20")
 assert(mpc_adapter.TIMER_INTERVAL_MS >= 10, "TIMER_INTERVAL_MS below lower bound")
 assert(mpc_adapter.TIMER_INTERVAL_MS <= 1000, "TIMER_INTERVAL_MS exceeds upper bound")
@@ -658,6 +671,41 @@ local function dispatch_window_action(mpc_api, payload_bytes)
     return true
 end
 
+local function dispatch_project_rpc(mpc_api, op, arg_a)
+    local project = mpc_api.project
+    if op == 1 then
+        if type(project) == "table" and type(project.New) == "function" then
+            pcall(project.New)
+            return true
+        end
+        local ui = mpc_api.ui
+        if type(ui) == "table" and type(ui.OpenEmptyProject) == "function" then
+            pcall(ui.OpenEmptyProject)
+            return true
+        end
+        local surface = mpc_api.controlSurface
+        if type(surface) == "table" and type(surface.emptyProject) == "table" then
+            local btn = surface.emptyProject
+            if type(btn.Hold) == "function" and type(btn.Release) == "function" then
+                pcall(btn.Hold)
+                pcall(btn.Release)
+                return true
+            end
+        end
+    elseif op == 2 then
+        if type(project) == "table" and type(project.Open) == "function" then
+            pcall(project.Open, arg_a)
+            return true
+        end
+    elseif op == 3 then
+        if type(project) == "table" and type(project.Save) == "function" then
+            pcall(project.Save)
+            return true
+        end
+    end
+    return false
+end
+
 local function dispatch_effects_rpc(self, payload_bytes)
     if #payload_bytes < layouts.CMD_EFFECTS_RPC.header_bytes then
         return false
@@ -668,9 +716,12 @@ local function dispatch_effects_rpc(self, payload_bytes)
     if op < mpc_adapter.EFFECTS_RPC_OP_MIN or op > mpc_adapter.EFFECTS_RPC_OP_MAX then
         return false
     end
-    local effects = self.mpc.effects
-    if type(effects) == "table" and type(effects.Dispatch) == "function" then
-        pcall(effects.Dispatch, op, arg_a, arg_b)
+    local handled = dispatch_project_rpc(self.mpc, op, arg_a)
+    if not handled then
+        local effects = self.mpc.effects
+        if type(effects) == "table" and type(effects.Dispatch) == "function" then
+            pcall(effects.Dispatch, op, arg_a, arg_b)
+        end
     end
     self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
     return true
@@ -697,6 +748,8 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         last_qlink_payloads = {},
         last_timeline_payload = nil,
         last_sequence_payload = nil,
+        last_song_payload = nil,
+        last_sound_knob_payloads = {},
         last_clip_payloads = {},
         last_key_lights_payload = nil,
     }, mpc_adapter)
@@ -791,6 +844,10 @@ function mpc_adapter:send_track_state()
 end
 
 function mpc_adapter:build_mixer_payload(first_track)
+    local tracks = self.mpc.tracks
+    if type(tracks) ~= "table" then
+        return nil, "missing_tracks"
+    end
     local base_track = clamp_int(
         first_track ~= nil and first_track or self.mixer_first_track, 0, 255
     )
@@ -810,6 +867,10 @@ function mpc_adapter:build_mixer_payload(first_track)
     end
 
     if track_count == 0 then
+        local total_tracks = count_available_tracks(tracks)
+        if total_tracks == 0 and type(tracks.normalTracks) == "table" then
+            return string_char(0, 0), nil
+        end
         return nil, "missing_tracks"
     end
     local payload = string_char(base_track, track_count) .. table.concat(records)
@@ -1163,6 +1224,138 @@ function mpc_adapter:build_key_lights_payload()
     return payload, nil
 end
 
+local function resolve_song_steps(mpc_api)
+    local song = mpc_api.song
+    if type(song) == "table" and type(song.steps) == "table" then
+        return song.steps
+    end
+    local seq = mpc_api.sequencer
+    if type(seq) == "table" and type(seq.songSteps) == "table" then
+        return seq.songSteps
+    end
+    return nil
+end
+
+function mpc_adapter:build_song_payload()
+    local steps = resolve_song_steps(self.mpc)
+    if type(steps) ~= "table" then
+        return nil, "missing_song"
+    end
+    local zero_based = type(steps[0]) == "table"
+    local count_val, has_count = read_number_field(steps, { "Count", "count" }, 0)
+    local max_steps = mpc_adapter.SONG_STEPS_MAX
+    local limit = has_count and clamp_int(count_val, 0, max_steps) or max_steps
+    local records = {}
+    local step_count = 0
+
+    for idx = 0, limit - 1 do
+        local step = zero_based and steps[idx] or steps[idx + 1]
+        if type(step) ~= "table" then
+            break
+        end
+        local seq_idx = clamp_int(
+            read_number_field(
+                step,
+                { "SequenceIndex", "sequenceIndex", "sequence_index", "Sequence", "sequence" },
+                0
+            ),
+            0,
+            mpc_adapter.SONG_SEQUENCE_MAX
+        )
+        local repeat_cnt = clamp_int(
+            read_number_field(
+                step,
+                { "RepeatCount", "repeatCount", "repeat_count", "Repeats", "repeats" },
+                1
+            ),
+            mpc_adapter.SONG_REPEAT_MIN,
+            mpc_adapter.SONG_REPEAT_MAX
+        )
+        step_count = step_count + 1
+        records[step_count] = string_char(seq_idx, repeat_cnt)
+    end
+    return string_char(step_count) .. table.concat(records), nil
+end
+
+function mpc_adapter:build_sound_knob_payload(knob_index)
+    if type(knob_index) ~= "number" or knob_index < 0
+        or knob_index > mpc_adapter.SOUND_KNOB_INDEX_MAX
+    then
+        return nil, "bad_sound_knob_index"
+    end
+    local idx = math.floor(knob_index)
+    local sound = self.mpc.sound
+    if type(sound) ~= "table" or type(sound.knobs) ~= "table" then
+        return nil, "missing_sound_knobs"
+    end
+    local knob = sound.knobs[idx]
+    if type(knob) ~= "table" then
+        return nil, "missing_sound_knob"
+    end
+
+    local max_len = mpc_adapter.SOUND_KNOB_PSTRING_MAX
+    local name, has_name = read_string_field(knob, { "Name", "name", "TargetName" }, max_len)
+    local val_text, has_val_text = read_string_field(
+        knob, { "ValueText", "valueText", "value_text", "DisplayValue" }, max_len
+    )
+    local bar_raw, has_bar = read_number_field(
+        knob, { "BarPermille", "barPermille", "bar_permille" }, 0
+    )
+    if not has_bar then
+        local norm_val, has_norm = read_number_field(knob, { "Value", "value" }, 0)
+        if has_norm then
+            if math.type(norm_val) == "float" and norm_val >= 0.0 and norm_val <= 1.0 then
+                bar_raw = math.floor(norm_val * 1000 + 0.5)
+            else
+                bar_raw = math.floor(norm_val + 0.5)
+            end
+            has_bar = true
+        end
+    end
+    if not (has_name or has_val_text or has_bar) then
+        return nil, "missing_sound_knob_state"
+    end
+
+    local bar_permille = clamp_int(bar_raw, 0, mpc_adapter.SOUND_KNOB_BAR_MAX)
+    local used = read_bool_field(
+        knob, { "Used", "used" }, (#name > 0 or has_bar or has_val_text)
+    )
+    local bipolar = read_bool_field(knob, { "Bipolar", "bipolar" }, false)
+    local flags = 0
+    if used then
+        flags = flags | mpc_adapter.KNOB_FLAG_USED
+    end
+    if bipolar then
+        flags = flags | mpc_adapter.KNOB_FLAG_BIPOLAR
+    end
+
+    local payload = string_char(idx, flags)
+        .. encode_u16_le(bar_permille)
+        .. string_char(#name)
+        .. name
+        .. string_char(#val_text)
+        .. val_text
+    return payload, nil
+end
+
+local function poll_sound_knob_deltas(self)
+    local sound = self.mpc.sound
+    if type(sound) ~= "table" or type(sound.knobs) ~= "table" then
+        return 0
+    end
+    local sent_count = 0
+    for knob_index = 0, mpc_adapter.SOUND_KNOB_INDEX_MAX do
+        local payload = self:build_sound_knob_payload(knob_index)
+        if payload ~= nil and payload ~= self.last_sound_knob_payloads[knob_index] then
+            if self.transport:send(protocol.MSG_STATE_SOUND_KNOB, payload) then
+                self.last_sound_knob_payloads[knob_index] = payload
+                sent_count = sent_count + 1
+            end
+        end
+    end
+    return sent_count
+end
+
 local function poll_clip_deltas(self)
     if type(self.clip_aperture) ~= "table"
         or type(self.clip_aperture.clipProperties) ~= "table"
@@ -1220,6 +1413,11 @@ function mpc_adapter:poll_state_deltas()
         self, protocol.MSG_STATE_SEQUENCE, self:build_sequence_payload(),
         "last_sequence_payload"
     )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_SONG, self:build_song_payload(),
+        "last_song_payload"
+    )
+    sent_count = sent_count + poll_sound_knob_deltas(self)
     sent_count = sent_count + poll_clip_deltas(self)
     sent_count = sent_count + poll_single_delta(
         self, protocol.MSG_STATE_KEY_LIGHTS, self:build_key_lights_payload(),

@@ -104,6 +104,7 @@ HELPER_SOURCES: Final[tuple[str, ...]] = (
     "app/app_feed.c",
     "app/app_daemon.c",
     "app/app_runtime.c",
+    "app/app_backend.c",
 )
 
 LAUNCHER_SOURCE: Final[str] = "s61launch.c"
@@ -133,7 +134,7 @@ HEAP_SYM_RE: Final[re.Pattern[str]] = re.compile(r"\*UND\*.*\b(malloc|calloc|rea
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
 invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
 invariant(TIGER_TEST_TIMEOUT_SECONDS > 0, "TIGER_TEST_TIMEOUT_SECONDS must be positive")
-invariant(len(HELPER_SOURCES) == 24, "HELPER_SOURCES count mismatch")
+invariant(len(HELPER_SOURCES) == 25, "HELPER_SOURCES count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +286,15 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         optional=False,
     ),
     TigerCTestSpec(
+        name="test_app_backend",
+        primary_source="helper/app/test_app_backend.c",
+        extra_sources=("helper/app/app_backend.c",),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
         name="test_properties",
         primary_source="helper/test_properties.c",
         extra_sources=(
@@ -363,7 +373,7 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
     ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 16, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 17, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)

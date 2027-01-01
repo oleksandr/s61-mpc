@@ -64,7 +64,11 @@ static app_controller_status_t app_controller_handle_page_message(
 static app_page_t app_controller_page_for_button(
     const app_controller_t *controller,
     uint8_t button_id);
-static void app_controller_encoder_sound(app_controller_t *controller, int8_t delta, bool pushed);
+static app_controller_status_t app_controller_encoder_sound(
+    app_controller_t *controller,
+    int8_t delta,
+    bool pushed,
+    transport_t *transport);
 static void app_controller_encoder_arrange(app_controller_t *controller, int8_t delta);
 static app_controller_status_t app_controller_handle_ping(
     const transport_message_t *message,
@@ -99,6 +103,7 @@ static app_controller_status_t app_controller_on_transport_button(
     bool pressed,
     transport_t *transport);
 static app_controller_status_t app_controller_on_global_button(
+    app_controller_t *controller,
     uint8_t button_id,
     bool pressed,
     transport_t *transport);
@@ -251,7 +256,7 @@ app_controller_status_t app_controller_on_button(
     } else if (button_id >= APP_BTN_PLAY && button_id <= APP_BTN_UNDO) {
         status = app_controller_on_transport_button(controller, button_id, pressed, transport);
     } else if (button_id >= APP_BTN_QUANTIZE && button_id <= APP_BTN_MIDI) {
-        status = app_controller_on_global_button(button_id, pressed, transport);
+        status = app_controller_on_global_button(controller, button_id, pressed, transport);
     } else if (pressed) {
         if (button_id >= APP_BTN_PAGE_TRACK && button_id <= APP_BTN_PAGE_SETUP) {
             controller->active_page = app_controller_page_for_button(controller, button_id);
@@ -394,7 +399,7 @@ app_controller_status_t app_controller_on_encoder(
             controller->qlink_page_index = (controller->qlink_page_index == 0u) ? 1u : 0u;
         }
     } else if (controller->active_page == APP_PAGE_SOUND) {
-        app_controller_encoder_sound(controller, delta, pushed);
+        status = app_controller_encoder_sound(controller, delta, pushed, transport);
     } else if (controller->active_page == APP_PAGE_ARRANGE) {
         app_controller_encoder_arrange(controller, delta);
     }
@@ -798,41 +803,35 @@ static app_page_t app_controller_page_for_button(
     return (app_page_t)(button_id - APP_BTN_PAGE_TRACK);
 }
 
-static uint8_t app_controller_step_index(uint8_t index, int8_t delta, uint8_t count)
-{
-    s61_assert(count > 0u);
-    s61_assert(index < count);
-    return app_controller_clamp_u8((int32_t)index + (int32_t)delta, (uint8_t)(count - 1u));
-}
-
-/* Navigation only: the page models show MPC state and are never edited here. */
-static void app_controller_encoder_sound(app_controller_t *controller, int8_t delta, bool pushed)
+static app_controller_status_t app_controller_encoder_sound(
+    app_controller_t *controller,
+    int8_t delta,
+    bool pushed,
+    transport_t *transport)
 {
     s61_assert(controller != NULL);
     s61_assert(controller->active_page == APP_PAGE_SOUND);
 
-    app_pages_sound_t *sound = &controller->sound;
-    if (sound->active_page == APP_SOUND_PAGE_EFFECTS && delta != 0) {
-        uint8_t next = app_controller_step_index(
-            sound->selected_slot_index, delta, APP_FX_SLOT_COUNT);
-        (void)app_pages_sound_select_slot(sound, next);
-    } else if (sound->active_page == APP_SOUND_PAGE_LIST) {
-        if (delta != 0) {
-            (void)app_pages_sound_scroll_list(sound, delta);
-        }
-        if (pushed) {
-            app_list_side_t other = (sound->list.active_side == APP_LIST_SIDE_LEFT)
-                ? APP_LIST_SIDE_RIGHT
-                : APP_LIST_SIDE_LEFT;
-            (void)app_pages_sound_switch_side(sound, other);
-        }
-    } else if (sound->active_page == APP_SOUND_PAGE_SOUND && delta != 0) {
-        uint8_t focus = (sound->focus_knob_index == APP_SOUND_FOCUS_NONE)
-            ? 0u
-            : sound->focus_knob_index;
-        (void)app_pages_sound_set_knob_focus(
-            sound, app_controller_step_index(focus, delta, APP_SOUND_KNOB_COUNT));
+    if (delta != 0) {
+        (void)app_pages_sound_encoder_turn(&controller->sound, delta);
     }
+    if (pushed) {
+        uint8_t op = 0u;
+        uint8_t arg_a = 0u;
+        uint8_t arg_b = 0u;
+        if (app_pages_sound_encoder_push(&controller->sound, &op, &arg_a, &arg_b)) {
+            uint8_t payload[LAYOUT_CMD_EFFECTS_RPC_BYTES_MAX];
+            payload[LAYOUT_CMD_EFFECTS_RPC_OP_OFFSET] = op;
+            payload[LAYOUT_CMD_EFFECTS_RPC_ARG_A_OFFSET] = arg_a;
+            payload[LAYOUT_CMD_EFFECTS_RPC_ARG_B_OFFSET] = arg_b;
+            return app_controller_send_msg(
+                transport,
+                MSG_CMD_EFFECTS_RPC,
+                payload,
+                LAYOUT_CMD_EFFECTS_RPC_BYTES_MAX);
+        }
+    }
+    return APP_CONTROLLER_OK;
 }
 
 static void app_controller_encoder_arrange(app_controller_t *controller, int8_t delta)
@@ -843,7 +842,11 @@ static void app_controller_encoder_arrange(app_controller_t *controller, int8_t 
     if (delta == 0) {
         return;
     }
-    if (controller->arrange.active_page == APP_ARRANGE_PAGE_SEQUENCES) {
+    if (controller->arrange.active_page == APP_ARRANGE_PAGE_ARRANGE) {
+        app_pages_arrange_move_playhead(&controller->arrange, (int16_t)delta);
+    } else if (controller->arrange.active_page == APP_ARRANGE_PAGE_NOTES) {
+        (void)app_pages_arrange_transpose_note(&controller->arrange, delta);
+    } else if (controller->arrange.active_page == APP_ARRANGE_PAGE_SEQUENCES) {
         (void)app_pages_arrange_move_sequence_cursor(&controller->arrange, delta);
     } else if (controller->arrange.active_page == APP_ARRANGE_PAGE_SONG) {
         (void)app_pages_arrange_move_song_step(&controller->arrange, delta);
@@ -987,6 +990,16 @@ static app_controller_status_t app_controller_handle_state_mixer(
         slot->flags = message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_FLAGS_OFFSET];
         slot->volume_u8 = message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_VOLUME_OFFSET];
         slot->pan_u8 = message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_PAN_OFFSET];
+    }
+
+    if (track_count == 0u) {
+        controller->active_page = APP_PAGE_SOUND;
+        app_pages_sound_open_projects(&controller->sound);
+    } else if (
+        controller->active_page == APP_PAGE_SOUND &&
+        controller->sound.active_page == APP_SOUND_PAGE_LIST &&
+        controller->sound.list.kind == APP_LIST_KIND_PROJECTS) {
+        controller->active_page = APP_PAGE_TRACK;
     }
 
     app_controller_refresh_lights(controller);
@@ -1283,12 +1296,30 @@ static app_controller_status_t app_controller_on_transport_button(
 }
 
 static app_controller_status_t app_controller_on_global_button(
+    app_controller_t *controller,
     uint8_t button_id,
     bool pressed,
     transport_t *transport)
 {
+    s61_assert(controller != NULL);
     s61_assert(button_id >= APP_BTN_QUANTIZE);
     s61_assert(button_id <= APP_BTN_MIDI);
+
+    if (pressed && button_id == APP_BTN_BROWSER) {
+        controller->active_page = APP_PAGE_SOUND;
+        (void)app_pages_sound_set_page(&controller->sound, APP_SOUND_PAGE_LIST);
+        if (controller->sound.list.kind == APP_LIST_KIND_PROJECTS) {
+            (void)app_pages_sound_set_list_kind(&controller->sound, APP_LIST_KIND_PLUGINS);
+        }
+    } else if (pressed && button_id == APP_BTN_INSTANCE) {
+        if (controller->active_page == APP_PAGE_ARRANGE &&
+            controller->arrange.active_page == APP_ARRANGE_PAGE_SEQUENCES) {
+            (void)app_pages_arrange_set_page(&controller->arrange, APP_ARRANGE_PAGE_SONG);
+        } else {
+            controller->active_page = APP_PAGE_ARRANGE;
+            (void)app_pages_arrange_set_page(&controller->arrange, APP_ARRANGE_PAGE_SEQUENCES);
+        }
+    }
 
     uint8_t mpc_btn = 0u;
     switch (button_id) {

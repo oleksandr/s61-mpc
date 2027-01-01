@@ -718,6 +718,100 @@ static void test_strip_select_track_and_global_buttons(void)
     }
 }
 
+static void test_project_selector_and_browser_instance_nav(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    /* Mixer state with 0 tracks automatically opens the Project Selector. */
+    transport_message_t empty_mx = {MSG_STATE_MIXER, 2u, {0u, 0u}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &empty_mx, APP_CONTROLLER_OK);
+    s61_assert(ctrl.active_page == APP_PAGE_SOUND);
+    s61_assert(ctrl.sound.active_page == APP_SOUND_PAGE_LIST);
+    s61_assert(ctrl.sound.list.kind == APP_SOUND_LIST_PROJECTS);
+
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "plugins") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_LIST_SLOT], "PROJECTS") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_LIST + 0u], "Empty project") == 0);
+
+    /* Encoder push on Empty project emits MSG_CMD_EFFECTS_RPC (op=1). */
+    s61_assert(app_controller_on_encoder(&ctrl, 0, true, &ctrl_side) == APP_CONTROLLER_OK);
+    transport_message_t rx;
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_EFFECTS_RPC);
+    s61_assert(rx.payload_bytes_len == LAYOUT_CMD_EFFECTS_RPC_BYTES_MAX);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_EFFECTS_RPC_OP_OFFSET] ==
+        APP_SOUND_RPC_OP_EMPTY_PROJECT);
+
+    /* Populate projects list via MSG_STATE_LIST, scroll +1, push -> op=2. */
+    transport_message_t proj_list = {MSG_STATE_LIST, 0u, {0u}};
+    proj_list.payload_bytes[LAYOUT_STATE_LIST_LIST_KIND_OFFSET] = APP_SOUND_LIST_PROJECTS;
+    proj_list.payload_bytes[LAYOUT_STATE_LIST_LIST_SIDE_OFFSET] = APP_LIST_SIDE_LEFT;
+    proj_list.payload_bytes[LAYOUT_STATE_LIST_TAB_INDEX_OFFSET] = 0u;
+    test_put_u16_le(&proj_list.payload_bytes[LAYOUT_STATE_LIST_TOTAL_COUNT_OFFSET], 2u);
+    test_put_u16_le(&proj_list.payload_bytes[LAYOUT_STATE_LIST_SCROLL_OFFSET_OFFSET], 0u);
+    proj_list.payload_bytes[LAYOUT_STATE_LIST_ROW_COUNT_OFFSET] = 2u;
+    proj_list.payload_bytes[8] = 5u;
+    (void)memcpy(&proj_list.payload_bytes[9], "Empty", 5u);
+    proj_list.payload_bytes[14] = 4u;
+    (void)memcpy(&proj_list.payload_bytes[15], "Beat", 4u);
+    proj_list.payload_bytes_len = 19u;
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &proj_list, APP_CONTROLLER_OK);
+
+    s61_assert(app_controller_on_encoder(&ctrl, 1, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_EFFECTS_RPC);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_EFFECTS_RPC_OP_OFFSET] ==
+        APP_SOUND_RPC_OP_OPEN_PROJECT);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_EFFECTS_RPC_ARG_A_OFFSET] == 1u);
+
+    /* Mixer state with track_count > 0 returns automatically to APP_PAGE_TRACK. */
+    transport_message_t loaded_mx = {MSG_STATE_MIXER, 5u, {0u, 1u, 0u, 100u, 64u}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &loaded_mx, APP_CONTROLLER_OK);
+    s61_assert(ctrl.active_page == APP_PAGE_TRACK);
+
+    /* APP_BTN_BROWSER opens APP_PAGE_SOUND list and forwards MPC button. */
+    test_press_ok(&ctrl, APP_BTN_BROWSER, true, &ctrl_side);
+    s61_assert(ctrl.active_page == APP_PAGE_SOUND);
+    s61_assert(ctrl.sound.active_page == APP_SOUND_PAGE_LIST);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_BROWSER);
+
+    /* APP_BTN_INSTANCE opens APP_PAGE_ARRANGE Sequences -> Song and forwards button. */
+    test_press_ok(&ctrl, APP_BTN_INSTANCE, true, &ctrl_side);
+    s61_assert(ctrl.active_page == APP_PAGE_ARRANGE);
+    s61_assert(ctrl.arrange.active_page == APP_ARRANGE_PAGE_SEQUENCES);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_INSTANCE);
+
+    test_press_ok(&ctrl, APP_BTN_INSTANCE, true, &ctrl_side);
+    s61_assert(ctrl.arrange.active_page == APP_ARRANGE_PAGE_SONG);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+
+    /* Encoder on Arrange Timeline and Notes pages scrolls playhead and transposes pitch. */
+    s61_assert(app_pages_arrange_set_timeline(&ctrl.arrange, 16u, 4u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_page(&ctrl.arrange, APP_ARRANGE_PAGE_ARRANGE) ==
+        APP_ARRANGE_OK);
+    s61_assert(app_controller_on_encoder(&ctrl, 2, false, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.arrange.timeline.playhead_bar == 6u);
+
+    s61_assert(app_pages_arrange_set_note(&ctrl.arrange, 60u, 0u, 480u, 100u, 1u) ==
+        APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_page(&ctrl.arrange, APP_ARRANGE_PAGE_NOTES) ==
+        APP_ARRANGE_OK);
+    s61_assert(app_controller_on_encoder(&ctrl, 3, false, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.arrange.notes.selected_pitch == 63u);
+}
+
 int main(void)
 {
     test_handshake_and_ping_pong();
@@ -731,7 +825,8 @@ int main(void)
     test_arrange_feed_and_navigation();
     test_state_track_meta_clip_and_key_lights();
     test_strip_select_track_and_global_buttons();
+    test_project_selector_and_browser_instance_nav();
 
-    (void)printf("test_app_controller: all 11 test suites passed\n");
+    (void)printf("test_app_controller: all 12 test suites passed\n");
     return 0;
 }

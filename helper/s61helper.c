@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "app/app_backend.h"
 #include "app/app_daemon.h"
 #include "app/app_lights.h"
 #include "app/app_options.h"
@@ -71,6 +72,7 @@ typedef struct {
     transport_t transport;
     app_daemon_t daemon;
     app_runtime_t runtime;
+    app_backend_t backend;
     int usb_last_errno;
     char options_path[APP_OPTIONS_PATH_BYTES_MAX];
     bool options_path_valid;
@@ -269,6 +271,32 @@ static const app_runtime_ops_t g_host_ops = {
     .display_disconnect = s61_ops_display_disconnect,
     .options_save = s61_ops_options_save,
     .transport_reopen = s61_ops_transport_reopen,
+    .log_event = s61_ops_log_event
+};
+
+static void s61_backend_send_effects_cmd(void *ctx, const uint8_t *bytes, uint16_t len)
+{
+    (void)ctx;
+    s61_assert(bytes != NULL);
+    s61_assert(len >= 1u && len <= APP_BACKEND_CMD_BYTES_MAX);
+    if (effects_fd() < 0) {
+        return;
+    }
+    effects_command(bytes, (unsigned)len);
+}
+
+static int s61_backend_poll_answer(void *ctx)
+{
+    (void)ctx;
+    if (effects_fd() < 0) {
+        return 0;
+    }
+    return effects_answer();
+}
+
+static const app_backend_ops_t g_backend_ops = {
+    .send_effects_cmd = s61_backend_send_effects_cmd,
+    .poll_answer = s61_backend_poll_answer,
     .log_event = s61_ops_log_event
 };
 
@@ -619,6 +647,7 @@ static bool s61_host_init(s61_host_t *host)
     };
     app_daemon_init(&host->daemon, &d_cfg);
     app_runtime_init(&host->runtime, &host->daemon, &g_host_ops, host);
+    app_backend_init(&host->backend, &g_backend_ops, host);
     s61_resolve_sidecar_paths(host);
     levels_set_sink(&g_levels_sink, host);
 
@@ -629,23 +658,11 @@ static bool s61_host_init(s61_host_t *host)
     }
     if (!effects_start()) {
         logf_("no Effects page: %s", strerror(errno));
+    } else {
+        (void)app_backend_request_projects(&host->backend);
     }
     logf_("sequencer port \"%s\" open", S61_PORT_NAME);
     return true;
-}
-
-static void s61_drain_effects_pipe(void)
-{
-    if (effects_fd() < 0) {
-        return;
-    }
-    for (uint32_t i = 0u; i < S61_EFFECTS_DRAIN_MAX; i++) {
-        int answer = effects_answer();
-        if (answer == 0) {
-            break;
-        }
-        logf_("effects answer drained: %d", answer);
-    }
 }
 
 static void s61_poll_and_tick(s61_host_t *host)
@@ -686,7 +703,7 @@ static void s61_poll_and_tick(s61_host_t *host)
         return;
     }
 
-    s61_drain_effects_pipe();
+    (void)app_backend_drain_answers(&host->backend, S61_EFFECTS_DRAIN_MAX);
 
     bool usb_hung_up = false;
     bool usb_readable = false;

@@ -16,6 +16,7 @@ S61_STATIC_ASSERT(
     "Sound text buffer must fit inside SLOT_SIZE");
 
 static void app_pages_sound_copy_text(char *target, size_t target_cap, const char *source);
+static void app_pages_sound_cache_projects(app_pages_sound_t *state);
 static void app_pages_sound_update_scrollbar(app_sound_list_t *list);
 static const char *app_pages_sound_list_page_name(app_list_kind_t kind);
 static void app_pages_sound_render_effects(
@@ -43,8 +44,17 @@ void app_pages_sound_init(app_pages_sound_t *state)
     state->list.active_side = APP_LIST_SIDE_LEFT;
     state->focus_knob_index = APP_SOUND_FOCUS_NONE;
 
+    state->project_row_count = 1u;
+    state->project_total_count = 1u;
+    state->project_scroll_offset = 0u;
+    app_pages_sound_copy_text(
+        state->project_rows[0],
+        sizeof(state->project_rows[0]),
+        "Empty project");
+
     s61_assert(state->selected_slot_index < APP_FX_SLOT_COUNT);
     s61_assert(state->focus_knob_index == APP_SOUND_FOCUS_NONE);
+    s61_assert(state->project_row_count == 1u);
 }
 
 app_sound_status_t app_pages_sound_set_page(
@@ -211,6 +221,9 @@ app_sound_status_t app_pages_sound_set_list_rows(
         list->total_item_count = total_item_count;
         list->scroll_offset = scroll_offset;
         app_pages_sound_update_scrollbar(list);
+        if (list->kind == APP_LIST_KIND_PROJECTS && row_count > 0u) {
+            app_pages_sound_cache_projects(state);
+        }
     } else {
         list->right_row_count = row_count;
         if (row_count == 0u) {
@@ -278,6 +291,134 @@ app_sound_status_t app_pages_sound_switch_side(
     state->list.active_side = side;
     s61_assert(state->list.active_side == side);
     return APP_SOUND_OK;
+}
+
+void app_pages_sound_open_projects(app_pages_sound_t *state)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->project_row_count >= 1u);
+    s61_assert(state->project_row_count <= APP_LIST_LEFT_ROWS);
+
+    if (state->active_page == APP_SOUND_PAGE_LIST &&
+        state->list.kind == APP_LIST_KIND_PROJECTS &&
+        state->list.left_row_count > 0u) {
+        return;
+    }
+
+    state->active_page = APP_SOUND_PAGE_LIST;
+    state->list.kind = APP_LIST_KIND_PROJECTS;
+    state->list.active_side = APP_LIST_SIDE_LEFT;
+    state->list.tab_index = 0u;
+    app_pages_sound_copy_text(state->list.title, sizeof(state->list.title), "PROJECTS");
+    app_pages_sound_copy_text(state->list.right_kind, sizeof(state->list.right_kind), "plain");
+    state->list.right_row_count = 0u;
+    state->list.right_cursor_row = 0u;
+    for (uint8_t row = 0u; row < APP_LIST_RIGHT_ROWS; row++) {
+        state->list.right_rows[row][0] = '\0';
+    }
+
+    const char *row_ptrs[APP_LIST_LEFT_ROWS];
+    for (uint8_t row = 0u; row < state->project_row_count; row++) {
+        row_ptrs[row] = state->project_rows[row];
+    }
+    (void)app_pages_sound_set_list_rows(
+        state,
+        APP_LIST_SIDE_LEFT,
+        row_ptrs,
+        state->project_row_count,
+        state->project_total_count,
+        state->project_scroll_offset);
+}
+
+app_sound_status_t app_pages_sound_encoder_turn(
+    app_pages_sound_t *state,
+    int8_t delta)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->active_page < APP_SOUND_PAGE_COUNT);
+
+    if (delta == 0) {
+        return APP_SOUND_OK;
+    }
+    if (state->active_page == APP_SOUND_PAGE_EFFECTS) {
+        int32_t next = (int32_t)state->selected_slot_index + (int32_t)delta;
+        if (next < 0) {
+            next = 0;
+        } else if (next >= (int32_t)APP_FX_SLOT_COUNT) {
+            next = (int32_t)APP_FX_SLOT_COUNT - 1;
+        }
+        return app_pages_sound_select_slot(state, (uint8_t)next);
+    }
+    if (state->active_page == APP_SOUND_PAGE_LIST) {
+        return app_pages_sound_scroll_list(state, delta);
+    }
+
+    uint8_t focus = (state->focus_knob_index == APP_SOUND_FOCUS_NONE)
+        ? 0u
+        : state->focus_knob_index;
+    int32_t next_focus = (int32_t)focus + (int32_t)delta;
+    if (next_focus < 0) {
+        next_focus = 0;
+    } else if (next_focus >= (int32_t)APP_SOUND_KNOB_COUNT) {
+        next_focus = (int32_t)APP_SOUND_KNOB_COUNT - 1;
+    }
+    return app_pages_sound_set_knob_focus(state, (uint8_t)next_focus);
+}
+
+bool app_pages_sound_encoder_push(
+    app_pages_sound_t *state,
+    uint8_t *rpc_op_out,
+    uint8_t *rpc_arg_a_out,
+    uint8_t *rpc_arg_b_out)
+{
+    s61_assert(state != NULL);
+    s61_assert(rpc_op_out != NULL);
+    s61_assert(rpc_arg_a_out != NULL);
+    s61_assert(rpc_arg_b_out != NULL);
+    s61_assert(state->active_page < APP_SOUND_PAGE_COUNT);
+
+    *rpc_op_out = 0u;
+    *rpc_arg_a_out = 0u;
+    *rpc_arg_b_out = 0u;
+
+    if (state->active_page == APP_SOUND_PAGE_EFFECTS) {
+        *rpc_op_out = APP_SOUND_RPC_OP_SELECT_ITEM;
+        *rpc_arg_a_out = state->selected_slot_index;
+        *rpc_arg_b_out = 0u;
+        return true;
+    }
+    if (state->active_page != APP_SOUND_PAGE_LIST) {
+        return false;
+    }
+
+    const app_sound_list_t *list = &state->list;
+    if (list->kind == APP_LIST_KIND_PROJECTS) {
+        if (list->left_row_count == 0u) {
+            return false;
+        }
+        uint32_t abs_idx = (uint32_t)list->scroll_offset + (uint32_t)list->left_cursor_row;
+        if (abs_idx == 0u) {
+            *rpc_op_out = APP_SOUND_RPC_OP_EMPTY_PROJECT;
+            return true;
+        }
+        *rpc_op_out = APP_SOUND_RPC_OP_OPEN_PROJECT;
+        *rpc_arg_a_out = (abs_idx > 255u) ? 255u : (uint8_t)abs_idx;
+        *rpc_arg_b_out = list->left_cursor_row;
+        return true;
+    }
+
+    uint8_t row_count =
+        (list->active_side == APP_LIST_SIDE_LEFT) ? list->left_row_count : list->right_row_count;
+    if (row_count == 0u) {
+        return false;
+    }
+    uint8_t cursor = (list->active_side == APP_LIST_SIDE_LEFT)
+        ? list->left_cursor_row
+        : list->right_cursor_row;
+    *rpc_op_out = APP_SOUND_RPC_OP_SELECT_ITEM;
+    *rpc_arg_a_out = (uint8_t)list->kind;
+    *rpc_arg_b_out = cursor;
+    return true;
 }
 
 app_sound_status_t app_pages_sound_set_knob(
@@ -361,6 +502,27 @@ static void app_pages_sound_copy_text(char *target, size_t target_cap, const cha
     s61_assert(target[copy_len] == '\0');
 }
 
+static void app_pages_sound_cache_projects(app_pages_sound_t *state)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->list.left_row_count >= 1u);
+    s61_assert(state->list.left_row_count <= APP_LIST_LEFT_ROWS);
+
+    state->project_row_count = state->list.left_row_count;
+    state->project_total_count = state->list.total_item_count;
+    state->project_scroll_offset = state->list.scroll_offset;
+    for (uint8_t row = 0u; row < APP_LIST_LEFT_ROWS; row++) {
+        if (row < state->project_row_count) {
+            app_pages_sound_copy_text(
+                state->project_rows[row],
+                sizeof(state->project_rows[row]),
+                state->list.left_rows[row]);
+        } else {
+            state->project_rows[row][0] = '\0';
+        }
+    }
+}
+
 static void app_pages_sound_update_scrollbar(app_sound_list_t *list)
 {
     s61_assert(list != NULL);
@@ -408,7 +570,8 @@ static const char *app_pages_sound_list_page_name(app_list_kind_t kind)
         "fxlist",
         "plugins",
         "keygroups",
-        "kits"
+        "kits",
+        "plugins"
     };
     const char *name = names[kind];
     s61_assert(name != NULL);
@@ -469,8 +632,16 @@ static void app_pages_sound_render_list(
     sink(sink_ctx, S_PAGE, app_pages_sound_list_page_name(list->kind));
     (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->tab_index);
     sink(sink_ctx, S_FX_GROUP, text_buf);
-    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)(state->selected_slot_index + 1u));
-    sink(sink_ctx, S_FX_LIST_SLOT, text_buf);
+    if (list->kind == APP_LIST_KIND_PROJECTS) {
+        sink(sink_ctx, S_FX_LIST_SLOT, (list->title[0] != '\0') ? list->title : "PROJECTS");
+    } else {
+        (void)snprintf(
+            text_buf,
+            sizeof(text_buf),
+            "%u",
+            (unsigned)(state->selected_slot_index + 1u));
+        sink(sink_ctx, S_FX_LIST_SLOT, text_buf);
+    }
 
     for (uint8_t row = 0u; row < APP_LIST_LEFT_ROWS; row++) {
         sink(sink_ctx, (uint16_t)(S_FX_LIST + row),

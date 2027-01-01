@@ -190,11 +190,78 @@ static void test_sound_knobs_and_focus(void)
     s61_assert(strcmp(g_capture.slots[S_FOCUS], "") == 0);
 }
 
+static void test_projects_selector_and_encoder(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+
+    /* Open Project Selector immediately shows seeded "Empty project". */
+    app_pages_sound_open_projects(&state);
+    s61_assert(state.active_page == APP_SOUND_PAGE_LIST);
+    s61_assert(state.list.kind == APP_SOUND_LIST_PROJECTS);
+    s61_assert(state.list.left_row_count == 1u);
+    s61_assert(strcmp(state.list.left_rows[0], "Empty project") == 0);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "plugins") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_LIST_SLOT], "PROJECTS") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_TITLE], "PROJECTS") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_LIST + 0u], "Empty project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_ROW], "0") == 0);
+
+    /* Push on row 0 -> op=1 (Empty Project). */
+    uint8_t op = 0u;
+    uint8_t arg_a = 0u;
+    uint8_t arg_b = 0u;
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_EMPTY_PROJECT);
+    s61_assert(arg_a == 0u);
+    s61_assert(arg_b == 0u);
+
+    /* Populate recent projects, scroll to row 1, push -> op=2 (Open Project). */
+    const char *projects[3] = {"Empty project", "LoFi Beat", "Synthwave"};
+    s61_assert(
+        app_pages_sound_set_list_rows(&state, APP_LIST_SIDE_LEFT, projects, 3u, 3u, 0u)
+        == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    s61_assert(state.list.left_cursor_row == 1u);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
+    s61_assert(arg_a == 1u);
+    s61_assert(arg_b == 1u);
+
+    /* Re-opening projects while already open preserves cursor and rows. */
+    app_pages_sound_open_projects(&state);
+    s61_assert(state.list.left_cursor_row == 1u);
+    s61_assert(strcmp(state.list.left_rows[1], "LoFi Beat") == 0);
+
+    /* Non-project list push emits op=3 (Select Item). */
+    const char *plugs[2] = {"Jura", "Hype"};
+    s61_assert(app_pages_sound_set_list_kind(&state, APP_LIST_KIND_PLUGINS) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_list_rows(&state, APP_LIST_SIDE_LEFT, plugs, 2u, 2u, 0u)
+        == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_SELECT_ITEM);
+    s61_assert(arg_a == APP_LIST_KIND_PLUGINS);
+    s61_assert(arg_b == 1u);
+
+    /* Effects page encoder turn and push. */
+    s61_assert(app_pages_sound_set_page(&state, APP_SOUND_PAGE_EFFECTS) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_turn(&state, 2) == APP_SOUND_OK);
+    s61_assert(state.selected_slot_index == 2u);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_SELECT_ITEM);
+    s61_assert(arg_a == 2u);
+}
+
 int main(void)
 {
     test_effects_slots_and_bounds();
     test_browser_list_empty_and_scrolling();
     test_sound_knobs_and_focus();
+    test_projects_selector_and_encoder();
     (void)printf("test_app_pages_sound: all tests passed\n");
     return 0;
 }

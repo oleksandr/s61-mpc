@@ -40,6 +40,7 @@ CORE_SOURCES: Final[tuple[str, ...]] = (
     "helper/app/app_controller.c",
     "helper/app/app_daemon.c",
     "helper/app/app_runtime.c",
+    "helper/app/app_backend.c",
 )
 
 
