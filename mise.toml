@@ -1,0 +1,12 @@
+# Project toolchain managed by mise (https://mise.jdx.dev)
+# Run `mise install` to install all required build, lint, and test tools.
+# Run `make help` to see all build, test, bundle, ABI probe, and deploy commands.
+
+[tools]
+zig  = "latest"   # Cross-compiler for Gen 1 (arm32) and Gen 2 (arm64) MPCs with glibc 2.31 pinning
+lua  = "5.4"      # Matches MPC OS 3.11 embedded Lua 5.4 runtime for local protocol/bundle tests
+ruff = "latest"   # TigerStyle Python linter and formatter
+uv   = "latest"   # Fast Python environment manager (optional: mypy, Pillow for manual/fonts)
+
+[env]
+TOOLCHAIN = "zig"
