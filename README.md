@@ -127,6 +127,7 @@ The encoder has two jobs. A white frame on the screens and white lights around t
 
 - [User manual (PDF)](manual/S61-MK2-for-MPC-Manual.pdf): a guided first song, a chapter for each page, and a quick reference of every button.
 - [Controls](docs/controls.md): every page, button, knob, and option.
+- [Architecture](docs/architecture.md): why we moved the state machine to native C11 and how the system works.
 - [How it works, building, and troubleshooting](docs/development.md)
 - [Changelog](CHANGELOG.md): what changed and when.
 

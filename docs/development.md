@@ -1,5 +1,7 @@
 # How it works, building, and troubleshooting
 
+For a concise overview of why we moved the state machine from Lua to native C11 and how the components connect, see [docs/architecture.md](architecture.md).
+
 ## How it works
 
 The S61 talks over USB in several ways. Its MIDI port carries the keys, wheels, and pedals. Its HID interface carries the buttons, knobs, encoder, touch strip, and lights, and a bulk interface carries the screens. MPC controller scripts reach only the MIDI port, so a small helper program bridges that gap.
