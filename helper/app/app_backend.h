@@ -2,7 +2,10 @@
 #define S61_APP_BACKEND_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+#include "app/app_pages_sound.h"
 
 enum {
     APP_BACKEND_CMD_BIAS = 64,
@@ -12,7 +15,9 @@ enum {
     APP_BACKEND_INSTRUMENT_KIND_MAX = 3u,
     APP_BACKEND_CMD_BYTES_MAX = 3u,
     APP_BACKEND_DRAIN_BUDGET_MAX = 64u,
-    APP_BACKEND_PENDING_MAX = 64u
+    APP_BACKEND_PENDING_MAX = 64u,
+    APP_BACKEND_PROJECTS_MAX = 64u,
+    APP_BACKEND_PROJECTS_FILE_BYTES_MAX = 32768u
 };
 
 typedef struct {
@@ -41,5 +46,14 @@ bool app_backend_request_effects_slot(app_backend_t *be, uint8_t slot_index);
 bool app_backend_request_instruments(app_backend_t *be, uint8_t kind);
 bool app_backend_nav(app_backend_t *be, uint8_t cmd_char, int8_t delta);
 uint32_t app_backend_drain_answers(app_backend_t *be, uint32_t budget_max);
+uint8_t app_backend_parse_projects_lua(
+    const uint8_t *bytes,
+    size_t bytes_len,
+    char names_out[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t names_cap);
+uint8_t app_backend_load_projects_file(
+    const char *path,
+    char names_out[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t names_cap);
 
 #endif /* S61_APP_BACKEND_H */

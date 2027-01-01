@@ -4,6 +4,18 @@ The newest changes come first. Each heading links to its commit.
 
 ## January 1, 2027
 
+### Full-Parity New Architecture (Milestones 1–4)
+
+**Added**
+- `CC 114/115/116` XOR-checksummed MIDI CC downlink framing in `helper/transport_alsa.c` and `lua/transport_midi.lua` so Helper-to-MPC commands bypass MPC OS 3.11 dropping inbound SysEx to `HandleMIDISysex`.
+- Full 28-message binary wire contract (`0x10..0x2E`) in `protocol/layouts.toml` generating `helper/protocol_layouts.h` and `lua/layouts.lua`, driving an 82 KB bundled Lua adapter (`kompleteKontrolS61Controls.lua`).
+- `helper/app/app_backend.{h,c}` (with `test_app_backend.c`) bridging startup project scanning (`instruments.c` -> Project Selector on Select Project view) and `effects.c` actions into `app_controller_t`.
+- Gen 2 (`/nvme`) and Gen 1 (`/media`) storage root support across `helper/effects.c`, `helper/instruments.c`, and `helper/library.c`.
+- `luac -p` syntax checking in `make lint`, expanding verification to 17 strict C11 ASan/UBSan suites, 13 core modules in `make coverage` (92.1% line coverage), Lua 5.4 cross-checks, and 46 Python tests.
+
+**Changed**
+- Merged upstream `v0.9.3` (reduced MPC polling overhead, wide channel-strip meters, unplug idle throttling) and compiled `helper/screens.c` at `-O3`.
+
 ### Legacy TigerStyle Migration & Hardware Diagnostics (Phase 2, Tiers 1–3)
 
 **Added**

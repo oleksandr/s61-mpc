@@ -1,6 +1,6 @@
 # Architecture
 
-This document explains why we changed the S61/S49 MK2 architecture and what changed. It also shows how the system operates on Akai MPC Gen 1 (`armv7`) and Gen 2 (`aarch64`).
+This document explains why we changed the S61/S49 MK2 `v0.9.3` architecture and what changed. It also shows how the system operates on Akai MPC Gen 1 (`armv7`) and Gen 2 (`aarch64`).
 
 ## Why We Changed the Architecture
 
@@ -19,13 +19,13 @@ We moved the controller state machine, LED engine, options storage, and protocol
 
 | Component | Before | After |
 | --- | --- | --- |
-| Lua controller script | 17,500+ lines of UI state and rendering logic | Thin 75 KB bundled adapter (`lua/*.lua`) |
+| Lua controller script | 17,500+ lines of UI state and rendering logic | Thin 82 KB Lua bundle (`lua/*.lua`) |
 | State machine and pages | Lua inside MPC process | Native C11 (`helper/app/*.c`) in a separate process |
-| Wire protocol | Ad-hoc MIDI CC and file exchange | Shared 28-message `protocol/layouts.toml` generating C and Lua |
+| Wire protocol | Ad-hoc MIDI CC and file exchange | Shared 28-message `protocol/layouts.toml` (`0x10..0x2E`) generating C and Lua |
 | Transport framing | One-way SysEx and raw Note/CC | MPC to Helper SysEx, and Helper to MPC `CC 114/115/116` with XOR checksum |
 | Memory model | Dynamic libc heap allocations | Static bounded buffers (zero-`malloc` ELF gate) |
 | Hardware I/O | Direct globals (`usb.c`, `display.c`, `levels.c`) | Injectable interfaces (`usb_io_ops_t`, `display_usb_ops_t`, `levels_sink_t`) |
-| Verification | Manual hardware tests plus 6 legacy tests | 16 ASan/UBSan C suites, 91.6% core coverage, Lua 5.4 and 46 Python tests |
+| Verification | Manual hardware tests plus 6 legacy tests | 17 ASan/UBSan C suites, 92.1% core line coverage across 13 modules, Lua 5.4 and 46 Python tests |
 
 ## How the System Works
 
@@ -38,8 +38,9 @@ We moved the controller state machine, LED engine, options storage, and protocol
 |                                   |                                       |  app_daemon.c + app_runtime.c      |
 |  kompleteKontrolS61Controls.lua   |                                       |  app_controller.c + app_feed.c     |
 |    -> polls mpc.* state deltas    |                                       |  app_lights.c + app_options.c      |
-|    -> executes mpc.* commands     |                                       |  screens.c -> display.c -> USB EP3 |
-+-----------------------------------+                                       |  usb.c <-> S49/S61 HID (/dev/bus)  |
+|    -> executes mpc.* commands     |                                       |  app_backend.c -> instruments/fx   |
++-----------------------------------+                                       |  screens.c -> display.c -> USB EP3 |
+                                                                            |  usb.c <-> S49/S61 HID (/dev/bus)  |
                                                                             +------------------------------------+
 ```
 
@@ -53,7 +54,7 @@ We moved the controller state machine, LED engine, options storage, and protocol
 ### 2. Transport and Shared Protocol
 
 1. `helper/transport_alsa.c` loads `libasound.so.2` at runtime with `dlopen` and opens the `S61 Controls` sequencer port.
-2. `protocol/layouts.toml` defines 28 binary payloads once. `tools/gen_protocol.py` generates `helper/protocol_layouts.h` and `lua/layouts.lua`.
+2. `protocol/layouts.toml` defines 28 binary payloads (`0x10..0x2E`) once. `tools/gen_protocol.py` generates `helper/protocol_layouts.h` and `lua/layouts.lua`.
 3. `lua/mpc_adapter.lua` polls `mpc.*` state deltas (transport, track, metadata, mixer bank, Q-Links, 6x8 clips, key lights, timeline, sequence) and sends 7-bit SysEx frames to the helper.
 4. `helper/transport_alsa.c` sends commands back to MPC with MIDI CC framing (`CC 114` start, `CC 115` 7-bit data, `CC 116` XOR checksum) because MPC OS 3.11 drops inbound SysEx to `HandleMIDISysex`.
 5. `app_controller.c` and `app_feed.c` check every payload before changing state. `lua/transport_midi.lua` reassembles `CC 114/115/116` frames and dispatches commands to `mpc.controlSurface.*` and `mpc.tracks.*`.
@@ -66,12 +67,13 @@ We moved the controller state machine, LED engine, options storage, and protocol
 4. `screens.c` (compiled at `-O3`) renders explicit `screens_state_t` slots to RGB565 frames. `display.c` sends only changed rectangles to USB bulk endpoint `0x03`.
 5. `levels.c` reads optional MPC framebuffer `dmabuf` data through a typed `levels_sink_t` boundary and exposes health counters via `levels_get_stats()`.
 6. `effects.c`, `instruments.c`, and `library.c` scan both Gen 2 (`/nvme`) and Gen 1 (`/media`) storage roots.
+7. `app_backend.c` bridges startup project scanning (`instruments.c` to the Project Selector on Select Project view) and `effects.c` operations.
 
 ## Safety and Testability Rules
 
 The refactored core follows TigerStyle engineering rules:
 
-- Every C function is at most 70 lines (`make lint` enforces this across all 26 C files).
+- Every C function is at most 70 lines (`make lint` checks all 13 core C files and runs `luac -p`).
 - Every production binary passes the zero-`malloc` ELF symbol gate and `GLIBC <= 2.31` check (`make verify`).
 - All external I/O boundaries (`transport_t`, `usb_io_ops_t`, `display_usb_ops_t`, `levels_sink_t`, `app_runtime_ops_t`) accept test doubles on the host.
 - Running `s61helper64 --probe` (or `s61helper --probe`) prints a one-shot diagnostic report for architecture, USB model, ALSA port, and framebuffer status without taking over the keyboard.

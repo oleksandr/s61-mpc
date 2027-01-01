@@ -228,6 +228,118 @@ static void test_null_ops_callbacks_safe(void)
     s61_assert(app_backend_drain_answers(&be, 16u) == 0u);
 }
 
+static void test_parse_instruments_projects_lua(void)
+{
+    static const char lua_doc[] =
+        "return {\n"
+        "now = { \"\\077\\121\\032\\083\\111\\110\\103\", \"\\047a\","
+        " \"Apr 18, 12:34\", \"\", \"\", 1 },\n"
+        "{ \"\\077\\121\\032\\083\\111\\110\\103\", \"\\047a\","
+        " \"Apr 18, 12:34\", \"\\083\\068\", \"\", 1 },\n"
+        "{ \"\\066\\101\\097\\116\\032\\049\", \"\\047b\","
+        " \"Apr 18, 12:35\", \"\\083\\068\", \"\", 2 },\n"
+        "{ \"Empty project\", \"\\047e\", \"Apr 18, 12:35\", \"\\083\\068\", \"\", 3 },\n"
+        "demos = {\n"
+        "{ \"\\068\\101\\109\\111\\032\\065\", \"\\047d\", \"Apr 18, 12:36\","
+        " \"\\083\\068\", \"\", from = \"\\080\\097\\099\\107\", 4 },\n"
+        "},\n"
+        "templates = {\n"
+        "{ \"\\084\\101\\109\\112\", \"\\047t\","
+        " \"Apr 18, 12:37\", \"\\083\\068\", \"\", 5 },\n"
+        "},\n"
+        "}\n";
+
+    char names[16][APP_SOUND_TEXT_BYTES_MAX];
+    uint8_t count = app_backend_parse_projects_lua(
+        (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, 16u);
+
+    s61_assert(count == 5u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+    s61_assert(strcmp(names[1], "My Song") == 0);
+    s61_assert(strcmp(names[2], "Beat 1") == 0);
+    s61_assert(strcmp(names[3], "Demo A") == 0);
+    s61_assert(strcmp(names[4], "Temp") == 0);
+
+    uint8_t capped = app_backend_parse_projects_lua(
+        (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, 3u);
+    s61_assert(capped == 3u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+    s61_assert(strcmp(names[1], "My Song") == 0);
+    s61_assert(strcmp(names[2], "Beat 1") == 0);
+}
+
+static void test_parse_escapes_and_oversized_names(void)
+{
+    static const char lua_doc[] =
+        "return {\n"
+        "  { name = \"Live \\\"Set\\\" \\\\ 2026\", path = \"/x\" },\n"
+        "  { other_name = \"Ignored\", title = \"Nope\" },\n"
+        "  { name = \"\" },\n"
+        "  { name = \"012345678901234567890123456789012345678901234567890123456789\" },\n"
+        "  { name = \"Live \\\"Set\\\" \\\\ 2026\" },\n"
+        "}\n";
+
+    char names[8][APP_SOUND_TEXT_BYTES_MAX];
+    uint8_t count = app_backend_parse_projects_lua(
+        (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, 8u);
+
+    s61_assert(count == 3u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+    s61_assert(strcmp(names[1], "Live \"Set\" \\ 2026") == 0);
+    s61_assert(strlen(names[2]) == (size_t)(APP_SOUND_TEXT_BYTES_MAX - 1u));
+    s61_assert(strncmp(names[2], "0123456789012345678901234567890123456789012345", 46u) == 0);
+}
+
+static void test_parse_empty_corrupt_and_truncated(void)
+{
+    char names[8][APP_SOUND_TEXT_BYTES_MAX];
+
+    s61_assert(app_backend_parse_projects_lua(NULL, 0u, names, 0u) == 0u);
+    s61_assert(app_backend_parse_projects_lua(NULL, 0u, names, 8u) == 1u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+
+    static const uint8_t corrupt[] = {
+        '{', ' ', '"', 'U', 'n', 'c', 'l', 'o', 's', 'e', 'd', '\\', '\n',
+        'n', 'a', 'm', 'e', '=', '"', '\\', '0', '0', '0', '"', '\n',
+        '{', ' ', '"', 0x00u, 'A', '\\', '9', '9', '9', 'B', '"', ' ', '}', '\n',
+        'n', 'a', 'm', 'e', ' ', '=', ' ', '"', 'T', 'r', 'u', 'n', 'c', '\\'
+    };
+    uint8_t count = app_backend_parse_projects_lua(corrupt, sizeof(corrupt), names, 8u);
+    s61_assert(count == 2u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+    s61_assert(strcmp(names[1], "AB") == 0);
+}
+
+static void test_load_projects_file(void)
+{
+    const char *tmp_path = "/tmp/test_s61_projects_lua.tmp";
+    FILE *fp = fopen(tmp_path, "wb");
+    s61_assert(fp != NULL);
+    static const char body[] =
+        "return {\n"
+        "{ \"\\074\\097\\122\\122\", \"\\047j\", \"Apr 18, 10:00\", \"\\083\\068\", \"\", 1 },\n"
+        "{ \"\\068\\117\\098\", \"\\047d\", \"Apr 18, 10:01\", \"\\083\\068\", \"\", 2 },\n"
+        "}\n";
+    s61_assert(fwrite(body, 1u, sizeof(body) - 1u, fp) == sizeof(body) - 1u);
+    s61_assert(fclose(fp) == 0);
+
+    char names[8][APP_SOUND_TEXT_BYTES_MAX];
+    uint8_t count = app_backend_load_projects_file(tmp_path, names, 8u);
+    (void)remove(tmp_path);
+
+    s61_assert(count == 3u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+    s61_assert(strcmp(names[1], "Jazz") == 0);
+    s61_assert(strcmp(names[2], "Dub") == 0);
+
+    uint8_t missing = app_backend_load_projects_file(
+        "/tmp/nonexistent_s61_projects_999999.lua", names, 8u);
+    s61_assert(missing == 1u);
+    s61_assert(strcmp(names[0], "Empty project") == 0);
+    s61_assert(app_backend_load_projects_file(NULL, names, 8u) == 1u);
+    s61_assert(app_backend_load_projects_file(tmp_path, names, 0u) == 0u);
+}
+
 int main(void)
 {
     test_init_and_idempotent_projects();
@@ -235,6 +347,10 @@ int main(void)
     test_nav_encoding_and_validation();
     test_bounded_drain_and_pending_cap();
     test_null_ops_callbacks_safe();
+    test_parse_instruments_projects_lua();
+    test_parse_escapes_and_oversized_names();
+    test_parse_empty_corrupt_and_truncated();
+    test_load_projects_file();
     (void)printf("test_app_backend: all assertions passed\n");
     return 0;
 }

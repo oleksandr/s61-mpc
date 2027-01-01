@@ -45,6 +45,7 @@
 #define S61_LOCK_PATH "/tmp/s61helper.lock"
 #define S61_OPTIONS_FILENAME "options.txt"
 #define S61_SAMPLES_FILENAME "samples.txt"
+#define S61_PROJECTS_LUA_PATH "/tmp/s61fx/projects.lua"
 
 enum {
     S61_SUPERVISOR_RESTART_COUNT_MAX = 5u,
@@ -78,6 +79,7 @@ typedef struct {
     bool options_path_valid;
     bool log_file_owned;
     bool usb_first_report_logged;
+    bool projects_loaded;
 } s61_host_t;
 
 static s61_host_t g_host;
@@ -665,6 +667,48 @@ static bool s61_host_init(s61_host_t *host)
     return true;
 }
 
+static void s61_load_projects_into_selector(s61_host_t *host)
+{
+    s61_assert(host != NULL);
+    host->projects_loaded = true;
+
+    char names[APP_BACKEND_PROJECTS_MAX][APP_SOUND_TEXT_BYTES_MAX];
+    uint8_t total_count = app_backend_load_projects_file(
+        S61_PROJECTS_LUA_PATH, names, APP_BACKEND_PROJECTS_MAX);
+    s61_assert(total_count >= 1u && total_count <= APP_BACKEND_PROJECTS_MAX);
+
+    uint8_t visible_count = (total_count > APP_LIST_LEFT_ROWS)
+        ? (uint8_t)APP_LIST_LEFT_ROWS
+        : total_count;
+    const char *row_ptrs[APP_LIST_LEFT_ROWS];
+    for (uint8_t i = 0u; i < visible_count; i++) {
+        row_ptrs[i] = names[i];
+    }
+
+    app_pages_sound_t *sound = &host->daemon.controller.sound;
+    if (sound->active_page != APP_SOUND_PAGE_LIST ||
+        sound->list.kind == APP_LIST_KIND_PROJECTS) {
+        (void)app_pages_sound_set_list_kind(sound, APP_LIST_KIND_PROJECTS);
+        (void)app_pages_sound_set_list_rows(
+            sound, APP_LIST_SIDE_LEFT, row_ptrs, visible_count, (uint16_t)total_count, 0u);
+    } else {
+        sound->project_row_count = visible_count;
+        sound->project_total_count = (uint16_t)total_count;
+        sound->project_scroll_offset = 0u;
+        for (uint8_t i = 0u; i < APP_LIST_LEFT_ROWS; i++) {
+            if (i < visible_count) {
+                (void)memcpy(sound->project_rows[i], names[i], APP_SOUND_TEXT_BYTES_MAX);
+                sound->project_rows[i][APP_SOUND_TEXT_BYTES_MAX] = '\0';
+            } else {
+                sound->project_rows[i][0] = '\0';
+            }
+        }
+    }
+
+    host->daemon.slots_dirty = true;
+    logf_("projects loaded into selector: %u entries", (unsigned)total_count);
+}
+
 static void s61_poll_and_tick(s61_host_t *host)
 {
     s61_assert(host != NULL);
@@ -704,6 +748,11 @@ static void s61_poll_and_tick(s61_host_t *host)
     }
 
     (void)app_backend_drain_answers(&host->backend, S61_EFFECTS_DRAIN_MAX);
+    if (!host->backend.projects_ready) {
+        host->projects_loaded = false;
+    } else if (!host->projects_loaded) {
+        s61_load_projects_into_selector(host);
+    }
 
     bool usb_hung_up = false;
     bool usb_readable = false;

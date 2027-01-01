@@ -16,6 +16,12 @@ S61_STATIC_ASSERT(
 S61_STATIC_ASSERT(
     APP_BACKEND_DRAIN_BUDGET_MAX > 0u && APP_BACKEND_PENDING_MAX > 0u,
     "Backend bounds must be strictly positive");
+S61_STATIC_ASSERT(
+    APP_BACKEND_PROJECTS_MAX > 0u && APP_BACKEND_PROJECTS_FILE_BYTES_MAX >= 1024u,
+    "Projects parser bounds must be strictly positive");
+S61_STATIC_ASSERT(
+    APP_SOUND_TEXT_BYTES_MAX > sizeof("Empty project"),
+    "Project name buffer must fit default Empty project label");
 
 static void app_backend_log(const app_backend_t *be, const char *msg)
 {
@@ -191,4 +197,260 @@ uint32_t app_backend_drain_answers(app_backend_t *be, uint32_t budget_max)
     }
     s61_assert(drained <= limit);
     return drained;
+}
+
+static size_t app_backend_skip_hws(const uint8_t *bytes, size_t pos, size_t end)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(pos <= end);
+    while (pos < end &&
+           (bytes[pos] == (uint8_t)' ' ||
+            bytes[pos] == (uint8_t)'\t' ||
+            bytes[pos] == (uint8_t)'\r')) {
+        pos += 1u;
+    }
+    return pos;
+}
+
+static bool app_backend_is_ident_char(uint8_t b)
+{
+    return (b >= (uint8_t)'a' && b <= (uint8_t)'z') ||
+           (b >= (uint8_t)'A' && b <= (uint8_t)'Z') ||
+           (b >= (uint8_t)'0' && b <= (uint8_t)'9') ||
+           b == (uint8_t)'_';
+}
+
+static bool app_backend_match_row_quote(
+    const uint8_t *bytes,
+    size_t pos,
+    size_t end,
+    size_t *quote_pos_out)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(pos <= end);
+    s61_assert(quote_pos_out != NULL);
+
+    if (pos + 3u <= end && memcmp(bytes + pos, "now", 3u) == 0 &&
+        (pos + 3u == end || !app_backend_is_ident_char(bytes[pos + 3u]))) {
+        size_t after_now = app_backend_skip_hws(bytes, pos + 3u, end);
+        if (after_now < end && bytes[after_now] == (uint8_t)'=') {
+            pos = app_backend_skip_hws(bytes, after_now + 1u, end);
+        }
+    }
+    if (pos < end && bytes[pos] == (uint8_t)'{') {
+        size_t after_brace = app_backend_skip_hws(bytes, pos + 1u, end);
+        if (after_brace < end && bytes[after_brace] == (uint8_t)'"') {
+            *quote_pos_out = after_brace + 1u;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool app_backend_find_name_quote(
+    const uint8_t *bytes,
+    size_t line_start,
+    size_t line_end,
+    size_t *quote_pos_out)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(line_start <= line_end);
+    s61_assert(quote_pos_out != NULL);
+
+    size_t pos = app_backend_skip_hws(bytes, line_start, line_end);
+    if (app_backend_match_row_quote(bytes, pos, line_end, quote_pos_out)) {
+        return true;
+    }
+
+    for (size_t i = pos; i + 4u <= line_end; i++) {
+        if (memcmp(bytes + i, "name", 4u) != 0) {
+            continue;
+        }
+        if (i > line_start && app_backend_is_ident_char(bytes[i - 1u])) {
+            continue;
+        }
+        if (i + 4u < line_end && app_backend_is_ident_char(bytes[i + 4u])) {
+            continue;
+        }
+        size_t eq_pos = app_backend_skip_hws(bytes, i + 4u, line_end);
+        if (eq_pos >= line_end || bytes[eq_pos] != (uint8_t)'=') {
+            continue;
+        }
+        size_t q_pos = app_backend_skip_hws(bytes, eq_pos + 1u, line_end);
+        if (q_pos < line_end && bytes[q_pos] == (uint8_t)'"') {
+            *quote_pos_out = q_pos + 1u;
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t app_backend_decode_escape(
+    const uint8_t *bytes,
+    size_t pos,
+    size_t end,
+    uint8_t *decoded_out,
+    bool *emit_out)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(pos < end);
+    s61_assert(decoded_out != NULL);
+    s61_assert(emit_out != NULL);
+
+    *emit_out = false;
+    uint8_t esc = bytes[pos++];
+    if (esc >= (uint8_t)'0' && esc <= (uint8_t)'9') {
+        uint32_t val = (uint32_t)(esc - (uint8_t)'0');
+        for (uint8_t d = 0u; d < 2u && pos < end; d++) {
+            uint8_t next = bytes[pos];
+            if (next < (uint8_t)'0' || next > (uint8_t)'9') {
+                break;
+            }
+            val = (val * 10u) + (uint32_t)(next - (uint8_t)'0');
+            pos += 1u;
+        }
+        if (val > 0u && val <= 255u) {
+            *decoded_out = (uint8_t)val;
+            *emit_out = true;
+        }
+        return pos;
+    }
+    if (esc == (uint8_t)'"' || esc == (uint8_t)'\\' || esc == (uint8_t)'\'') {
+        *decoded_out = esc;
+        *emit_out = true;
+    } else if (esc == (uint8_t)'t') {
+        *decoded_out = (uint8_t)' ';
+        *emit_out = true;
+    } else if (esc != (uint8_t)'n' && esc != (uint8_t)'r') {
+        *decoded_out = esc;
+        *emit_out = true;
+    }
+    return pos;
+}
+
+static bool app_backend_decode_lua_string(
+    const uint8_t *bytes,
+    size_t pos,
+    size_t end,
+    char out[APP_SOUND_TEXT_BYTES_MAX])
+{
+    s61_assert(bytes != NULL);
+    s61_assert(pos <= end);
+    s61_assert(out != NULL);
+
+    size_t out_len = 0u;
+    bool closed = false;
+
+    while (pos < end) {
+        uint8_t b = bytes[pos++];
+        if (b == (uint8_t)'"') {
+            closed = true;
+            break;
+        }
+        if (b == (uint8_t)'\\') {
+            if (pos >= end) {
+                break;
+            }
+            uint8_t decoded = 0u;
+            bool emit = false;
+            pos = app_backend_decode_escape(bytes, pos, end, &decoded, &emit);
+            if (emit && out_len < APP_SOUND_TEXT_BYTES_MAX - 1u) {
+                out[out_len++] = (char)decoded;
+            }
+            continue;
+        }
+        if (b != 0u && out_len < APP_SOUND_TEXT_BYTES_MAX - 1u) {
+            out[out_len++] = (char)b;
+        }
+    }
+
+    out[out_len] = '\0';
+    s61_assert(out_len < APP_SOUND_TEXT_BYTES_MAX);
+    return closed && out_len > 0u;
+}
+
+static bool app_backend_name_exists(
+    const char names[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t count,
+    const char *candidate)
+{
+    s61_assert(names != NULL);
+    s61_assert(candidate != NULL);
+    for (uint8_t i = 0u; i < count; i++) {
+        if (strcmp(names[i], candidate) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t app_backend_parse_projects_lua(
+    const uint8_t *bytes,
+    size_t bytes_len,
+    char names_out[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t names_cap)
+{
+    s61_assert(names_out != NULL || names_cap == 0u);
+    s61_assert(bytes != NULL || bytes_len == 0u);
+
+    if (names_cap == 0u) {
+        return 0u;
+    }
+
+    (void)memset(names_out[0], 0, APP_SOUND_TEXT_BYTES_MAX);
+    (void)memcpy(names_out[0], "Empty project", sizeof("Empty project"));
+    uint8_t count = 1u;
+
+    if (bytes == NULL || bytes_len == 0u) {
+        return count;
+    }
+
+    size_t pos = 0u;
+    while (pos < bytes_len && count < names_cap) {
+        size_t line_end = pos;
+        while (line_end < bytes_len && bytes[line_end] != (uint8_t)'\n') {
+            line_end += 1u;
+        }
+
+        size_t quote_pos = 0u;
+        char candidate[APP_SOUND_TEXT_BYTES_MAX];
+        if (app_backend_find_name_quote(bytes, pos, line_end, &quote_pos) &&
+            app_backend_decode_lua_string(bytes, quote_pos, line_end, candidate) &&
+            !app_backend_name_exists((const char (*)[APP_SOUND_TEXT_BYTES_MAX])names_out,
+                                     count, candidate)) {
+            (void)memcpy(names_out[count], candidate, APP_SOUND_TEXT_BYTES_MAX);
+            count += 1u;
+        }
+
+        pos = (line_end < bytes_len) ? (line_end + 1u) : bytes_len;
+    }
+
+    s61_assert(count >= 1u && count <= names_cap);
+    return count;
+}
+
+uint8_t app_backend_load_projects_file(
+    const char *path,
+    char names_out[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t names_cap)
+{
+    s61_assert(names_out != NULL || names_cap == 0u);
+    if (names_cap == 0u) {
+        return 0u;
+    }
+    if (path == NULL || path[0] == '\0') {
+        return app_backend_parse_projects_lua(NULL, 0u, names_out, names_cap);
+    }
+
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return app_backend_parse_projects_lua(NULL, 0u, names_out, names_cap);
+    }
+
+    static uint8_t read_buf[APP_BACKEND_PROJECTS_FILE_BYTES_MAX];
+    size_t bytes_read = fread(read_buf, 1u, sizeof(read_buf), fp);
+    (void)fclose(fp);
+    s61_assert(bytes_read <= sizeof(read_buf));
+
+    return app_backend_parse_projects_lua(read_buf, bytes_read, names_out, names_cap);
 }

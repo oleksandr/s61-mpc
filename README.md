@@ -133,16 +133,16 @@ The encoder has two jobs. A white frame on the screens and white lights around t
 
 ## Build & Development
 
-`helper/out` holds prebuilt helper binaries for 32-bit (Gen 1) and 64-bit (Gen 2) MPCs.
+`helper/out` holds prebuilt `v0.9.3` helper binaries (`screens.c` at `-O3`, `CC 114/115/116` downlink framing) for 32-bit (Gen 1) and 64-bit (Gen 2) MPCs.
 
 The repository includes a [mise.toml](mise.toml) toolchain config (`zig`, `lua 5.4`, `ruff`, `uv`) and a root [Makefile](Makefile) for building, testing, bundling, and deploying:
 
 ```sh
 mise trust && mise install   # install Zig, Lua 5.4, Ruff, and uv
 make help                    # list all developer targets
-mise exec -- make lint       # check C style (<=70 lines), Python (ruff), and shell
-mise exec -- make test       # run 16 C (ASan/UBSan + PBT + sim), Lua, and Python suites
-mise exec -- make coverage   # measure gcov line/branch coverage across the 12 core modules
+mise exec -- make lint       # check C style (<=70 lines), Python (ruff), shell, and Lua (luac -p)
+mise exec -- make test       # run 17 C (ASan/UBSan + PBT + sim), Lua 5.4, and 46 Python tests
+mise exec -- make coverage   # measure gcov line/branch coverage across the 13 core modules
 mise exec -- make build      # cross-compile Gen 1 (arm32) + Gen 2 (arm64) with Zig
 mise exec -- make verify     # check version sync, zero-malloc ELF gate, and GLIBC <= 2.31
 mise exec -- make bundle-lua # bundle modular lua/*.lua and verify under Lua 5.4
