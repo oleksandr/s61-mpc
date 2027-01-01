@@ -44,6 +44,8 @@ DISCOVER_SUBNET_HOSTS_MAX: Final[int] = 1024
 MDNS_HOSTNAMES_DEFAULT: Final[tuple[str, ...]] = (
     "mpc.local",
     "mpc-live.local",
+    "mpc-live-iii.local",
+    "mpc-live-iii",
     "mpc-one.local",
     "mpc-x.local",
     "mpc-key.local",
@@ -911,6 +913,7 @@ def copy_files_via_scp(
     remote_spec = f"{target.user}@{target.host}:{shlex.quote(remote_dir.rstrip('/') + '/')}"
     cmd = [
         "scp",
+        "-O",
         "-P",
         str(target.port),
         "-o",
