@@ -2,6 +2,21 @@
 
 The newest changes come first. Each heading links to its commit.
 
+## January 1, 2027
+
+### TigerStyle Core Hardening (Phase 1)
+
+**Added**
+- Single-source-of-truth binary payload layouts in `protocol/layouts.toml` generating `helper/protocol_layouts.h` and `lua/layouts.lua`, verified in CI by `tools/gen_protocol.py --check` and `tools/test_lua_protocol.py`.
+- Validating page-state decoders (`helper/app/app_feed.{h,c}`) wiring `app_pages_sound`, `app_pages_arrange`, and `MSG_SETUP_OPTIONS_SYNC` into `app_controller_t`.
+- Testable runtime & supervisor policy module (`helper/app/app_runtime.{h,c}`, `test_app_runtime`) with exponential backoff for transport/options errors, retryable boot-time ALSA init, and 256 KB bounded log rotation.
+- `make coverage` (`tools/coverage.py`, gcov line/branch report + floor), zero-`malloc` ELF symbol gate in `tools/build.py`, and 70-line C function-length lint (`tools/check_c_style.py`).
+- Four new property suites in `helper/test_properties.c` (daemon HID fuzz/knob wrap/drain liveness, controller semantics/idempotence, supervisor restart bounds, and options persistence round-trip; 35,100 total cases).
+
+**Changed**
+- Rebuilt `helper/test_sim.c` around the real `app_daemon` and `app_controller` using shared `protocol_layouts.h` wire layouts.
+- Hardened `app_daemon_init` preconditions and ensured `app_daemon_step` flushes LEDs/screens even on transient transport errors.
+
 ## December 31, 2026
 
 ### [Meters with wide channel strips](https://github.com/anthonytheinventor/s61-mpc/commit/a0b34dc)

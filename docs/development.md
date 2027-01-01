@@ -40,10 +40,13 @@ To minimize Lua overhead inside the MPC audio host and make all UI/protocol logi
 | `helper/transport_mem.c` | Static bounded in-memory ring-buffer backend for host simulation and property-based testing. |
 | `helper/app/app_options.h` / `.c` | Setup tabs/options model, atomic `options.txt` persistence, and binary sync codec. |
 | `helper/app/app_lights.h` / `.c` | Dirty-checked button, encoder ring, touch-strip, and S49/S61 key-light engine. |
-| `helper/app/app_controller.h` / `.c` | Core Track, Mixer, Q-Links, Clips, and Setup state machine with decoupled slot rendering. |
+| `protocol/layouts.toml`, `tools/gen_protocol.py` | Single source of truth for all 21 message payload layouts; generates `helper/protocol_layouts.h` and `lua/layouts.lua`. |
+| `helper/app/app_feed.h` / `.c` | Validating decoders wiring sound/arrange page state messages (`0x20..0x27`) into `app_controller_t`. |
+| `helper/app/app_controller.h` / `.c` | Core Track, Mixer, Q-Links, Clips, Setup, Sound, and Arrange state machine with decoupled slot rendering. |
 | `helper/app/app_pages_sound.h` / `.c` | Effects slots, dual-pane browser (`fxlist`/`plugins`/`keygroups`/`kits`), and 8-knob parameter page. |
 | `helper/app/app_pages_arrange.h` / `.c` | Arrange timeline, Notes piano roll, Sequences, and Song steps. |
 | `helper/app/app_daemon.h` / `.c` | Transport-agnostic daemon runtime tying HID `0x01`/`0x02` parsing, bounded receive draining, slot rendering, and LED flushing together. |
+| `helper/app/app_runtime.h` / `.c` | Testable USB/event-loop runtime, exponential backoff, and supervisor restart policy used by `s61helper.c`. |
 
 The helper comes in two builds: `libs61launch.so` and `s61helper` for 32-bit MPCs, and `libs61launch64.so` and `s61helper64` for 64-bit MPCs. The MPC loads whichever matches it.
 
@@ -70,16 +73,22 @@ make verify
 
 ## Testing
 
-Run static lint checks across Python tools and shell scripts:
+Run static lint checks across Python tools, C function lengths (`<= 70` lines), and shell scripts:
 
 ```sh
 make lint
 ```
 
-Run the full TigerStyle test suite (10 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick deterministic simulator `test_sim` and 28,000-case property-based & reference-oracle suite `test_properties`, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
+Run the full TigerStyle test suite (11 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick real-daemon deterministic simulator `test_sim` and 35,100-case property-based & reference-oracle suite `test_properties`, layout sync check, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
 
 ```sh
 make test
+```
+
+Measure gcov line and branch coverage across the TigerStyle C core (enforcing the minimum line-coverage floor):
+
+```sh
+make coverage
 ```
 
 Run the legacy `helper/test.sh` suite (run as root on Linux to include the `vhci_hcd` / `usbhid` virtual USB keyboard test):
