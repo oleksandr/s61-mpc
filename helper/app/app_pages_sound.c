@@ -22,10 +22,18 @@ S61_STATIC_ASSERT(APP_MATRIX_VISIBLE_ROWS == 5u, "Matrix rows must match screens
 S61_STATIC_ASSERT(APP_MATRIX_FIELD_COUNT == 6u, "Matrix fields must match screens.c");
 S61_STATIC_ASSERT(APP_LETTERS_ROW_COUNT == 3u, "Letters picker must have 3 rows");
 
+enum {
+    APP_LETTERS_TEXT_MAX = 16u
+};
+
+S61_STATIC_ASSERT(
+    (uint32_t)APP_LETTERS_TEXT_MAX <= (uint32_t)APP_SOUND_TEXT_BYTES_MAX,
+    "Letters max length must fit inside sound text buffer");
+
 static const char *const g_letter_rows[APP_LETTERS_ROW_COUNT] = {
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
     "abcdefghijklmnopqrstuvwxyz",
-    "0123456789"
+    "0123456789-&+#/.,()'!? "
 };
 
 static void app_pages_sound_copy_text(char *target, size_t target_cap, const char *source);
@@ -767,13 +775,16 @@ void app_pages_sound_letters_open(
         state->letters.target_name,
         sizeof(state->letters.target_name),
         initial_text);
-    app_pages_sound_copy_text(state->letters.text, sizeof(state->letters.text), initial_text);
+    app_pages_sound_copy_text(
+        state->letters.text,
+        (size_t)APP_LETTERS_TEXT_MAX + 1u,
+        initial_text);
     state->letters.text_len = (uint8_t)strlen(state->letters.text);
     app_pages_sound_copy_text(
         state->letters.hint,
         sizeof(state->letters.hint),
-        "F1 to save, F8 to cancel.");
-    s61_assert(state->letters.text_len <= APP_SOUND_TEXT_BYTES_MAX);
+        "F1 clear, F7 cancel, F8 done.");
+    s61_assert(state->letters.text_len <= APP_LETTERS_TEXT_MAX);
 }
 
 app_sound_status_t app_pages_sound_letters_move_row(
@@ -802,7 +813,7 @@ app_sound_status_t app_pages_sound_letters_move_row(
 bool app_pages_sound_letters_backspace(app_pages_sound_t *state)
 {
     s61_assert(state != NULL);
-    s61_assert(state->letters.text_len <= APP_SOUND_TEXT_BYTES_MAX);
+    s61_assert(state->letters.text_len <= APP_LETTERS_TEXT_MAX);
 
     if (state->letters.text_len == 0u) {
         return false;
@@ -815,9 +826,9 @@ bool app_pages_sound_letters_backspace(app_pages_sound_t *state)
 bool app_pages_sound_letters_space(app_pages_sound_t *state)
 {
     s61_assert(state != NULL);
-    s61_assert(state->letters.text_len <= APP_SOUND_TEXT_BYTES_MAX);
+    s61_assert(state->letters.text_len <= APP_LETTERS_TEXT_MAX);
 
-    if (state->letters.text_len >= APP_SOUND_TEXT_BYTES_MAX) {
+    if (state->letters.text_len >= APP_LETTERS_TEXT_MAX) {
         return false;
     }
     state->letters.text[state->letters.text_len] = ' ';
@@ -830,9 +841,9 @@ bool app_pages_sound_letters_append_selected(app_pages_sound_t *state)
 {
     s61_assert(state != NULL);
     s61_assert(state->letters.row_index < APP_LETTERS_ROW_COUNT);
-    s61_assert(state->letters.text_len <= APP_SOUND_TEXT_BYTES_MAX);
+    s61_assert(state->letters.text_len <= APP_LETTERS_TEXT_MAX);
 
-    if (state->letters.text_len >= APP_SOUND_TEXT_BYTES_MAX) {
+    if (state->letters.text_len >= APP_LETTERS_TEXT_MAX) {
         return false;
     }
     const char *row = g_letter_rows[state->letters.row_index];
@@ -845,6 +856,36 @@ bool app_pages_sound_letters_append_selected(app_pages_sound_t *state)
     state->letters.text_len++;
     state->letters.text[state->letters.text_len] = '\0';
     return true;
+}
+
+static void app_pages_sound_turn_letters(app_sound_letters_t *letters, int8_t delta)
+{
+    s61_assert(letters != NULL);
+    s61_assert(letters->row_index < APP_LETTERS_ROW_COUNT);
+
+    int32_t row = (int32_t)letters->row_index;
+    int32_t col = (int32_t)letters->col_index + (int32_t)delta;
+    while (col < 0 && row > 0) {
+        row--;
+        col += (int32_t)strlen(g_letter_rows[row]);
+    }
+    while (row < (int32_t)(APP_LETTERS_ROW_COUNT - 1u)) {
+        int32_t cur_len = (int32_t)strlen(g_letter_rows[row]);
+        if (col < cur_len) {
+            break;
+        }
+        col -= cur_len;
+        row++;
+    }
+    int32_t final_len = (int32_t)strlen(g_letter_rows[row]);
+    s61_assert(final_len > 0);
+    if (col < 0) {
+        col = 0;
+    } else if (col >= final_len) {
+        col = final_len - 1;
+    }
+    letters->row_index = (uint8_t)row;
+    letters->col_index = (uint8_t)col;
 }
 
 static uint8_t app_pages_sound_clamp_step(uint8_t current, int8_t delta, uint8_t count)
@@ -899,9 +940,7 @@ app_sound_status_t app_pages_sound_encoder_turn(
         return APP_SOUND_OK;
     }
     if (state->active_page == APP_SOUND_PAGE_LETTERS) {
-        uint8_t row_len = (uint8_t)strlen(g_letter_rows[state->letters.row_index]);
-        state->letters.col_index = app_pages_sound_clamp_step(
-            state->letters.col_index, delta, row_len);
+        app_pages_sound_turn_letters(&state->letters, delta);
         return APP_SOUND_OK;
     }
 
@@ -925,7 +964,11 @@ static bool app_pages_sound_push_project(
     }
     uint32_t abs_idx = (uint32_t)list->scroll_offset + (uint32_t)list->left_cursor_row;
     if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW) {
-        if (abs_idx == 0u) {
+        if (abs_idx == 1u) {
+            *rpc_op_out = APP_SOUND_RPC_OP_SAVE_VERSION;
+            return true;
+        }
+        if (abs_idx == 2u) {
             *rpc_op_out = APP_SOUND_RPC_OP_EMPTY_PROJECT;
             return true;
         }
@@ -933,7 +976,7 @@ static bool app_pages_sound_push_project(
         return false;
     }
     if (state->project_view == APP_PROJECT_VIEW_MEMORY_WARN) {
-        if (abs_idx == 0u) {
+        if (abs_idx == 1u) {
             *rpc_op_out = APP_SOUND_RPC_OP_OPEN_PROJECT;
             return true;
         }
@@ -1234,8 +1277,10 @@ static uint16_t app_pages_sound_project_view_total(const app_pages_sound_t *stat
     if (state->project_view == APP_PROJECT_VIEW_TEMPLATES) {
         return (uint16_t)state->template_count;
     }
-    if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW ||
-        state->project_view == APP_PROJECT_VIEW_MEMORY_WARN) {
+    if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW) {
+        return 3u;
+    }
+    if (state->project_view == APP_PROJECT_VIEW_MEMORY_WARN) {
         return 2u;
     }
     if (state->project_catalog_count > 0u &&
@@ -1259,10 +1304,19 @@ static const char *app_pages_sound_project_view_label(
         return (index < state->template_count) ? state->project_templates[index] : "";
     }
     if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW) {
-        return (index == 0u) ? "New Empty Project" : "Cancel";
+        if (index == 0u) {
+            return "Keep this project";
+        }
+        if (index == 1u) {
+            return "Save new version first...";
+        }
+        return (index == 2u) ? "New project" : "";
     }
     if (state->project_view == APP_PROJECT_VIEW_MEMORY_WARN) {
-        return (index == 0u) ? "Open Anyway" : "Cancel";
+        if (index == 0u) {
+            return "Go back";
+        }
+        return (index == 1u) ? "Open it anyway" : "";
     }
     bool use_catalog = (state->project_catalog_count > 0u &&
                         state->list.total_item_count == (uint16_t)state->project_catalog_count);
@@ -1283,6 +1337,8 @@ static void app_pages_sound_sync_project_view_list(app_pages_sound_t *state)
         total = (uint16_t)state->demo_count;
     } else if (state->project_view == APP_PROJECT_VIEW_TEMPLATES) {
         total = (uint16_t)state->template_count;
+    } else if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW) {
+        total = 3u;
     } else {
         total = 2u;
     }
@@ -1307,6 +1363,7 @@ static void app_pages_sound_sync_project_view_list(app_pages_sound_t *state)
 
 static void app_pages_sound_project_view_meta(
     app_project_view_t view,
+    uint8_t cursor_row,
     const char **title_out,
     const char **hint_out,
     const char **button_out)
@@ -1325,13 +1382,26 @@ static void app_pages_sound_project_view_meta(
         *hint_out = "Push encoder to open template.";
         *button_out = "OPEN";
     } else if (view == APP_PROJECT_VIEW_CONFIRM_NEW) {
-        *title_out = "Unsaved Changes";
-        *hint_out = "Current project has unsaved edits.";
-        *button_out = "CONFIRM";
+        *title_out = "New project?";
+        if (cursor_row == 0u) {
+            *hint_out = "Nothing changes.";
+            *button_out = "BACK";
+        } else if (cursor_row == 1u) {
+            *hint_out = "Then come back here for the new project.";
+            *button_out = "OPEN";
+        } else {
+            *hint_out = "One drum track, no sounds. Unsaved work is";
+            *button_out = "START";
+        }
     } else if (view == APP_PROJECT_VIEW_MEMORY_WARN) {
         *title_out = "Low Memory";
-        *hint_out = "Project may exceed available RAM.";
-        *button_out = "CONTINUE";
+        if (cursor_row == 0u) {
+            *hint_out = "Project may exceed available RAM.";
+            *button_out = "BACK";
+        } else {
+            *hint_out = "The MPC may run out of memory.";
+            *button_out = "OPEN";
+        }
     } else {
         *title_out = "Open";
         *hint_out = "Push encoder to open project.";
@@ -1360,7 +1430,11 @@ static void app_pages_sound_render_projects(
     const char *default_hint = "Push encoder to open project.";
     const char *button_label = "OPEN";
     app_pages_sound_project_view_meta(
-        state->project_view, &title_prefix, &default_hint, &button_label);
+        state->project_view,
+        list->left_cursor_row,
+        &title_prefix,
+        &default_hint,
+        &button_label);
 
     sink(sink_ctx, S_PAGE, "tools");
     sink(sink_ctx, S_NAME, "Project");
@@ -1638,9 +1712,9 @@ static void app_pages_sound_render_letters(
     sink(sink_ctx, S_TITLE, letters->title);
     sink(sink_ctx, S_NAME, letters->target_name);
     (void)snprintf(
-        text_buf, sizeof(text_buf), "%u/%u",
+        text_buf, sizeof(text_buf), "%u of %u letters",
         (unsigned)letters->text_len,
-        (unsigned)APP_SOUND_TEXT_BYTES_MAX);
+        (unsigned)APP_LETTERS_TEXT_MAX);
     sink(sink_ctx, S_POPUP, text_buf);
     sink(sink_ctx, S_OPTION, letters->text);
     sink(sink_ctx, S_HINT, letters->hint);
@@ -1653,9 +1727,10 @@ static void app_pages_sound_render_letters(
     (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)letters->col_index);
     sink(sink_ctx, S_CHOICE_PICK, text_buf);
 
-    sink(sink_ctx, (uint16_t)(S_BUTTON + 0u), "SAVE");
-    for (uint8_t i = 1u; i < 7u; i++) {
+    sink(sink_ctx, (uint16_t)(S_BUTTON + 0u), "CLEAR");
+    for (uint8_t i = 1u; i < 6u; i++) {
         sink(sink_ctx, (uint16_t)(S_BUTTON + i), "");
     }
-    sink(sink_ctx, (uint16_t)(S_BUTTON + 7u), "CANCEL");
+    sink(sink_ctx, (uint16_t)(S_BUTTON + 6u), "CANCEL");
+    sink(sink_ctx, (uint16_t)(S_BUTTON + 7u), "DONE");
 }

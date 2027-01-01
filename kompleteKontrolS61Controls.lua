@@ -909,7 +909,9 @@ mpc_adapter.CLIP_NAME_BYTES_MAX = layouts.STATE_CLIP.text_bytes_max
 mpc_adapter.CLIP_COLS_MAX = 6
 mpc_adapter.CLIP_ROWS_MAX = 8
 mpc_adapter.KEY_LIGHTS_PADS_COUNT = 16
+mpc_adapter.KEY_LIGHTS_SCALE_COUNT = 49
 mpc_adapter.KEY_LIGHTS_DRUM_FIRST_NOTE = 36
+mpc_adapter.KEY_LIGHTS_MODE_SCALE = 0
 mpc_adapter.KEY_LIGHTS_MODE_DRUM = 1
 mpc_adapter.SONG_STEPS_MAX = layouts.STATE_SONG.record_count_max
 mpc_adapter.SONG_SEQUENCE_MAX = 15
@@ -974,6 +976,8 @@ mpc_adapter.BTN_MIXER = layouts.mpc_button.MIXER
 mpc_adapter.BTN_SETUP = layouts.mpc_button.SETUP
 mpc_adapter.BTN_PLAY_START = 26
 mpc_adapter.BTN_COUNT_IN = 27
+mpc_adapter.BTN_PRESET_UP = 28
+mpc_adapter.BTN_PRESET_DOWN = 29
 
 -- Effects / project RPC op codes (MSG_CMD_EFFECTS_RPC byte 0).
 mpc_adapter.RPC_OP_EMPTY_PROJECT = 1
@@ -1009,8 +1013,8 @@ assert(mpc_adapter.SEQUENCE_NAME_BYTES_MAX <= 64, "SEQUENCE_NAME_BYTES_MAX out o
 assert(mpc_adapter.TRACK_META_PSTRING_MAX <= 64, "TRACK_META_PSTRING_MAX out of bound")
 assert(mpc_adapter.CLIP_NAME_BYTES_MAX <= 64, "CLIP_NAME_BYTES_MAX out of bound")
 assert(
-    mpc_adapter.KEY_LIGHTS_PADS_COUNT * 3 <= layouts.STATE_KEY_LIGHTS.opaque_bytes_max,
-    "KEY_LIGHTS pad RGB bytes exceed opaque_bytes_max"
+    mpc_adapter.KEY_LIGHTS_SCALE_COUNT <= layouts.STATE_KEY_LIGHTS.opaque_bytes_max,
+    "KEY_LIGHTS scale bytes exceed opaque_bytes_max"
 )
 assert(mpc_adapter.SONG_STEPS_MAX == 16, "SONG_STEPS_MAX must be 16")
 assert(mpc_adapter.SOUND_KNOB_COUNT == 8, "SOUND_KNOB_COUNT must be 8")
@@ -1211,24 +1215,22 @@ local SURFACE_BUTTON_MAP = {
     [mpc_adapter.BTN_RECORD] = "record",
     [mpc_adapter.BTN_OVERDUB] = "overdub",
     [mpc_adapter.BTN_UNDO] = "undo",
-    [mpc_adapter.BTN_QUANTIZE] = "tc",
-    [mpc_adapter.BTN_AUTO] = "automation",
     [mpc_adapter.BTN_TEMPO] = "tapTempo",
     [mpc_adapter.BTN_SCALE] = "padPerform",
-    [mpc_adapter.BTN_ARP] = "arp",
-    [mpc_adapter.BTN_FIXED_VEL] = "fullLevel",
     [mpc_adapter.BTN_SHIFT] = "shift",
     [mpc_adapter.BTN_BROWSER] = "browser",
     [mpc_adapter.BTN_PROGRAM_EDIT] = "programEdit",
     [mpc_adapter.BTN_MAIN] = "main",
     [mpc_adapter.BTN_ERASE] = "erase",
-    [mpc_adapter.BTN_SCENE] = "scene",
-    [mpc_adapter.BTN_PATTERN] = "pattern",
-    [mpc_adapter.BTN_INSTANCE] = "instance",
-    [mpc_adapter.BTN_MIDI] = "midi",
-    [mpc_adapter.BTN_MIXER] = "mixer",
-    [mpc_adapter.BTN_SETUP] = "menu",
     [mpc_adapter.BTN_PLAY_START] = "playStart",
+}
+
+local MODE_TOGGLE_BUTTONS = {
+    [mpc_adapter.BTN_SCENE] = "Clip Matrix",
+    [mpc_adapter.BTN_PATTERN] = "Grid View",
+    [mpc_adapter.BTN_MIXER] = "Track Mixer",
+    [mpc_adapter.BTN_INSTANCE] = "Next Sequence",
+    [mpc_adapter.BTN_MIDI] = "Sampler",
 }
 
 local WINDOW_ACTION_MODES = {
@@ -1330,14 +1332,132 @@ local function press_surface_redo(surface, is_pressed)
     return false
 end
 
-local function dispatch_press_button(mpc_api, payload_bytes)
+local function toggle_engine_mode(mpc_api, target_mode)
+    local engine_mode = safe_field(mpc_api, "engineMode")
+    if not is_obj(engine_mode) then
+        return false
+    end
+    local cur = read_value(safe_field(engine_mode, "CurrentMode"), "")
+    local next_mode = (cur == target_mode) and "Main Mode" or target_mode
+    local req_fn = safe_field(engine_mode, "RequestModeChange")
+    if is_callable(req_fn) then
+        pcall(req_fn, next_mode)
+        return true
+    end
+    local cur_node = safe_field(engine_mode, "CurrentMode")
+    if is_obj(cur_node) then
+        cur_node.value = next_mode
+        return true
+    end
+    return false
+end
+
+local function dispatch_auto_button(self, raw_state)
+    local project = safe_field(self.mpc, "project")
+    local filter = safe_field(project, "GlobalAutomationFilterType")
+    if not is_obj(filter) then
+        return false
+    end
+    if self.shift_held or raw_state == 2 then
+        filter.value = "Off"
+        return true
+    end
+    local cur = read_value(filter, "Read")
+    filter.value = (cur == "Write") and "Read" or "Write"
+    return true
+end
+
+local function dispatch_arp_button(self)
+    local seq = safe_field(self.mpc, "sequencer")
+    local arp = safe_field(seq, "arpeggiator")
+    local set_en = safe_field(arp, "SetEnabled")
+    if not is_callable(set_en) then
+        return false
+    end
+    local cur_en, has_en = read_bool_field(arp, { "Enabled", "enabled" }, self.arp_enabled)
+    local get_en = safe_field(arp, "GetEnabled")
+    if not has_en and is_callable(get_en) then
+        local ok, val = pcall(get_en)
+        if ok and type(val) == "boolean" then
+            cur_en = val
+        end
+    end
+    local next_en = not cur_en
+    pcall(set_en, next_en)
+    self.arp_enabled = next_en
+    return true
+end
+
+local function dispatch_preset_button(mpc_api, button_id)
+    local tracks = safe_field(mpc_api, "tracks")
+    local cur = safe_field(tracks, "currentTrack")
+    local fn_name = (button_id == mpc_adapter.BTN_PRESET_UP)
+        and "NextPluginPreset" or "PrevPluginPreset"
+    local fn = safe_field(cur, fn_name)
+    if is_callable(fn) then
+        pcall(fn)
+        return true
+    end
+    return false
+end
+
+local function dispatch_special_button(self, button_id, raw_state, surface)
+    local is_pressed = raw_state ~= 0
+    if button_id == mpc_adapter.BTN_FIXED_VEL then
+        if not is_pressed then
+            return true, true
+        end
+        local press_fn = safe_field(safe_field(surface, "fullLevel"), "Press")
+        if is_callable(press_fn) then
+            pcall(press_fn)
+            return true, true
+        end
+        return true, false
+    elseif button_id == mpc_adapter.BTN_QUANTIZE then
+        if is_pressed then
+            return true, true
+        end
+        local press_fn = safe_field(safe_field(surface, "tc"), "Press")
+        if is_callable(press_fn) then
+            pcall(press_fn)
+            return true, true
+        end
+        return true, false
+    elseif button_id == mpc_adapter.BTN_AUTO then
+        return true, (not is_pressed) or dispatch_auto_button(self, raw_state)
+    elseif button_id == mpc_adapter.BTN_ARP then
+        return true, (not is_pressed) or dispatch_arp_button(self)
+    elseif button_id == mpc_adapter.BTN_SETUP then
+        return true, true
+    elseif button_id == mpc_adapter.BTN_PRESET_UP
+        or button_id == mpc_adapter.BTN_PRESET_DOWN
+    then
+        return true, (not is_pressed) or dispatch_preset_button(self.mpc, button_id)
+    end
+    local target_mode = MODE_TOGGLE_BUTTONS[button_id]
+    if target_mode ~= nil then
+        return true, (not is_pressed) or toggle_engine_mode(self.mpc, target_mode)
+    end
+    return false, false
+end
+
+local function dispatch_press_button(self, payload_bytes)
     if #payload_bytes < 2 then
         return false
     end
+    local mpc_api = self.mpc
     local button_id = string_byte(payload_bytes, 1)
-    local is_pressed = string_byte(payload_bytes, 2) ~= 0
+    local raw_state = string_byte(payload_bytes, 2)
+    local is_pressed = raw_state ~= 0
     local surface = safe_field(mpc_api, "controlSurface")
 
+    if button_id == mpc_adapter.BTN_SHIFT then
+        self.shift_held = is_pressed
+    end
+    local handled, ok = dispatch_special_button(self, button_id, raw_state, surface)
+    if handled then
+        return ok
+    end
     local surface_name = SURFACE_BUTTON_MAP[button_id]
     if surface_name ~= nil and press_surface_button(surface, surface_name, is_pressed) then
         return true
@@ -1429,6 +1549,41 @@ local function dispatch_track_send(track, send_index, value_u8)
     return false
 end
 
+local MASTER_TRACK_TYPES = {
+    ["Master"] = true,
+    ["Output"] = true,
+    ["Return"] = true,
+    ["Submix"] = true,
+}
+
+local function dispatch_track_monitor(mpc_api, track_index, track, value_u8)
+    local tracks = safe_field(mpc_api, "tracks")
+    local normal = safe_field(tracks, "normalTracks")
+    local normal_count = read_value(safe_field(normal, "Count"), 0)
+    if track_index >= normal_count then
+        return false
+    end
+    local ttype = read_string_field(track, { "Type" }, 32)
+    if ttype == "Audio" or MASTER_TRACK_TYPES[ttype] then
+        return false
+    end
+    local mode = clamp_int(value_u8, 0, 3)
+    local set_mon = safe_field(tracks, "SetTrackMonitorState")
+    local tname, has_name = read_string_field(track, { "Name" }, 128)
+    if is_callable(set_mon) and has_name and #tname > 0 then
+        pcall(set_mon, tname, mode)
+        return true
+    end
+    if is_obj(safe_field(track, "MonitorMode")) then
+        track.MonitorMode.value = mode
+        return true
+    elseif is_obj(safe_field(track, "Monitor")) then
+        track.Monitor.value = mode
+        return true
+    end
+    return false
+end
+
 local function dispatch_track_param(mpc_api, payload_bytes)
     if #payload_bytes < layouts.CMD_TRACK_PARAM.header_bytes then
         return false
@@ -1455,14 +1610,7 @@ local function dispatch_track_param(mpc_api, payload_bytes)
         track.Solo.value = (value_u8 ~= 0)
         return true
     elseif param_id == mpc_adapter.PARAM_MONITOR then
-        local mode = clamp_int(value_u8, 0, 3)
-        if is_obj(safe_field(track, "MonitorMode")) then
-            track.MonitorMode.value = mode
-            return true
-        elseif is_obj(safe_field(track, "Monitor")) then
-            track.Monitor.value = mode
-            return true
-        end
+        return dispatch_track_monitor(mpc_api, track_index, track, value_u8)
     elseif param_id >= mpc_adapter.PARAM_SEND_1 and param_id <= mpc_adapter.PARAM_SEND_4 then
         local send_index = param_id - mpc_adapter.PARAM_SEND_1 + 1
         return dispatch_track_send(track, send_index, value_u8)
@@ -1659,7 +1807,14 @@ local function finish_project_open(mpc_api)
     if not is_obj(engine_mode) then
         return
     end
-    local popup = read_value(safe_field(engine_mode, "CurrentPopup"), "")
+    local popup = read_value(safe_field(engine_mode, "CurrentPopup"), "No Popup")
+    if popup ~= "No Popup" and popup ~= "New Project" and popup ~= "Progress" then
+        return
+    end
+    local mode = read_value(safe_field(engine_mode, "CurrentMode"), "")
+    if mode ~= "Startup Wizard" and mode ~= "New Project" then
+        return
+    end
     if popup == "New Project" then
         local ui = safe_field(mpc_api, "ui")
         local popups = safe_field(ui, "popups")
@@ -1743,17 +1898,29 @@ local function resolve_save_version_path(arg_a)
     if not ok or type(projects) ~= "table" then
         return nil
     end
+    if type(arg_a) == "number" and arg_a >= 1 and arg_a <= #projects then
+        local entry = projects[arg_a]
+        if type(entry) == "table" and type(entry[5]) == "string" and #entry[5] > 0 then
+            return entry[5]
+        end
+    end
+    if type(projects.now) == "table"
+        and type(projects.now[5]) == "string"
+        and #projects.now[5] > 0
+    then
+        return projects.now[5]
+    end
     if type(projects.next_version) == "string" and #projects.next_version > 0 then
         return projects.next_version
     end
     if type(projects.save_path) == "string" and #projects.save_path > 0 then
         return projects.save_path
     end
-    if type(arg_a) == "number" and arg_a >= 1 and arg_a <= #projects then
-        local entry = projects[arg_a]
-        if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
-            return entry[2]
-        end
+    if type(projects[1]) == "table"
+        and type(projects[1][5]) == "string"
+        and #projects[1][5] > 0
+    then
+        return projects[1][5]
     end
     return nil
 end
@@ -1813,12 +1980,6 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
         if is_callable(open_fn) then
             pcall(open_fn, arg_a)
             finish_project_open(mpc_api)
-            return true
-        end
-    elseif op == mpc_adapter.RPC_OP_SELECT_ITEM then
-        local save_fn = safe_field(project, "Save")
-        if is_callable(save_fn) then
-            pcall(save_fn)
             return true
         end
     elseif op == mpc_adapter.RPC_OP_SAVE_VERSION then
@@ -1925,6 +2086,10 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         clip_aperture = clip_aperture,
         mixer_first_track = 0,
         options = {},
+        shift_held = false,
+        arp_enabled = false,
+        cached_scale = nil,
+        scale_loaded = false,
         strip_roll_active = false,
         defer_project_rpc = false,
         pending_project_job = nil,
@@ -2142,6 +2307,32 @@ function mpc_adapter:build_qlink_payload(qlink_index)
     return payload, nil
 end
 
+local function read_qlink_bar(mpc_api, target_name)
+    local surface = safe_field(mpc_api, "controlSurface")
+    local qlinks = safe_field(surface, "qlinks")
+    if not is_obj(qlinks) then
+        return nil
+    end
+    for idx = 0, mpc_adapter.QLINK_INDEX_MAX do
+        local ql = safe_field(qlinks, idx)
+        if is_obj(ql) then
+            local name = read_string_field(ql, { "TargetName", "Name", "name" }, 64)
+            if name == target_name then
+                local txt = read_string_field(ql, { "DisplayValue", "ValueText" }, 32)
+                local parsed = tonumber(string.match(txt, "^(%d+)"))
+                if parsed ~= nil then
+                    return parsed
+                end
+                local num, has_num = read_number_field(ql, { "Value", "value" }, 0)
+                if has_num then
+                    return num
+                end
+            end
+        end
+    end
+    return nil
+end
+
 function mpc_adapter:build_timeline_payload()
     local seq = safe_field(self.mpc, "sequencer")
     if not is_obj(seq) then
@@ -2151,11 +2342,38 @@ function mpc_adapter:build_timeline_payload()
     local song_len_raw, has_len = read_number_field(
         seq, { "SongLengthBars", "SongLength", "LengthBars", "BarCount" }, 1
     )
+    if not has_len then
+        local ql_len = read_qlink_bar(self.mpc, "SEQUENCE LENGTH")
+        if ql_len ~= nil then
+            song_len_raw, has_len = ql_len, true
+        else
+            local end_fn = safe_field(seq, "GetEndOrLoop")
+            if is_callable(end_fn) then
+                local ok_e, pulses = pcall(end_fn)
+                if ok_e and type(pulses) == "number" and pulses > 0 then
+                    song_len_raw = math.max(1, math.floor(pulses / 3840 + 0.5))
+                    has_len = true
+                end
+            end
+        end
+    end
     local playhead_raw, has_ph = read_number_field(seq, { "PlayheadBar", "CurrentBar" }, 1)
     local loop_start_raw, has_ls = read_number_field(seq, { "LoopStartBar", "LoopStart" }, 1)
+    if not has_ls then
+        local ql_ls = read_qlink_bar(self.mpc, "SEQUENCE LOOP START")
+        if ql_ls ~= nil then
+            loop_start_raw, has_ls = ql_ls, true
+        end
+    end
     local loop_end_raw, has_le = read_number_field(
         seq, { "LoopEndBar", "LoopEnd" }, song_len_raw
     )
+    if not has_le then
+        local ql_le = read_qlink_bar(self.mpc, "SEQUENCE LOOP END")
+        if ql_le ~= nil then
+            loop_end_raw, has_le = ql_le, true
+        end
+    end
     local punch_in_raw, has_pi = read_number_field(seq, { "PunchInBar", "PunchIn" }, 1)
     local punch_out_raw, has_po = read_number_field(
         seq, { "PunchOutBar", "PunchOut" }, song_len_raw
@@ -2163,7 +2381,6 @@ function mpc_adapter:build_timeline_payload()
     local punch_on, has_punch = read_bool_field(
         seq, { "PunchEnabled", "Punch", "AutoPunch" }, false
     )
-
     if not (has_len or has_ph or has_ls or has_le or has_pi or has_po or has_punch) then
         return nil, "missing_timeline"
     end
@@ -2175,22 +2392,16 @@ function mpc_adapter:build_timeline_payload()
     if punch_on then
         flags = flags | mpc_adapter.TIMELINE_FLAG_PUNCH
     end
-
     local song_len = clamp_int(song_len_raw, 1, 0xFFFF)
     local playhead = clamp_int(playhead_raw, 1, song_len)
     local loop_start = clamp_int(loop_start_raw, 1, song_len)
     local loop_end = clamp_int(loop_end_raw, loop_start, song_len)
     local punch_in = clamp_int(punch_in_raw, 1, song_len)
     local punch_out = clamp_int(punch_out_raw, punch_in, song_len)
-
-    local payload = string_char(flags)
-        .. encode_u16_le(song_len)
-        .. encode_u16_le(playhead)
-        .. encode_u16_le(loop_start)
-        .. encode_u16_le(loop_end)
-        .. encode_u16_le(punch_in)
-        .. encode_u16_le(punch_out)
-    return payload, nil
+    return string_char(flags)
+        .. encode_u16_le(song_len) .. encode_u16_le(playhead)
+        .. encode_u16_le(loop_start) .. encode_u16_le(loop_end)
+        .. encode_u16_le(punch_in) .. encode_u16_le(punch_out), nil
 end
 
 local function resolve_active_sequence(mpc_api)
@@ -2324,7 +2535,7 @@ function mpc_adapter:build_track_meta_payload(track_index)
         end
     end
     local preset_name, has_preset = read_string_field(
-        source, { "PresetName", "Preset" }, max_len
+        source, { "PluginPresetName", "PresetName", "Preset" }, max_len
     )
     if not (has_color or has_type or has_preset) then
         return nil, "missing_track_meta"
@@ -2394,25 +2605,93 @@ function mpc_adapter:build_clip_payload(col, row)
     return payload, nil
 end
 
-function mpc_adapter:build_key_lights_payload()
-    local tracks = safe_field(self.mpc, "tracks")
-    local cur = safe_field(tracks, "currentTrack")
-    if not is_obj(cur) then
-        return nil, "missing_current_track"
-    end
-    local idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
-    local resolved = resolve_track(self.mpc, idx)
-    local source = is_obj(resolved) and resolved or cur
-    local track_type = read_string_field(source, { "Type" }, 32)
-    if string.find(string.lower(track_type), "drum", 1, true) == nil then
-        return nil, "not_drum_track"
-    end
+local NI_BUTTON_COLORS = {
+    { 255, 0, 0 }, { 255, 60, 0 }, { 255, 120, 0 }, { 255, 180, 0 },
+    { 255, 255, 0 }, { 128, 255, 0 }, { 0, 255, 0 }, { 0, 255, 128 },
+    { 0, 255, 255 }, { 0, 160, 255 }, { 0, 0, 255 }, { 96, 0, 255 },
+    { 150, 0, 255 }, { 200, 0, 255 }, { 255, 0, 255 }, { 255, 0, 128 },
+}
 
-    local surface = safe_field(self.mpc, "controlSurface")
-    local pads = safe_field(surface, "pads")
-    if not is_obj(pads) then
+local SCALE_PATTERNS = {
+    ["Chromatic"] = "xxxxxxxxxxxx",
+    ["Major"] = "x.x.xx.x.x.x",
+    ["Natural Minor"] = "x.xx.x.xx.x.",
+    ["Harmonic Minor"] = "x.xx.x.xx..x",
+    ["Pentatonic Major"] = "x.x.x..x.x..",
+    ["Pentatonic Minor"] = "x..x.x.x..x.",
+    ["Dorian"] = "x.xx.x.x.xx.",
+    ["Phrygian"] = "xx.x.x.xx.x.",
+    ["Lydian"] = "x.x.x.xx.x.x",
+    ["Mixolydian"] = "x.x.xx.x.xx.",
+    ["Aeolian"] = "x.xx.x.xx.x.",
+    ["Locrian"] = "xx.x.xx.x.x.",
+    ["Blues"] = "x..x.xxx..x.",
+}
+
+local SCALE_LETTERS = { C = 0, D = 2, E = 4, F = 5, G = 7, A = 9, B = 11 }
+local NI_PALETTE_WHITE = 17
+local NI_KEY_OFF = 1
+local NI_KEY_ROOT = 1 * 4 + 1
+local NI_KEY_SCALE = 5 * 4 + 1
+
+local function rgb_to_ni_drum_byte(color_val)
+    local rgb = clamp_int(color_val, 0, 0xFFFFFF) & 0xFFFFFF
+    if rgb == 0 then
+        return NI_KEY_OFF
+    end
+    local r, g, b = (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
+    local high = math.max(r, g, b)
+    local low = math.min(r, g, b)
+    local best = NI_PALETTE_WHITE
+    if high - low > high / 4 then
+        local span = high - low
+        local fr = (r - low) * 255 / span
+        local fg = (g - low) * 255 / span
+        local fb = (b - low) * 255 / span
+        local best_dist = math.huge
+        for idx = 1, #NI_BUTTON_COLORS do
+            local c = NI_BUTTON_COLORS[idx]
+            local dr, dg, db = c[1] - fr, c[2] - fg, c[3] - fb
+            local dist = dr * dr + dg * dg + db * db
+            if dist < best_dist then
+                best_dist = dist
+                best = idx
+            end
+        end
+    end
+    return 72 + (best - 1) * 3 + 1
+end
+
+local function load_scale_spec(self)
+    if not self.scale_loaded then
+        self.scale_loaded = true
+        local ok, told = pcall(dofile, "/tmp/s61fx/scale.lua")
+        if ok and type(told) == "table" then
+            local letter, sign = string.match(told[1] or "", "^([A-G])([b#]?)$")
+            local pat = SCALE_PATTERNS[told[2] or ""]
+            if letter ~= nil and pat ~= nil then
+                local delta = (sign == "b") and -1 or ((sign == "#") and 1 or 0)
+                self.cached_scale = {
+                    root = (SCALE_LETTERS[letter] + delta) % 12,
+                    pattern = pat,
+                }
+            end
+        end
+    end
+    if self.cached_scale ~= nil then
+        return self.cached_scale.root, self.cached_scale.pattern
+    end
+    return 0, SCALE_PATTERNS["Major"]
+end
+
+local function build_drum_key_lights(mpc_api)
+    local surface = safe_field(mpc_api, "controlSurface")
+    local pads_root = safe_field(surface, "pads")
+    if not is_obj(pads_root) then
         return nil, "missing_pads"
     end
+    local virtual = safe_field(pads_root, "virtual")
+    local pads = is_obj(virtual) and virtual or pads_root
 
     local pad_bytes = {}
     local any_pad = false
@@ -2423,19 +2702,57 @@ function mpc_adapter:build_key_lights_payload()
             any_pad = true
             color_val = read_number_field(pad, { "Colour", "Color" }, 0)
         end
-        local r, g, b = decode_rgb24(color_val)
-        pad_bytes[pad_idx + 1] = string_char(r, g, b)
+        pad_bytes[pad_idx + 1] = string_char(rgb_to_ni_drum_byte(color_val))
     end
     if not any_pad then
         return nil, "missing_pads"
     end
-
-    local payload = string_char(
+    return string_char(
         mpc_adapter.KEY_LIGHTS_DRUM_FIRST_NOTE,
         mpc_adapter.KEY_LIGHTS_MODE_DRUM,
         mpc_adapter.KEY_LIGHTS_PADS_COUNT
-    ) .. table.concat(pad_bytes)
-    return payload, nil
+    ) .. table.concat(pad_bytes), nil
+end
+
+local function build_scale_key_lights(self)
+    local root, pattern = load_scale_spec(self)
+    local first_note = mpc_adapter.KEY_LIGHTS_DRUM_FIRST_NOTE
+    local count = mpc_adapter.KEY_LIGHTS_SCALE_COUNT
+    local bytes = {}
+    for offset = 0, count - 1 do
+        local semi = ((first_note + offset) - root) % 12
+        if semi == 0 then
+            bytes[offset + 1] = string_char(NI_KEY_ROOT)
+        elseif string.sub(pattern, semi + 1, semi + 1) == "x" then
+            bytes[offset + 1] = string_char(NI_KEY_SCALE)
+        else
+            bytes[offset + 1] = string_char(NI_KEY_OFF)
+        end
+    end
+    return string_char(
+        first_note,
+        mpc_adapter.KEY_LIGHTS_MODE_SCALE,
+        count
+    ) .. table.concat(bytes), nil
+end
+
+function mpc_adapter:build_key_lights_payload()
+    local tracks = safe_field(self.mpc, "tracks")
+    local cur = safe_field(tracks, "currentTrack")
+    if not is_obj(cur) then
+        return nil, "missing_current_track"
+    end
+    local idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
+    local resolved = resolve_track(self.mpc, idx)
+    local source = is_obj(resolved) and resolved or cur
+    local track_type, has_type = read_string_field(source, { "Type" }, 32)
+    if not has_type or #track_type == 0 then
+        return nil, "missing_track_type"
+    end
+    if string.find(string.lower(track_type), "drum", 1, true) ~= nil then
+        return build_drum_key_lights(self.mpc)
+    end
+    return build_scale_key_lights(self)
 end
 
 local function resolve_song_steps(mpc_api)
@@ -2650,7 +2967,7 @@ function mpc_adapter:handle_message(msg_type, payload_bytes)
         local ok = self.transport:send(protocol.MSG_PONG, payload_bytes)
         return ok
     elseif msg_type == protocol.MSG_CMD_PRESS_BUTTON then
-        return dispatch_press_button(self.mpc, payload_bytes)
+        return dispatch_press_button(self, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_LAUNCH_CLIP then
         return dispatch_launch_clip(self.mpc, self.clip_aperture, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_TRACK_PARAM then

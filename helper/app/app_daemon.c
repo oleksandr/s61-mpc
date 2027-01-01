@@ -72,9 +72,9 @@ static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
     case APP_DAEMON_FLAG_BIT_F6: return APP_BTN_F6;
     case APP_DAEMON_FLAG_BIT_F7: return APP_BTN_F7;
     case APP_DAEMON_FLAG_BIT_F8: return APP_BTN_F8;
-    case APP_DAEMON_FLAG_BIT_ARP: return APP_BTN_ARP;
-    case APP_DAEMON_FLAG_BIT_QUANTIZE: return APP_BTN_QUANTIZE;
     case APP_DAEMON_FLAG_BIT_AUTO: return APP_BTN_AUTO;
+    case APP_DAEMON_FLAG_BIT_QUANTIZE: return APP_BTN_QUANTIZE;
+    case APP_DAEMON_FLAG_BIT_ARP: return APP_BTN_ARP;
     case APP_DAEMON_FLAG_BIT_SCALE: return APP_BTN_SCALE;
     case APP_DAEMON_FLAG_BIT_PLAY: return APP_BTN_PLAY;
     case APP_DAEMON_FLAG_BIT_LOOP: return APP_BTN_LOOP;
@@ -84,7 +84,9 @@ static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
     case APP_DAEMON_FLAG_BIT_RECORD: return APP_BTN_RECORD;
     case APP_DAEMON_FLAG_BIT_TEMPO: return APP_BTN_TEMPO;
     case APP_DAEMON_FLAG_BIT_METRO: return APP_BTN_METRO;
+    case APP_DAEMON_FLAG_BIT_PRESET_UP: return APP_BTN_PRESET_UP;
     case APP_DAEMON_FLAG_BIT_BANK_NEXT: return APP_BTN_BANK_NEXT;
+    case APP_DAEMON_FLAG_BIT_PRESET_DOWN: return APP_BTN_PRESET_DOWN;
     case APP_DAEMON_FLAG_BIT_BANK_PREV: return APP_BTN_BANK_PREV;
     case APP_DAEMON_FLAG_BIT_MUTE: return APP_BTN_MUTE;
     case APP_DAEMON_FLAG_BIT_SOLO: return APP_BTN_SOLO;
@@ -92,11 +94,12 @@ static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
     case APP_DAEMON_FLAG_BIT_QLINK_PAGE: return APP_BTN_QLINK_PAGE;
     case APP_DAEMON_FLAG_BIT_PAGE_TRACK: return APP_BTN_PAGE_TRACK;
     case APP_DAEMON_FLAG_BIT_CLEAR: return APP_BTN_CLEAR;
+    case APP_DAEMON_FLAG_BIT_KEY_MODE: return APP_BTN_KEY_MODE;
     case APP_DAEMON_FLAG_BIT_PAGE_MIXER: return APP_BTN_PAGE_MIXER;
     case APP_DAEMON_FLAG_BIT_PAGE_QLINKS: return APP_BTN_PAGE_QLINKS;
     case APP_DAEMON_FLAG_BIT_BROWSER: return APP_BTN_BROWSER;
     case APP_DAEMON_FLAG_BIT_PAGE_SETUP: return APP_BTN_PAGE_SETUP;
-    case APP_DAEMON_FLAG_BIT_ENCODER_MODE: return APP_BTN_ENCODER_MODE;
+    case APP_DAEMON_FLAG_BIT_INSTANCE: return APP_BTN_INSTANCE;
     case APP_DAEMON_FLAG_BIT_MIDI: return APP_BTN_MIDI;
     case APP_DAEMON_FLAG_BIT_FIXED_VEL: return APP_BTN_FIXED_VEL;
     default: return APP_BTN_COUNT;
@@ -547,6 +550,7 @@ void app_daemon_init(
 
     app_controller_init(&daemon->controller, config->key_count, config->base_midi_note);
     app_daemon_reset_hid_state(daemon);
+    app_lights_set_base_note(&daemon->controller.lights, 36u);
     daemon->slots_dirty = true;
     daemon->lights_force_flush = true;
 
@@ -642,6 +646,7 @@ app_daemon_status_t app_daemon_on_usb_reconnect(app_daemon_t *daemon)
     app_daemon_assert_invariants(daemon);
 
     app_daemon_reset_hid_state(daemon);
+    app_lights_set_base_note(&daemon->controller.lights, 36u);
     daemon->slots_dirty = true;
     daemon->lights_force_flush = true;
 

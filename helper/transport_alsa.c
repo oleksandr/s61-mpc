@@ -104,6 +104,7 @@ typedef struct {
     void *fn_drain_output_sym;
     transport_alsa_key_syms_t key_syms;
     int keys_client;
+    snd_seq_t *notes_seq;
     int notes_port_id;
     uint8_t fixed_velocity;
     bool played_notes[ALSA_MIDI_NOTE_COUNT];
@@ -277,7 +278,7 @@ static void transport_alsa_emit_fixed_note(
     s61_assert(note < ALSA_MIDI_NOTE_COUNT);
     s61_assert(velocity <= ALSA_MIDI_VELOCITY_MAX);
 
-    if (alsa->seq_handle == NULL || state->notes_port_id < 0) {
+    if (state->notes_seq == NULL || state->notes_port_id < 0) {
         return;
     }
 
@@ -299,7 +300,7 @@ static void transport_alsa_emit_fixed_note(
     snd_seq_ev_set_direct(&ev);
 
     for (uint32_t retry = 0u; retry < ALSA_EINTR_RETRY_COUNT_MAX; retry++) {
-        if (fn_out((snd_seq_t *)alsa->seq_handle, &ev) != -EINTR) {
+        if (fn_out(state->notes_seq, &ev) != -EINTR) {
             break;
         }
     }
@@ -325,8 +326,17 @@ static void transport_alsa_release(transport_alsa_t *alsa)
     s61_assert(alsa != NULL);
 
     transport_alsa_state_t *state = transport_alsa_state_find(alsa);
-    if (state != NULL && alsa->seq_handle != NULL) {
+    if (state != NULL && state->notes_seq != NULL) {
         transport_alsa_release_played_notes(alsa, state);
+    }
+
+    if (state != NULL && state->notes_seq != NULL) {
+        alsa_seq_close_fn fn_close = NULL;
+        memcpy(&fn_close, &alsa->api_symbols[ALSA_SYM_SEQ_CLOSE], sizeof(fn_close));
+        s61_assert(fn_close != NULL);
+        (void)fn_close(state->notes_seq);
+        state->notes_seq = NULL;
+        state->notes_port_id = -1;
     }
 
     if (alsa->seq_handle != NULL) {
@@ -374,6 +384,52 @@ static int transport_alsa_query_poll_fd(transport_alsa_t *alsa, snd_seq_t *seq)
     return pfd.fd;
 }
 
+/*
+ * Open a dedicated ALSA output client for Fixed Velocity notes so MPC lists
+ * "S61 Fixed Velocity" as its own MIDI device/port name. Non-fatal on error.
+ */
+static void transport_alsa_open_notes_client(
+    transport_alsa_t *alsa,
+    transport_alsa_state_t *state,
+    const char *device_name)
+{
+    s61_assert(alsa != NULL);
+    s61_assert(state != NULL);
+    s61_assert(device_name != NULL);
+
+    alsa_seq_open_fn fn_open = NULL;
+    alsa_seq_close_fn fn_close = NULL;
+    alsa_seq_set_client_name_fn fn_name = NULL;
+    alsa_seq_create_simple_port_fn fn_port = NULL;
+    memcpy(&fn_open, &alsa->api_symbols[ALSA_SYM_SEQ_OPEN], sizeof(fn_open));
+    memcpy(&fn_close, &alsa->api_symbols[ALSA_SYM_SEQ_CLOSE], sizeof(fn_close));
+    memcpy(&fn_name, &alsa->api_symbols[ALSA_SYM_SEQ_SET_CLIENT_NAME], sizeof(fn_name));
+    memcpy(&fn_port, &alsa->api_symbols[ALSA_SYM_SEQ_CREATE_SIMPLE_PORT], sizeof(fn_port));
+
+    snd_seq_t *notes_seq = NULL;
+    if (fn_open(&notes_seq, device_name, SND_SEQ_OPEN_OUTPUT, SND_SEQ_NONBLOCK) < 0 ||
+        notes_seq == NULL) {
+        state->notes_seq = NULL;
+        state->notes_port_id = -1;
+        return;
+    }
+
+    (void)fn_name(notes_seq, TRANSPORT_ALSA_NOTES_PORT_NAME);
+
+    unsigned int notes_caps = SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ;
+    unsigned int type = SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION;
+    int notes_port = fn_port(notes_seq, TRANSPORT_ALSA_NOTES_PORT_NAME, notes_caps, type);
+    if (notes_port < 0) {
+        (void)fn_close(notes_seq);
+        state->notes_seq = NULL;
+        state->notes_port_id = -1;
+        return;
+    }
+
+    state->notes_seq = notes_seq;
+    state->notes_port_id = notes_port;
+}
+
 static transport_status_t transport_alsa_open_port(
     transport_alsa_t *alsa,
     transport_alsa_state_t *state,
@@ -411,9 +467,7 @@ static transport_status_t transport_alsa_open_port(
         return TRANSPORT_STATUS_ERR_IO;
     }
 
-    unsigned int notes_caps = SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ;
-    int notes_port = fn_port(seq, TRANSPORT_ALSA_NOTES_PORT_NAME, notes_caps, type);
-    state->notes_port_id = (notes_port >= 0) ? notes_port : -1;
+    transport_alsa_open_notes_client(alsa, state, device_name);
 
     alsa->port_id = port_id;
     alsa->poll_fd_cached = transport_alsa_query_poll_fd(alsa, seq);

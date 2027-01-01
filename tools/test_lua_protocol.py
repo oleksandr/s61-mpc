@@ -802,6 +802,7 @@ assert(fb_err == nil and string.byte(fb_pl, 1) == 1 and string.byte(fb_pl, 2) ==
 
 LUA_TEST_MILESTONE2E_BODY: Final[str] = """
 -- Milestone 2E: Full-Parity MPC OS 3.11 Bridge tests.
+;(function()
 local m2e_events = {}
 local function make_btn(name)
     return {
@@ -811,23 +812,13 @@ local function make_btn(name)
 end
 
 local expected_surface_buttons = {
-    { mpc_adapter.BTN_QUANTIZE, "tc" },
-    { mpc_adapter.BTN_AUTO, "automation" },
     { mpc_adapter.BTN_TEMPO, "tapTempo" },
     { mpc_adapter.BTN_SCALE, "padPerform" },
-    { mpc_adapter.BTN_ARP, "arp" },
-    { mpc_adapter.BTN_FIXED_VEL, "fullLevel" },
     { mpc_adapter.BTN_SHIFT, "shift" },
     { mpc_adapter.BTN_BROWSER, "browser" },
     { mpc_adapter.BTN_PROGRAM_EDIT, "programEdit" },
     { mpc_adapter.BTN_MAIN, "main" },
     { mpc_adapter.BTN_ERASE, "erase" },
-    { mpc_adapter.BTN_SCENE, "scene" },
-    { mpc_adapter.BTN_PATTERN, "pattern" },
-    { mpc_adapter.BTN_INSTANCE, "instance" },
-    { mpc_adapter.BTN_MIDI, "midi" },
-    { mpc_adapter.BTN_MIXER, "mixer" },
-    { mpc_adapter.BTN_SETUP, "menu" },
 }
 
 local m2e_surface = { pads = {} }
@@ -1027,27 +1018,38 @@ assert(cl_oob == nil and cl_oob_err == "bad_clip_coord")
 local cl_oob2, cl_oob2_err = m2e:build_clip_payload(0, 8)
 assert(cl_oob2 == nil and cl_oob2_err == "bad_clip_coord")
 
--- 8. build_key_lights_payload (0x29) on Drum vs non-Drum track.
+-- 8. build_key_lights_payload (0x29) on Drum vs non-Drum track (strictly 7-bit NI palette).
 local kl, kl_err = m2e:build_key_lights_payload()
-assert(kl_err == nil and #kl == 3 + 48, "key_lights payload len mismatch")
+assert(kl_err == nil and #kl == 3 + 16, "key_lights drum payload len mismatch")
 assert(string.byte(kl, 1) == 36 and string.byte(kl, 2) == 1 and string.byte(kl, 3) == 16)
-assert(string.byte(kl, 4) == 0xFF and string.byte(kl, 5) == 0x80 and string.byte(kl, 6) == 0x40)
+for i = 4, #kl do
+    local b = string.byte(kl, i)
+    assert(b >= 0 and b <= 127, "drum key_lights byte out of 7-bit range: " .. b)
+end
+assert(string.byte(kl, 4) >= 73 and string.byte(kl, 4) <= 121, "pad 0 lit palette range")
 
 m2e_track0.Index.value = 1 -- switches resolved track to m2e_track1 (Plugin)
-local kl_non_drum, kl_nd_err = m2e:build_key_lights_payload()
-assert(kl_non_drum == nil and kl_nd_err == "not_drum_track", "expected not_drum_track")
+local kl_scale, kl_sc_err = m2e:build_key_lights_payload()
+assert(kl_sc_err == nil and #kl_scale == 3 + 49, "key_lights scale payload len mismatch")
+assert(string.byte(kl_scale, 1) == 36 and string.byte(kl_scale, 2) == 0)
+assert(string.byte(kl_scale, 3) == 49, "key_lights scale count mismatch")
+for i = 4, #kl_scale do
+    local b = string.byte(kl_scale, i)
+    assert(b >= 0 and b <= 127, "scale key_lights byte out of 7-bit range: " .. b)
+end
+assert(string.byte(kl_scale, 4) == 5, "C root key must be red (5)")
 m2e_track0.Index.value = 0
 
--- 9. poll_state_deltas() covers track_meta + 3 clips + key_lights + delta suppression.
--- transport(1) + track(1) + track_meta(1) + mixer(1) + clips(3) + key_lights(1) = 8
-assert(m2e:poll_state_deltas() == 8 and #m2e_out == 8, "m2e initial poll count mismatch")
-assert(m2e:poll_state_deltas() == 0 and #m2e_out == 8, "m2e delta suppression failed")
+-- 9. poll_state_deltas() covers track_meta + timeline + 3 clips + key_lights + delta suppression.
+-- transport(1) + track(1) + track_meta(1) + mixer(1) + timeline(1) + clips(3) + key_lights(1) = 9
+assert(m2e:poll_state_deltas() == 9 and #m2e_out == 9, "m2e initial poll count mismatch")
+assert(m2e:poll_state_deltas() == 0 and #m2e_out == 9, "m2e delta suppression failed")
 
 m2e_track0.Colour.value = 0xCAFE01
 m2e_aperture.clipProperties[5][7].State.value = "P"
-m2e_surface.pads[0].Colour.value = 0x010203
-assert(m2e:poll_state_deltas() == 3 and #m2e_out == 11, "m2e incremental delta count mismatch")
-assert(m2e:poll_state_deltas() == 0 and #m2e_out == 11, "m2e post-delta suppression failed")
+m2e_surface.pads[0].Colour.value = 0x0000FF
+assert(m2e:poll_state_deltas() == 3 and #m2e_out == 12, "m2e incremental delta count mismatch")
+assert(m2e:poll_state_deltas() == 0 and #m2e_out == 12, "m2e post-delta suppression failed")
 
 -- 10. Negative-space safety on empty/partial mpc.* tables for all new commands & builders.
 assert(not empty_adapter:handle_message(protocol.MSG_CMD_SELECT_TRACK, string.char(0)))
@@ -1073,6 +1075,7 @@ assert(empty_adapter:build_clip_payload(0, 0) == nil)
 assert(empty_adapter:build_key_lights_payload() == nil)
 assert(empty_adapter:build_song_payload() == nil)
 assert(empty_adapter:build_sound_knob_payload(0) == nil)
+end)()
 """
 
 LUA_TEST_MILESTONE3C_BODY: Final[str] = """
@@ -1132,7 +1135,7 @@ assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 
 assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(8, 1, 2)))
 assert(proj_events[1] == "project.New", "expected project.New")
 assert(proj_events[2] == "project.Open:5", "expected project.Open:5")
-assert(proj_events[3] == "project.Save", "expected project.Save")
+assert(proj_events[3] == "fx:3", "op 3 SELECT_ITEM must NOT call project.Save()")
 assert(proj_events[4] == "project.Save", "expected project.Save for op 4")
 assert(proj_events[5] == "fx:8", "expected effects.Dispatch fallback for op 8")
 
@@ -1331,6 +1334,7 @@ local ok_ud, ud_err = pcall(function()
             end),
         }),
         engineMode = ud_obj({
+            CurrentMode = ud_obj({ value = "Startup Wizard" }),
             CurrentPopup = ud_obj({ value = "New Project" }),
             RequestModeChange = ud_fn(function(mode)
                 ud_events[#ud_events + 1] = "mode:" .. tostring(mode)
@@ -1530,6 +1534,240 @@ end)
 _G.type = real_type
 _G.dofile = real_dofile
 assert(ok_ud, tostring(ud_err))
+end)()
+"""
+
+LUA_TEST_MPC311_PARITY_BODY: Final[str] = """
+-- MPC OS 3.11 Exact-Parity Regression Tests (P0 audit fixes).
+;(function()
+local ev = {}
+local real_dofile = dofile
+local ok_p, err_p = pcall(function()
+    _G.dofile = function(path)
+        if path == "/tmp/s61fx/scale.lua" then
+            return { "D", "Natural Minor" }
+        elseif path == "/tmp/s61fx/projects.lua" then
+            return {
+                { "Beat", "/media/Beat.xpj", 0, 0, "/media/Beat_v3.xpj" },
+            }
+        end
+        return real_dofile(path)
+    end
+
+    local function forbid_hold(name)
+        return {
+            Hold = function() error("FORBIDDEN Hold() called on " .. name) end,
+            Release = function() error("FORBIDDEN Release() called on " .. name) end,
+            Press = function() ev[#ev + 1] = name .. ".Press" end,
+        }
+    end
+
+    local cur_mode = "Main Mode"
+    local cur_popup = "No Popup"
+    local cur_auto = "Read"
+    local arp_state = false
+    local drum_track = {
+        Index = { value = 0 },
+        Name = { value = "Kit 1" },
+        Type = { value = "Drum" },
+        Colour = { value = 0xFF0000 },
+        PluginPresetName = { value = "MPC311 Preset" },
+        PresetName = { value = "Legacy Preset" },
+        NextPluginPreset = function() ev[#ev + 1] = "NextPluginPreset" end,
+        PrevPluginPreset = function() ev[#ev + 1] = "PrevPluginPreset" end,
+    }
+    local audio_track = {
+        Index = { value = 1 },
+        Name = { value = "Vocal" },
+        Type = { value = "Audio" },
+    }
+    local plugin_track = {
+        Index = { value = 2 },
+        Name = { value = "Lead" },
+        Type = { value = "Plugin" },
+        PluginPresetName = { value = "Saw Lead" },
+    }
+    local v_pads = {}
+    for i = 0, 15 do
+        v_pads[i] = { Colour = { value = (i == 0) and 0xFF0000 or 0 } }
+    end
+
+    local p_mpc = {
+        controlSurface = {
+            fullLevel = forbid_hold("fullLevel"),
+            tc = forbid_hold("tc"),
+            automation = forbid_hold("automation"),
+            arp = forbid_hold("arp"),
+            scene = forbid_hold("scene"),
+            pattern = forbid_hold("pattern"),
+            mixer = forbid_hold("mixer"),
+            instance = forbid_hold("instance"),
+            midi = forbid_hold("midi"),
+            menu = forbid_hold("menu"),
+            shift = { Hold = function() end, Release = function() end },
+            pads = { virtual = v_pads },
+            qlinks = {
+                [0] = {
+                    TargetName = { value = "SEQUENCE LENGTH" },
+                    DisplayValue = { value = "8 Bars" },
+                },
+                [1] = {
+                    TargetName = { value = "SEQUENCE LOOP START" },
+                    DisplayValue = { value = "2" },
+                },
+                [2] = {
+                    TargetName = { value = "SEQUENCE LOOP END" },
+                    DisplayValue = { value = "6" },
+                },
+            },
+        },
+        project = {
+            GlobalAutomationFilterType = {
+                value = "Read",
+            },
+            Save = function(path) ev[#ev + 1] = "Save:" .. tostring(path) end,
+            Load = function(path) ev[#ev + 1] = "Load:" .. tostring(path) end,
+        },
+        sequencer = {
+            arpeggiator = {
+                SetEnabled = function(en)
+                    arp_state = en
+                    ev[#ev + 1] = "arp:" .. tostring(en)
+                end,
+            },
+            Loop = { value = true },
+        },
+        engineMode = {
+            CurrentMode = { value = cur_mode },
+            CurrentPopup = { value = cur_popup },
+            RequestModeChange = function(m)
+                cur_mode = m
+                p_mpc_ref.engineMode.CurrentMode.value = m
+                ev[#ev + 1] = "mode:" .. m
+            end,
+        },
+        ui = {
+            popups = {
+                CloseCurrentPopup = function() ev[#ev + 1] = "CloseCurrentPopup" end,
+            },
+        },
+        tracks = {
+            currentTrack = drum_track,
+            normalTracks = {
+                Count = { value = 3 },
+                [0] = drum_track,
+                [1] = audio_track,
+                [2] = plugin_track,
+            },
+            masterTracks = { Count = { value = 0 } },
+            SetTrackMonitorState = function(name, mode)
+                ev[#ev + 1] = string.format("SetTrackMonitorState:%s:%d", name, mode)
+            end,
+        },
+    }
+    p_mpc_ref = p_mpc
+    local p_tr = transport.new(function() end)
+    local p_adp = mpc_adapter.new(p_tr, p_mpc, nil)
+
+    local function press_btn(bid, st)
+        return p_adp:handle_message(protocol.MSG_CMD_PRESS_BUTTON, string.char(bid, st))
+    end
+
+    -- 1. BTN_FIXED_VEL calls Press() on press only (NEVER Hold/Release).
+    assert(press_btn(mpc_adapter.BTN_FIXED_VEL, 1))
+    assert(press_btn(mpc_adapter.BTN_FIXED_VEL, 0))
+    assert(ev[#ev] == "fullLevel.Press", "BTN_FIXED_VEL must call fullLevel.Press()")
+
+    -- 2. BTN_QUANTIZE calls tc.Press() on release only (NEVER Hold on press).
+    local n_before_tc = #ev
+    assert(press_btn(mpc_adapter.BTN_QUANTIZE, 1))
+    assert(#ev == n_before_tc, "BTN_QUANTIZE must do nothing on press")
+    assert(press_btn(mpc_adapter.BTN_QUANTIZE, 0))
+    assert(ev[#ev] == "tc.Press", "BTN_QUANTIZE must call tc.Press() on release")
+
+    -- 3. BTN_AUTO toggles GlobalAutomationFilterType (NEVER automation.Hold()).
+    assert(press_btn(mpc_adapter.BTN_AUTO, 1))
+    assert(p_mpc.project.GlobalAutomationFilterType.value == "Write", "BTN_AUTO Read->Write failed")
+    assert(press_btn(mpc_adapter.BTN_AUTO, 1))
+    assert(p_mpc.project.GlobalAutomationFilterType.value == "Read", "BTN_AUTO Write->Read failed")
+    assert(press_btn(mpc_adapter.BTN_SHIFT, 1))
+    assert(press_btn(mpc_adapter.BTN_AUTO, 1))
+    assert(p_mpc.project.GlobalAutomationFilterType.value == "Off", "Shift+BTN_AUTO -> Off failed")
+    assert(press_btn(mpc_adapter.BTN_SHIFT, 0))
+
+    -- 4. BTN_ARP toggles arpeggiator.SetEnabled (NEVER arp.Hold()).
+    assert(press_btn(mpc_adapter.BTN_ARP, 1))
+    assert(arp_state == true and ev[#ev] == "arp:true", "BTN_ARP enable failed")
+    assert(press_btn(mpc_adapter.BTN_ARP, 1))
+    assert(arp_state == false and ev[#ev] == "arp:false", "BTN_ARP disable failed")
+
+    -- 5. Mode toggle buttons (Scene/Pattern/Mixer/Instance/MIDI) + Setup no-op + Preset Up/Down.
+    local mode_cases = {
+        { mpc_adapter.BTN_SCENE, "Clip Matrix" },
+        { mpc_adapter.BTN_PATTERN, "Grid View" },
+        { mpc_adapter.BTN_MIXER, "Track Mixer" },
+        { mpc_adapter.BTN_INSTANCE, "Next Sequence" },
+        { mpc_adapter.BTN_MIDI, "Sampler" },
+    }
+    for _, mc in ipairs(mode_cases) do
+        assert(press_btn(mc[1], 1))
+        assert(p_mpc.engineMode.CurrentMode.value == mc[2], "mode enter failed: " .. mc[2])
+        assert(press_btn(mc[1], 1))
+        assert(p_mpc.engineMode.CurrentMode.value == "Main Mode", "mode toggle back failed")
+    end
+    assert(press_btn(mpc_adapter.BTN_SETUP, 1))
+    assert(press_btn(mpc_adapter.BTN_PRESET_UP, 1))
+    assert(ev[#ev] == "NextPluginPreset", "BTN_PRESET_UP failed")
+    assert(press_btn(mpc_adapter.BTN_PRESET_DOWN, 1))
+    assert(ev[#ev] == "PrevPluginPreset", "BTN_PRESET_DOWN failed")
+
+    -- 6. finish_project_open skips RequestModeChange when CurrentPopup == "MPC Question".
+    p_mpc.engineMode.CurrentMode.value = "Startup Wizard"
+    p_mpc.engineMode.CurrentPopup.value = "MPC Question"
+    local before_q = #ev
+    assert(p_adp:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, 1, 0)))
+    assert(ev[before_q + 1] == "Load:/media/Beat.xpj" and #ev == before_q + 1,
+        "finish_project_open must NOT switch mode during MPC Question popup")
+
+    -- 7. PARAM_MONITOR calls SetTrackMonitorState and skips Audio tracks.
+    local mon_ok = p_adp:handle_message(
+        protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_MONITOR, 2))
+    assert(mon_ok)
+    assert(ev[#ev] == "SetTrackMonitorState:Kit 1:2", "PARAM_MONITOR SetTrackMonitorState failed")
+    local mon_audio = p_adp:handle_message(
+        protocol.MSG_CMD_TRACK_PARAM, string.char(1, mpc_adapter.PARAM_MONITOR, 1))
+    assert(not mon_audio)
+
+    -- 8. build_track_meta_payload prefers PluginPresetName over PresetName.
+    local tm, tm_err = p_adp:build_track_meta_payload(0)
+    assert(tm_err == nil and string.find(tm, "MPC311 Preset", 1, true) ~= nil,
+        "build_track_meta_payload must prefer PluginPresetName")
+
+    -- 9. build_timeline_payload reads Q-Links SEQUENCE LENGTH / LOOP START / LOOP END.
+    local tl, tl_err = p_adp:build_timeline_payload()
+    assert(tl_err == nil and #tl == 13, "Q-Link timeline payload failed")
+    assert(read_u16_le(tl, 2) == 8 and read_u16_le(tl, 6) == 2 and read_u16_le(tl, 8) == 6,
+        "Q-Link timeline bar values mismatch")
+
+    -- 10. build_key_lights_payload: Drum (pads.virtual) + Scale (/tmp/s61fx/scale.lua), all <= 127.
+    local dkl, dkl_err = p_adp:build_key_lights_payload()
+    assert(dkl_err == nil and #dkl == 3 + 16, "virtual pads key lights len mismatch")
+    assert(string.byte(dkl, 4) == 73 and string.byte(dkl, 5) == 1, "pad 0 red=73, pad 1 off=1")
+    drum_track.Index.value = 2 -- plugin_track
+    local skl, skl_err = p_adp:build_key_lights_payload()
+    assert(skl_err == nil and #skl == 3 + 49, "scale key lights len mismatch")
+    -- D Natural Minor: note 36=C (10 semitones from D -> in-scale=21), note 38=D (root=5)
+    assert(string.byte(skl, 4) == 21 and string.byte(skl, 6) == 5, "D Natural Minor scale mismatch")
+
+    -- 11. CMD_EFFECTS_RPC op=3 does NOT save; op=4 saves project[5] from projects.lua.
+    local before_op3 = #ev
+    assert(p_adp:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(3, 1, 0)))
+    assert(#ev == before_op3, "CMD_EFFECTS_RPC op=3 must NOT call project.Save()")
+    assert(p_adp:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 1, 0)))
+    assert(ev[#ev] == "Save:/media/Beat_v3.xpj", "CMD_EFFECTS_RPC op=4 must save project[5]")
+end)
+_G.dofile = real_dofile
+assert(ok_p, tostring(err_p))
 end)()
 
 print("LUA_ALL_TESTS_PASSED")
@@ -1757,6 +1995,7 @@ def build_lua_test_script(vectors_lua: str) -> str:
         + LUA_TEST_MILESTONE2E_BODY
         + LUA_TEST_MILESTONE3C_BODY
         + LUA_TEST_USERDATA_PROJECT_BODY
+        + LUA_TEST_MPC311_PARITY_BODY
     )
 
 

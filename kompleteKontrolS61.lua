@@ -3,7 +3,7 @@
 --
 -- Thin MPC OS 3.11 launcher for Native Instruments Komplete Kontrol S49 / S61 MK2.
 -- Starts s61helper via libs61launch.so (Gen 1) or libs61launch64.so (Gen 2) on load.
--- Keys, pitch/mod wheels, and pedals are left completely untouched.
+-- Keys, pitch/mod wheels, and pedals pass through unless SwallowKeys is active.
 -----------------------------------------------------------------------------------------------
 
 kompleteKontrolS61 = kompleteKontrolS61 or {}
@@ -13,9 +13,42 @@ local HELPER_LAUNCHERS = {
     "libs61launch64.so", -- Gen 2 MPCs (64-bit ARM)
 }
 local HELPER_LAUNCHERS_COUNT_MAX = 2
+local MIDI_NOTE_MIN = 0
+local MIDI_NOTE_MAX = 127
+local UNHEARD_NOTES_MAX = 16
 
 assert(#HELPER_LAUNCHERS > 0, "HELPER_LAUNCHERS must be non-empty")
 assert(#HELPER_LAUNCHERS <= HELPER_LAUNCHERS_COUNT_MAX, "HELPER_LAUNCHERS exceeds bound")
+
+local function is_obj(val)
+    local kind = type(val)
+    return kind == "table" or kind == "userdata"
+end
+
+local function safe_field(obj, key)
+    if not is_obj(obj) then
+        return nil
+    end
+    local ok, val = pcall(function()
+        return obj[key]
+    end)
+    if ok then
+        return val
+    end
+    return nil
+end
+
+local function is_callable(val)
+    local kind = type(val)
+    if kind == "function" then
+        return true
+    end
+    if not is_obj(val) then
+        return false
+    end
+    local mt = getmetatable(val)
+    return type(mt) == "table" and type(mt.__call) == "function"
+end
 
 local function find_script_folder()
     local ok, info = pcall(function()
@@ -62,7 +95,46 @@ local function start_helper()
     return message
 end
 
-function kompleteKontrolS61.HandleMIDINoteOn(_channel, _note, _velocity)
+-- Take the notes of all keys away from the tracks, or let them through again.
+function kompleteKontrolS61.SwallowKeys(on)
+    local want_swallow = on and true or false
+    local is_swallowing = kompleteKontrolS61.unheard ~= nil
+    if want_swallow == is_swallowing then
+        return
+    end
+
+    local mappings = safe_field(kompleteKontrolS61, "mappings")
+    local script = safe_field(mappings, "script")
+    local fn_name = want_swallow and "AddNoteToScript" or "RemoveNoteToScript"
+    local fn = safe_field(script, fn_name)
+    if not is_callable(fn) then
+        if not want_swallow then
+            kompleteKontrolS61.unheard = nil
+        end
+        return
+    end
+
+    kompleteKontrolS61.unheard = want_swallow and 0 or nil
+    for note = MIDI_NOTE_MIN, MIDI_NOTE_MAX do
+        pcall(fn, 0, note)
+    end
+end
+
+function kompleteKontrolS61.KeyHeard()
+    if kompleteKontrolS61.unheard ~= nil then
+        kompleteKontrolS61.unheard = 0
+    end
+end
+
+-- Only while SwallowKeys is on. Should the helper be gone, release keys after 16 unheard notes.
+function kompleteKontrolS61.HandleMIDINoteOn(_channel, _note, velocity)
+    if kompleteKontrolS61.unheard == nil or velocity == 0 then
+        return
+    end
+    kompleteKontrolS61.unheard = kompleteKontrolS61.unheard + 1
+    if kompleteKontrolS61.unheard > UNHEARD_NOTES_MAX then
+        kompleteKontrolS61.SwallowKeys(false)
+    end
 end
 
 function kompleteKontrolS61.HandleMIDINoteOff(_channel, _note, _velocity)
@@ -82,9 +154,10 @@ function kompleteKontrolS61.OnLoad()
 end
 
 function kompleteKontrolS61.OnUnload()
-    if type(kompleteKontrolS61.timer) == "table"
-        and type(kompleteKontrolS61.timer.Stop) == "function"
-    then
-        kompleteKontrolS61.timer.Stop()
+    kompleteKontrolS61.SwallowKeys(false)
+    local timer = safe_field(kompleteKontrolS61, "timer")
+    local stop = safe_field(timer, "Stop")
+    if is_callable(stop) then
+        pcall(stop)
     end
 end

@@ -356,8 +356,14 @@ static void test_incoming_state_and_usb_reconnect(void)
     s61_assert(daemon.slot_renders == renders_before);
     s61_assert(daemon.hid_led_flushes == flushes_before);
 
-    /* USB reconnect forces full 0x80 + 0x81 LED resend and full slot render. */
+    /* USB reconnect resets base_midi_note to 36 and forces full 0x80 + 0x81 LED resend. */
+    uint8_t octave_rep[32];
+    test_make_controls_report(octave_rep, NULL, 0u, 48u);
+    s61_assert(app_daemon_on_hid_report(&daemon, octave_rep, sizeof(octave_rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.lights.base_midi_note == 48u);
+
     s61_assert(app_daemon_on_usb_reconnect(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.lights.base_midi_note == 36u);
     s61_assert(daemon.slot_renders == renders_before + 1u);
     s61_assert(g_hid.button_report_count == 2u);
     s61_assert(g_hid.key_report_count == 2u);
@@ -648,6 +654,69 @@ static void test_hid_knob_touch_and_idle_wake(void)
     s61_assert(daemon.slots_dirty);
 }
 
+static void test_hid_flag_bit_hardware_conformance(void)
+{
+    s61_assert(APP_DAEMON_FLAG_BIT_AUTO == 8u);
+    s61_assert(APP_DAEMON_FLAG_BIT_QUANTIZE == 9u);
+    s61_assert(APP_DAEMON_FLAG_BIT_ARP == 10u);
+    s61_assert(APP_DAEMON_FLAG_BIT_PRESET_UP == 20u);
+    s61_assert(APP_DAEMON_FLAG_BIT_PRESET_DOWN == 22u);
+    s61_assert(APP_DAEMON_FLAG_BIT_MUTE == 24u);
+    s61_assert(APP_DAEMON_FLAG_BIT_SOLO == 25u);
+    s61_assert(APP_DAEMON_FLAG_BIT_KEY_MODE == 30u);
+    s61_assert(APP_DAEMON_FLAG_BIT_INSTANCE == 36u);
+    s61_assert(APP_DAEMON_FLAG_BIT_FIXED_VEL == 58u);
+
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t rep[32];
+    transport_message_t rx;
+
+    /* Bit 8 is AUTO (not ARP), bit 10 is ARP (not AUTO), bit 36 is INSTANCE. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, 8u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == LAYOUT_MPC_BUTTON_AUTO);
+    s61_assert(rx.payload_bytes[1] == 1u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, 10u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == LAYOUT_MPC_BUTTON_AUTO);
+    s61_assert(rx.payload_bytes[1] == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == LAYOUT_MPC_BUTTON_ARP);
+    s61_assert(rx.payload_bytes[1] == 1u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == LAYOUT_MPC_BUTTON_ARP);
+    s61_assert(rx.payload_bytes[1] == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == LAYOUT_MPC_BUTTON_INSTANCE);
+    s61_assert(rx.payload_bytes[1] == 1u);
+
+    /* KEY_MODE (30), PRESET_UP (20), PRESET_DOWN (22) dispatch cleanly. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, 30u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, 20u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, 22u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+}
+
 int main(void)
 {
     test_hid_buttons_and_malformed();
@@ -660,6 +729,7 @@ int main(void)
     test_hid_mute_solo_and_fixed_vel();
     test_hid_cursor_projects_letters_and_matrix();
     test_hid_knob_touch_and_idle_wake();
-    (void)printf("PASS  test_app_daemon (all 10 suites)\n");
+    test_hid_flag_bit_hardware_conformance();
+    (void)printf("PASS  test_app_daemon (all 11 suites)\n");
     return 0;
 }

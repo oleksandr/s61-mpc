@@ -32,6 +32,9 @@ enum {
     APP_METER_CHANNEL_COUNT = 9u,
     APP_METER_LEVEL_MAX = 96u,
     APP_IDLE_TIMEOUT_TICKS_DEFAULT = 6000u,
+    APP_MESSAGE_BYTES_MAX = 48u,
+    APP_MESSAGE_DEFAULT_TICKS = 40u,
+    APP_SHIFT_LEGEND_DELAY_TICKS = 10u,
 
     /* Transport state flag bits (MSG_STATE_TRANSPORT byte 0). */
     APP_TRANSPORT_FLAG_PLAYING = LAYOUT_TRANSPORT_FLAG_PLAYING,
@@ -67,6 +70,9 @@ enum {
     APP_MPC_BTN_MIDI = LAYOUT_MPC_BUTTON_MIDI,
     APP_MPC_BTN_PLAY_START = 26u,
     APP_MPC_BTN_COUNT_IN = 27u,
+    APP_MPC_BTN_PRESET_UP = 28u,
+    APP_MPC_BTN_PRESET_DOWN = 29u,
+    APP_MPC_BTN_KEY_MODE_ADD = 30u,
 
     /* Track parameter IDs (MSG_CMD_TRACK_PARAM byte 1). */
     APP_TRACK_PARAM_VOLUME = LAYOUT_TRACK_PARAM_VOLUME,
@@ -165,26 +171,54 @@ typedef enum {
     APP_BTN_MIDI = 33u,
     APP_BTN_MUTE = 34u,
     APP_BTN_SOLO = 35u,
-    APP_BTN_COUNT = 36u
+    APP_BTN_KEY_MODE = 36u,
+    APP_BTN_PRESET_UP = 37u,
+    APP_BTN_PRESET_DOWN = 38u,
+    APP_BTN_PLUGIN = 39u,
+    APP_BTN_PATTERN = 40u,
+    APP_BTN_SCENE = 41u,
+    APP_BTN_COUNT = 42u
 } app_button_id_t;
 
-/* Button LED indices in app_lights_t (indices 0..43). */
+/* Button LED indices in app_lights_t (NI S49/S61 MK2 Report 0x80, indices 0..41). */
 enum {
-    APP_LED_SHIFT = 0u,
-    APP_LED_PLAY = 1u,
-    APP_LED_STOP = 2u,
-    APP_LED_RECORD = 3u,
-    APP_LED_LOOP = 4u,
-    APP_LED_METRO = 5u,
-    APP_LED_TEMPO = 6u,
-    APP_LED_MUTE = 7u,
-    APP_LED_SOLO = 8u,
-    APP_LED_PAGE_TRACK = 20u,
-    APP_LED_PAGE_MIXER = 21u,
-    APP_LED_PAGE_QLINKS = 22u,
-    APP_LED_PAGE_CLIPS = 23u,
-    APP_LED_PAGE_SETUP = 24u,
-    APP_LED_F1_BASE = 28u
+    APP_LED_MUTE = 0u,
+    APP_LED_SOLO = 1u,
+    APP_LED_F1_BASE = 2u,
+    APP_LED_ENC_LEFT = 10u,
+    APP_LED_ENC_UP = 11u,
+    APP_LED_ENC_DOWN = 12u,
+    APP_LED_ENC_RIGHT = 13u,
+    APP_LED_SHIFT = 14u,
+    APP_LED_SCALE = 15u,
+    APP_LED_ARP = 16u,
+    APP_LED_SCENE = 17u,
+    APP_LED_UNDO = 18u,
+    APP_LED_QUANTIZE = 19u,
+    APP_LED_AUTO = 20u,
+    APP_LED_PATTERN = 21u,
+    APP_LED_PRESET_UP = 22u,
+    APP_LED_PAGE_TRACK = 23u,
+    APP_LED_LOOP = 24u,
+    APP_LED_METRO = 25u,
+    APP_LED_TEMPO = 26u,
+    APP_LED_PRESET_DOWN = 27u,
+    APP_LED_KEY_MODE = 28u,
+    APP_LED_PLAY = 29u,
+    APP_LED_RECORD = 30u,
+    APP_LED_STOP = 31u,
+    APP_LED_PAGE_LEFT = 32u,
+    APP_LED_PAGE_RIGHT = 33u,
+    APP_LED_CLEAR = 34u,
+    APP_LED_BROWSER = 35u,
+    APP_LED_PLUGIN = 36u,
+    APP_LED_PAGE_MIXER = 37u,
+    APP_LED_INSTANCE = 38u,
+    APP_LED_MIDI = 39u,
+    APP_LED_PAGE_SETUP = 40u,
+    APP_LED_FIXED_VEL = 41u,
+    APP_LED_PAGE_QLINKS = APP_LED_PLUGIN,
+    APP_LED_PAGE_CLIPS = APP_LED_SCENE
 };
 
 typedef struct {
@@ -224,13 +258,25 @@ typedef struct {
     uint8_t clip_row_index;
 
     bool shift_held;
+    bool stop_held;
     bool mute_held;
     bool solo_held;
+    bool mute_used_chord;
+    bool solo_used_chord;
+    bool fixed_vel_active;
+    bool key_lights_enabled;
+    bool automation_write;
+    bool timing_correct_off;
     bool blink_phase;
     bool encoder_mpc_mode;
     bool handshake_done;
     uint8_t peer_api_version;
     uint8_t mpc_mode;
+
+    uint16_t shift_hold_ticks;
+    char message_text[APP_MESSAGE_BYTES_MAX];
+    uint16_t message_ticks;
+    uint8_t key_light_colors[APP_MIDI_NOTE_COUNT];
 
     bool screen_idle;
     uint32_t idle_ticks;
@@ -319,6 +365,8 @@ void app_controller_note_activity(app_controller_t *controller);
 bool app_controller_tick_idle(app_controller_t *controller);
 
 void app_controller_set_blink(app_controller_t *controller, bool phase);
+
+void app_controller_show_message(app_controller_t *controller, const char *text);
 
 void app_controller_render_slots(
     const app_controller_t *controller,

@@ -26,7 +26,7 @@ S61_STATIC_ASSERT(
     "Step slots must stay within SLOT_COUNT");
 
 static void app_pages_arrange_copy_text(char *target, size_t target_cap, const char *source);
-static uint16_t app_pages_arrange_bar_to_px(uint16_t bar, uint16_t song_length_bars);
+static uint16_t app_pages_arrange_bar_to_px(uint16_t bar_edge, uint16_t song_length_bars);
 static bool app_pages_arrange_has_roll_items(const app_arrange_notes_t *notes);
 static void app_pages_arrange_render_timeline(
     const app_pages_arrange_t *state,
@@ -744,20 +744,15 @@ static void app_pages_arrange_copy_text(char *target, size_t target_cap, const c
     s61_assert(target[copy_len] == '\0');
 }
 
-static uint16_t app_pages_arrange_bar_to_px(uint16_t bar, uint16_t song_length_bars)
+static uint16_t app_pages_arrange_bar_to_px(uint16_t bar_edge, uint16_t song_length_bars)
 {
     s61_assert(song_length_bars >= APP_ARRANGE_BARS_MIN);
-    s61_assert(bar >= APP_ARRANGE_BARS_MIN);
 
-    if (song_length_bars <= 1u || bar <= 1u) {
-        return 0u;
-    }
-
-    uint16_t clamped_bar = (bar > song_length_bars) ? song_length_bars : bar;
-    uint32_t px =
-        ((uint32_t)(clamped_bar - 1u) * (uint32_t)APP_ARRANGE_TIMELINE_PX_MAX)
-        / (uint32_t)(song_length_bars - 1u);
-    s61_assert(px <= APP_ARRANGE_TIMELINE_PX_MAX);
+    uint16_t clamped_edge = (bar_edge > song_length_bars) ? song_length_bars : bar_edge;
+    uint32_t width = (uint32_t)APP_ARRANGE_TIMELINE_PX_MAX + 1u;
+    uint32_t px = (((uint32_t)clamped_edge * width) + ((uint32_t)song_length_bars / 2u))
+        / (uint32_t)song_length_bars;
+    s61_assert(px <= width);
     return (uint16_t)px;
 }
 
@@ -771,6 +766,9 @@ static void app_pages_arrange_render_timeline(
 
     char text_buf[APP_SLOT_TEXT_BYTES_MAX];
     const app_arrange_timeline_t *tl = &state->timeline;
+    s61_assert(tl->playhead_bar >= APP_ARRANGE_BARS_MIN);
+    s61_assert(tl->loop_start_bar >= APP_ARRANGE_BARS_MIN);
+    s61_assert(tl->punch_in_bar >= APP_ARRANGE_BARS_MIN);
 
     sink(sink_ctx, S_PAGE, "arrange");
     (void)snprintf(
@@ -781,25 +779,36 @@ static void app_pages_arrange_render_timeline(
         (unsigned)tl->song_length_bars);
     sink(sink_ctx, S_SONG_VIEW, text_buf);
 
-    uint16_t head_px = app_pages_arrange_bar_to_px(tl->playhead_bar, tl->song_length_bars);
+    uint16_t head_px = app_pages_arrange_bar_to_px(
+        (uint16_t)(tl->playhead_bar - 1u),
+        tl->song_length_bars);
+    if (head_px > APP_ARRANGE_TIMELINE_PX_MAX) {
+        head_px = APP_ARRANGE_TIMELINE_PX_MAX;
+    }
     (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)head_px);
     sink(sink_ctx, S_SONG_HEAD, text_buf);
 
     sink(sink_ctx, S_LOOP, tl->loop_enabled ? "1" : "0");
-    if (tl->loop_enabled) {
-        uint16_t loop_from = app_pages_arrange_bar_to_px(tl->loop_start_bar, tl->song_length_bars);
-        uint16_t loop_to = app_pages_arrange_bar_to_px(tl->loop_end_bar, tl->song_length_bars);
+    if (tl->loop_end_bar >= tl->loop_start_bar) {
+        uint16_t loop_from = app_pages_arrange_bar_to_px(
+            (uint16_t)(tl->loop_start_bar - 1u),
+            tl->song_length_bars);
+        uint16_t loop_to = app_pages_arrange_bar_to_px(
+            tl->loop_end_bar,
+            tl->song_length_bars);
         (void)snprintf(text_buf, sizeof(text_buf), "%u %u", (unsigned)loop_from, (unsigned)loop_to);
         sink(sink_ctx, S_SONG_LOOP, text_buf);
     } else {
         sink(sink_ctx, S_SONG_LOOP, "");
     }
 
-    if (tl->punch_enabled) {
-        uint16_t punch_in =
-            app_pages_arrange_bar_to_px(tl->punch_in_bar, tl->song_length_bars);
-        uint16_t punch_out =
-            app_pages_arrange_bar_to_px(tl->punch_out_bar, tl->song_length_bars);
+    if (tl->punch_enabled && tl->punch_out_bar >= tl->punch_in_bar) {
+        uint16_t punch_in = app_pages_arrange_bar_to_px(
+            (uint16_t)(tl->punch_in_bar - 1u),
+            tl->song_length_bars);
+        uint16_t punch_out = app_pages_arrange_bar_to_px(
+            tl->punch_out_bar,
+            tl->song_length_bars);
         (void)snprintf(
             text_buf,
             sizeof(text_buf),

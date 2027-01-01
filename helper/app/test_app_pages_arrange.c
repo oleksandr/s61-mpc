@@ -66,15 +66,37 @@ static void test_arrange_timeline_and_clamping(void)
     app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
     s61_assert(strcmp(g_capture.slots[S_PAGE], "arrange") == 0);
     s61_assert(strcmp(g_capture.slots[S_SONG_VIEW], "1 32 32") == 0);
-    s61_assert(strcmp(g_capture.slots[S_SONG_HEAD], "959") == 0);
+    s61_assert(strcmp(g_capture.slots[S_SONG_HEAD], "930") == 0);
     s61_assert(strcmp(g_capture.slots[S_LOOP], "1") == 0);
-    s61_assert(g_capture.slots[S_SONG_LOOP][0] != '\0');
-    s61_assert(g_capture.slots[S_SONG_PUNCH][0] != '\0');
+    s61_assert(strcmp(g_capture.slots[S_SONG_LOOP], "90 360") == 0);
+    s61_assert(strcmp(g_capture.slots[S_SONG_PUNCH], "120 270") == 0);
 
     /* Shrinking timeline clamps loop and punch end bars. */
     s61_assert(app_pages_arrange_set_timeline(&state, 8u, 4u) == APP_ARRANGE_OK);
     s61_assert(state.timeline.loop_end_bar == 8u);
     s61_assert(state.timeline.punch_out_bar == 8u);
+
+    /* Upstream parity: 1-bar loop spans [from-1, to] in 4-bar and 1-bar songs,
+     * and S_SONG_LOOP is still emitted when loop_enabled == false. */
+    s61_assert(app_pages_arrange_set_timeline(&state, 4u, 1u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_loop(&state, 1u, 1u, false) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_punch(&state, 2u, 2u, true) == APP_ARRANGE_OK);
+    test_capture_reset(&g_capture);
+    app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_SONG_HEAD], "0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_LOOP], "0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_SONG_LOOP], "0 240") == 0);
+    s61_assert(strcmp(g_capture.slots[S_SONG_PUNCH], "240 480") == 0);
+
+    s61_assert(app_pages_arrange_set_timeline(&state, 1u, 1u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_loop(&state, 1u, 1u, true) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_punch(&state, 1u, 1u, false) == APP_ARRANGE_OK);
+    test_capture_reset(&g_capture);
+    app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_SONG_HEAD], "0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_LOOP], "1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_SONG_LOOP], "0 960") == 0);
+    s61_assert(strcmp(g_capture.slots[S_SONG_PUNCH], "") == 0);
 }
 
 static void test_notes_empty_and_editing(void)

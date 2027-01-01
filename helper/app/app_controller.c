@@ -38,10 +38,13 @@ enum {
     APP_CMD_PARAM_BYTES_LEN = LAYOUT_CMD_TRACK_PARAM_HEADER_BYTES,
     APP_CMD_QLINK_BYTES_LEN = LAYOUT_CMD_ROTATE_QLINK_HEADER_BYTES,
 
+    APP_COLOR_SINGLE_DIM = 4u,
+    APP_COLOR_SINGLE_BRIGHT = 7u,
     APP_COLOR_WHITE_DIM = (APP_LIGHTS_COLOR_WHITE_HUE * 4u + 1u),
     APP_COLOR_WHITE_BRIGHT = APP_LIGHTS_COLOR_WHITE_BRIGHT,
     APP_COLOR_RED_DIM = (APP_LIGHTS_COLOR_RED_HUE * 4u + 1u),
     APP_COLOR_RED_BRIGHT = (APP_LIGHTS_COLOR_RED_HUE * 4u + 3u),
+    APP_COLOR_ORANGE_BRIGHT = (3u * 4u + 3u),
     APP_COLOR_GREEN_DIM = (7u * 4u + 1u),
     APP_COLOR_GREEN_BRIGHT = APP_LIGHTS_COLOR_GREEN_BRIGHT,
     APP_COLOR_BLUE_BRIGHT = (11u * 4u + 3u)
@@ -49,6 +52,29 @@ enum {
 
 static void app_controller_assert_invariants(const app_controller_t *controller);
 static void app_controller_refresh_lights(app_controller_t *controller);
+static uint8_t app_controller_nearest_ni_color(uint8_t r, uint8_t g, uint8_t b);
+static bool app_controller_current_track_has_flag(
+    const app_controller_t *controller,
+    uint8_t flag_bit);
+static app_controller_status_t app_controller_on_mute_solo_button(
+    app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport);
+static app_controller_status_t app_controller_on_key_mode_button(
+    app_controller_t *controller,
+    bool pressed,
+    transport_t *transport);
+static app_controller_status_t app_controller_on_extra_button(
+    app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport);
+static app_controller_status_t app_controller_toggle_current_track_flag(
+    app_controller_t *controller,
+    uint8_t flag_bit,
+    uint8_t param_id,
+    transport_t *transport);
 static app_controller_status_t app_controller_clear_bank_flag(
     app_controller_t *controller,
     uint8_t flag_bit,
@@ -193,6 +219,7 @@ void app_controller_init(
     controller->bar_number = 1u;
     controller->beat_number = 1u;
     controller->idle_timeout_ticks = APP_IDLE_TIMEOUT_TICKS_DEFAULT;
+    controller->key_lights_enabled = true;
 
     for (uint8_t index = 0u; index < APP_BANK_TRACK_COUNT; index++) {
         controller->track_bank[index].volume_u8 = 100u;
@@ -277,23 +304,21 @@ app_controller_status_t app_controller_on_button(
     }
 
     app_controller_note_activity(controller);
+    controller->shift_hold_ticks = 0u;
     app_controller_status_t status = APP_CONTROLLER_OK;
 
     if (button_id == APP_BTN_SHIFT) {
         controller->shift_held = pressed;
-    } else if (button_id == APP_BTN_MUTE) {
-        controller->mute_held = pressed;
-        if (pressed && controller->shift_held) {
-            status = app_controller_clear_bank_flag(
-                controller, APP_TRACK_FLAG_MUTE, APP_TRACK_PARAM_MUTE, transport);
-        }
-    } else if (button_id == APP_BTN_SOLO) {
-        controller->solo_held = pressed;
-        if (pressed && controller->shift_held) {
-            status = app_controller_clear_bank_flag(
-                controller, APP_TRACK_FLAG_SOLO, APP_TRACK_PARAM_SOLO, transport);
-        }
+    } else if (button_id == APP_BTN_MUTE || button_id == APP_BTN_SOLO) {
+        status = app_controller_on_mute_solo_button(controller, button_id, pressed, transport);
+    } else if (button_id == APP_BTN_KEY_MODE) {
+        status = app_controller_on_key_mode_button(controller, pressed, transport);
+    } else if (button_id >= APP_BTN_PRESET_UP && button_id <= APP_BTN_SCENE) {
+        status = app_controller_on_extra_button(controller, button_id, pressed, transport);
     } else if (button_id >= APP_BTN_PLAY && button_id <= APP_BTN_UNDO) {
+        if (button_id == APP_BTN_STOP) {
+            controller->stop_held = pressed;
+        }
         status = app_controller_on_transport_button(controller, button_id, pressed, transport);
     } else if (button_id >= APP_BTN_QUANTIZE && button_id <= APP_BTN_MIDI) {
         status = app_controller_on_global_button(controller, button_id, pressed, transport);
@@ -606,6 +631,16 @@ bool app_controller_tick_idle(app_controller_t *controller)
     s61_assert(controller != NULL);
     app_controller_assert_invariants(controller);
 
+    if (controller->message_ticks > 0u) {
+        controller->message_ticks -= 1u;
+        if (controller->message_ticks == 0u) {
+            controller->message_text[0] = '\0';
+        }
+    }
+    if (controller->shift_held && controller->shift_hold_ticks < UINT16_MAX) {
+        controller->shift_hold_ticks += 1u;
+    }
+
     if (controller->idle_timeout_ticks == 0u || controller->screen_idle) {
         return false;
     }
@@ -625,6 +660,23 @@ void app_controller_set_blink(app_controller_t *controller, bool phase)
 
     controller->blink_phase = phase;
     app_controller_refresh_lights(controller);
+}
+
+void app_controller_show_message(app_controller_t *controller, const char *text)
+{
+    s61_assert(controller != NULL);
+    s61_assert(text != NULL);
+    app_controller_assert_invariants(controller);
+
+    size_t len = strlen(text);
+    if (len >= APP_MESSAGE_BYTES_MAX) {
+        len = APP_MESSAGE_BYTES_MAX - 1u;
+    }
+    if (len > 0u) {
+        (void)memcpy(controller->message_text, text, len);
+    }
+    controller->message_text[len] = '\0';
+    controller->message_ticks = (len > 0u) ? APP_MESSAGE_DEFAULT_TICKS : 0u;
 }
 
 void app_controller_render_slots(
@@ -652,7 +704,9 @@ void app_controller_render_slots(
 
     /* The sound and arrange page renderers name their own screen. */
     if ((unsigned)controller->active_page < (unsigned)APP_PAGE_BUTTON_COUNT) {
-        if (controller->shift_held && controller->active_page <= APP_PAGE_CLIPS) {
+        if (controller->shift_held &&
+            controller->shift_hold_ticks >= APP_SHIFT_LEGEND_DELAY_TICKS &&
+            controller->active_page <= APP_PAGE_CLIPS) {
             sink(sink_ctx, S_PAGE, "legend");
         } else {
             sink(sink_ctx, S_PAGE, page_names[controller->active_page]);
@@ -775,6 +829,69 @@ static uint8_t app_controller_sub_page_color(const app_controller_t *controller,
     return (index == sub_active) ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
 }
 
+static uint8_t app_controller_nearest_ni_color(uint8_t r, uint8_t g, uint8_t b)
+{
+    static const uint8_t palette[16][3] = {
+        {255u, 0u, 0u}, {255u, 60u, 0u}, {255u, 120u, 0u}, {255u, 180u, 0u},
+        {255u, 255u, 0u}, {128u, 255u, 0u}, {0u, 255u, 0u}, {0u, 255u, 128u},
+        {0u, 255u, 255u}, {0u, 160u, 255u}, {0u, 0u, 255u}, {96u, 0u, 255u},
+        {150u, 0u, 255u}, {200u, 0u, 255u}, {255u, 0u, 255u}, {255u, 0u, 128u}
+    };
+
+    uint8_t high = r;
+    if (g > high) {
+        high = g;
+    }
+    if (b > high) {
+        high = b;
+    }
+    uint8_t low = r;
+    if (g < low) {
+        low = g;
+    }
+    if (b < low) {
+        low = b;
+    }
+
+    uint32_t span = (uint32_t)(high - low);
+    if (span * 4u <= (uint32_t)high) {
+        return APP_LIGHTS_COLOR_WHITE_HUE;
+    }
+
+    int32_t fr = (int32_t)(((uint32_t)(r - low) * 255u) / span);
+    int32_t fg = (int32_t)(((uint32_t)(g - low) * 255u) / span);
+    int32_t fb = (int32_t)(((uint32_t)(b - low) * 255u) / span);
+
+    uint8_t best = 1u;
+    uint32_t best_dist = UINT32_MAX;
+    for (uint8_t i = 0u; i < 16u; i++) {
+        int32_t dr = (int32_t)palette[i][0] - fr;
+        int32_t dg = (int32_t)palette[i][1] - fg;
+        int32_t db = (int32_t)palette[i][2] - fb;
+        uint32_t dist = (uint32_t)((dr * dr) + (dg * dg) + (db * db));
+        if (dist < best_dist) {
+            best_dist = dist;
+            best = (uint8_t)(i + 1u);
+        }
+    }
+    return best;
+}
+
+static bool app_controller_current_track_has_flag(
+    const app_controller_t *controller,
+    uint8_t flag_bit)
+{
+    s61_assert(controller != NULL);
+    if (controller->current_track_index < controller->first_track_index) {
+        return false;
+    }
+    uint8_t offset = (uint8_t)(controller->current_track_index - controller->first_track_index);
+    if (offset >= APP_BANK_TRACK_COUNT) {
+        return false;
+    }
+    return (controller->track_bank[offset].flags & flag_bit) != 0u;
+}
+
 static void app_controller_refresh_transport_lights(app_controller_t *controller)
 {
     s61_assert(controller != NULL);
@@ -788,6 +905,8 @@ static void app_controller_refresh_transport_lights(app_controller_t *controller
 
     uint8_t tempo_color = (controller->transport_playing && controller->blink_phase)
         ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+    bool cur_muted = app_controller_current_track_has_flag(controller, APP_TRACK_FLAG_MUTE);
+    bool cur_soloed = app_controller_current_track_has_flag(controller, APP_TRACK_FLAG_SOLO);
 
     app_lights_set_button(
         &controller->lights,
@@ -800,7 +919,7 @@ static void app_controller_refresh_transport_lights(app_controller_t *controller
     app_lights_set_button(
         &controller->lights,
         APP_LED_STOP,
-        controller->transport_playing ? APP_COLOR_WHITE_DIM : APP_COLOR_WHITE_BRIGHT);
+        controller->stop_held ? APP_COLOR_SINGLE_BRIGHT : APP_COLOR_SINGLE_DIM);
     app_lights_set_button(&controller->lights, APP_LED_RECORD, rec_color);
     app_lights_set_button(
         &controller->lights,
@@ -814,11 +933,19 @@ static void app_controller_refresh_transport_lights(app_controller_t *controller
     app_lights_set_button(
         &controller->lights,
         APP_LED_MUTE,
-        controller->mute_held ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM);
+        cur_muted ? APP_COLOR_ORANGE_BRIGHT : APP_COLOR_SINGLE_DIM);
     app_lights_set_button(
         &controller->lights,
         APP_LED_SOLO,
-        controller->solo_held ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM);
+        cur_soloed ? APP_COLOR_BLUE_BRIGHT : APP_COLOR_SINGLE_DIM);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_KEY_MODE,
+        controller->key_lights_enabled ? APP_COLOR_SINGLE_BRIGHT : APP_COLOR_SINGLE_DIM);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_FIXED_VEL,
+        controller->fixed_vel_active ? APP_COLOR_SINGLE_BRIGHT : APP_COLOR_SINGLE_DIM);
 }
 
 static void app_controller_refresh_lights(app_controller_t *controller)
@@ -828,12 +955,17 @@ static void app_controller_refresh_lights(app_controller_t *controller)
 
     app_controller_refresh_transport_lights(controller);
 
+    static const uint8_t page_leds[APP_PAGE_BUTTON_COUNT] = {
+        [APP_PAGE_TRACK] = APP_LED_PAGE_TRACK,
+        [APP_PAGE_MIXER] = APP_LED_PAGE_MIXER,
+        [APP_PAGE_QLINKS] = APP_LED_PAGE_QLINKS,
+        [APP_PAGE_CLIPS] = APP_LED_PAGE_CLIPS,
+        [APP_PAGE_SETUP] = APP_LED_PAGE_SETUP
+    };
     uint8_t lit_page = (uint8_t)app_controller_led_page(controller);
     for (uint8_t page = 0u; page < APP_PAGE_BUTTON_COUNT; page++) {
-        uint8_t color = (page == lit_page)
-            ? APP_COLOR_WHITE_BRIGHT
-            : APP_COLOR_WHITE_DIM;
-        app_lights_set_button(&controller->lights, (uint8_t)(APP_LED_PAGE_TRACK + page), color);
+        uint8_t color = (page == lit_page) ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+        app_lights_set_button(&controller->lights, page_leds[page], color);
     }
 
     for (uint8_t index = 0u; index < APP_BANK_TRACK_COUNT; index++) {
@@ -852,9 +984,18 @@ static void app_controller_refresh_lights(app_controller_t *controller)
                    controller->active_page == APP_PAGE_ARRANGE) {
             color = app_controller_sub_page_color(controller, index);
         } else {
+            const app_track_slot_t *slot = &controller->track_bank[index];
             uint8_t track_index = (uint8_t)(controller->first_track_index + index);
-            color = (track_index == controller->current_track_index)
-                ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+            bool selected = (track_index == controller->current_track_index);
+            if ((controller->active_page == APP_PAGE_TRACK ||
+                 controller->active_page == APP_PAGE_MIXER) &&
+                slot->has_color) {
+                uint8_t hue = app_controller_nearest_ni_color(
+                    slot->color_rgb[0], slot->color_rgb[1], slot->color_rgb[2]);
+                color = (uint8_t)(hue * 4u + (selected ? 3u : 0u));
+            } else {
+                color = selected ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+            }
         }
         app_lights_set_button(&controller->lights, (uint8_t)(APP_LED_F1_BASE + index), color);
     }
@@ -1311,6 +1452,7 @@ static app_controller_status_t app_controller_handle_state_track_meta(
         }
         controller->current_track_preset[preset_len] = '\0';
     }
+    app_controller_refresh_lights(controller);
     return APP_CONTROLLER_OK;
 }
 
@@ -1394,9 +1536,15 @@ static app_controller_status_t app_controller_handle_state_key_lights(
         }
     }
 
-    app_lights_set_base_note(&controller->lights, first_note);
     for (uint8_t i = 0u; i < count; i++) {
-        app_lights_set_key(&controller->lights, i, colors[i]);
+        uint16_t note_wide = (uint16_t)first_note + (uint16_t)i;
+        if (note_wide < APP_MIDI_NOTE_COUNT) {
+            uint8_t note = (uint8_t)note_wide;
+            controller->key_light_colors[note] = colors[i];
+            if (controller->key_lights_enabled) {
+                app_lights_set_note_color(&controller->lights, note, colors[i]);
+            }
+        }
     }
     return APP_CONTROLLER_OK;
 }
@@ -1479,6 +1627,9 @@ static app_controller_status_t app_controller_on_global_button(
     s61_assert(button_id >= APP_BTN_QUANTIZE);
     s61_assert(button_id <= APP_BTN_MIDI);
 
+    if (pressed && button_id == APP_BTN_FIXED_VEL) {
+        controller->fixed_vel_active = !controller->fixed_vel_active;
+    }
     if (pressed && button_id == APP_BTN_BROWSER) {
         controller->active_page = APP_PAGE_SOUND;
         (void)app_pages_sound_set_page(&controller->sound, APP_SOUND_PAGE_LIST);
@@ -1576,6 +1727,125 @@ static app_controller_status_t app_controller_toggle_track_flag(
         transport, MSG_CMD_TRACK_PARAM, payload, APP_CMD_PARAM_BYTES_LEN);
 }
 
+static app_controller_status_t app_controller_toggle_current_track_flag(
+    app_controller_t *controller,
+    uint8_t flag_bit,
+    uint8_t param_id,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+
+    uint8_t track_index = controller->current_track_index;
+    if (track_index >= controller->first_track_index &&
+        track_index < (uint16_t)controller->first_track_index + APP_BANK_TRACK_COUNT) {
+        uint8_t f_index = (uint8_t)(track_index - controller->first_track_index);
+        return app_controller_toggle_track_flag(
+            controller, f_index, track_index, flag_bit, param_id, transport);
+    }
+    uint8_t payload[APP_CMD_PARAM_BYTES_LEN];
+    payload[LAYOUT_CMD_TRACK_PARAM_TRACK_INDEX_OFFSET] = track_index;
+    payload[LAYOUT_CMD_TRACK_PARAM_PARAM_ID_OFFSET] = param_id;
+    payload[LAYOUT_CMD_TRACK_PARAM_VALUE_OFFSET] = 1u;
+    return app_controller_send_msg(
+        transport, MSG_CMD_TRACK_PARAM, payload, APP_CMD_PARAM_BYTES_LEN);
+}
+
+static app_controller_status_t app_controller_on_mute_solo_button(
+    app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(button_id == APP_BTN_MUTE || button_id == APP_BTN_SOLO);
+
+    bool is_mute = (button_id == APP_BTN_MUTE);
+    uint8_t flag_bit = is_mute ? APP_TRACK_FLAG_MUTE : APP_TRACK_FLAG_SOLO;
+    uint8_t param_id = is_mute ? APP_TRACK_PARAM_MUTE : APP_TRACK_PARAM_SOLO;
+    bool *held = is_mute ? &controller->mute_held : &controller->solo_held;
+    bool *used_chord = is_mute ? &controller->mute_used_chord : &controller->solo_used_chord;
+
+    if (pressed) {
+        *held = true;
+        *used_chord = false;
+        if (controller->shift_held) {
+            *used_chord = true;
+            return app_controller_clear_bank_flag(controller, flag_bit, param_id, transport);
+        }
+        return APP_CONTROLLER_OK;
+    }
+
+    *held = false;
+    bool should_toggle = !(*used_chord) && !controller->shift_held;
+    *used_chord = false;
+    if (should_toggle) {
+        return app_controller_toggle_current_track_flag(
+            controller, flag_bit, param_id, transport);
+    }
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_on_key_mode_button(
+    app_controller_t *controller,
+    bool pressed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+
+    if (controller->shift_held) {
+        uint8_t payload[APP_CMD_BUTTON_BYTES_LEN];
+        payload[LAYOUT_CMD_PRESS_BUTTON_BUTTON_ID_OFFSET] = APP_MPC_BTN_KEY_MODE_ADD;
+        payload[LAYOUT_CMD_PRESS_BUTTON_PRESSED_OFFSET] = pressed ? 1u : 0u;
+        return app_controller_send_msg(
+            transport, MSG_CMD_PRESS_BUTTON, payload, APP_CMD_BUTTON_BYTES_LEN);
+    }
+    if (!pressed) {
+        return APP_CONTROLLER_OK;
+    }
+
+    controller->key_lights_enabled = !controller->key_lights_enabled;
+    for (uint16_t note = 0u; note < APP_MIDI_NOTE_COUNT; note++) {
+        uint8_t color = controller->key_lights_enabled
+            ? controller->key_light_colors[note]
+            : APP_LIGHTS_COLOR_OFF;
+        app_lights_set_note_color(&controller->lights, (uint8_t)note, color);
+    }
+    app_controller_show_message(
+        controller,
+        controller->key_lights_enabled ? "Key lights on" : "Key lights off");
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_on_extra_button(
+    app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(button_id >= APP_BTN_PRESET_UP && button_id <= APP_BTN_SCENE);
+
+    if (button_id == APP_BTN_PRESET_UP || button_id == APP_BTN_PRESET_DOWN) {
+        uint8_t payload[APP_CMD_BUTTON_BYTES_LEN];
+        payload[LAYOUT_CMD_PRESS_BUTTON_BUTTON_ID_OFFSET] =
+            (button_id == APP_BTN_PRESET_UP) ? APP_MPC_BTN_PRESET_UP : APP_MPC_BTN_PRESET_DOWN;
+        payload[LAYOUT_CMD_PRESS_BUTTON_PRESSED_OFFSET] = pressed ? 1u : 0u;
+        return app_controller_send_msg(
+            transport, MSG_CMD_PRESS_BUTTON, payload, APP_CMD_BUTTON_BYTES_LEN);
+    }
+    if (!pressed) {
+        return APP_CONTROLLER_OK;
+    }
+    if (button_id == APP_BTN_PLUGIN) {
+        controller->active_page = APP_PAGE_QLINKS;
+    } else if (button_id == APP_BTN_SCENE) {
+        controller->active_page = app_controller_page_for_button(controller, APP_BTN_PAGE_CLIPS);
+    } else if (button_id == APP_BTN_PATTERN) {
+        controller->qlink_page_index = (controller->qlink_page_index == 0u) ? 1u : 0u;
+    }
+    return APP_CONTROLLER_OK;
+}
+
 static app_controller_status_t app_controller_on_f_button(
     app_controller_t *controller,
     uint8_t f_index,
@@ -1588,6 +1858,12 @@ static app_controller_status_t app_controller_on_f_button(
         uint16_t track_wide = (uint16_t)controller->first_track_index + (uint16_t)f_index;
         if (track_wide > APP_TRACK_INDEX_MAX) {
             return APP_CONTROLLER_ERR_RANGE;
+        }
+        if (controller->mute_held) {
+            controller->mute_used_chord = true;
+        }
+        if (controller->solo_held) {
+            controller->solo_used_chord = true;
         }
         uint8_t flag_bit = controller->mute_held ? APP_TRACK_FLAG_MUTE : APP_TRACK_FLAG_SOLO;
         uint8_t param_id = controller->mute_held ? APP_TRACK_PARAM_MUTE : APP_TRACK_PARAM_SOLO;
@@ -1834,6 +2110,21 @@ static void app_controller_render_header(
         (unsigned)(controller->tempo_bpm_x10 / 10u),
         (unsigned)(controller->tempo_bpm_x10 % 10u));
     sink(sink_ctx, S_TEMPO, text_buf);
+
+    char status_buf[5] = {'-', '-', '-', '-', '\0'};
+    if (controller->transport_overdub) {
+        status_buf[0] = 'O';
+    } else if (controller->transport_recording) {
+        status_buf[0] = 'R';
+    }
+    if (controller->automation_write) {
+        status_buf[1] = 'w';
+    }
+    if (controller->timing_correct_off) {
+        status_buf[2] = 't';
+    }
+    sink(sink_ctx, S_STATUS, status_buf);
+    sink(sink_ctx, S_MESSAGE, (controller->message_ticks > 0u) ? controller->message_text : "");
 
     (void)snprintf(
         text_buf,

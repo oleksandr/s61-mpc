@@ -349,29 +349,51 @@ static void test_project_subviews_and_back_navigation(void)
     s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "8-Track Starter") == 0);
     s61_assert(app_pages_sound_project_back(&state));
 
-    /* Confirm New: row 1 cancels back to MAIN, row 0 emits EMPTY_PROJECT. */
+    /* Confirm New: row 0 is safe default "Keep this project" (returns to MAIN),
+     * row 1 is "Save new version first..." (SAVE_VERSION), row 2 is "New project" (EMPTY). */
     s61_assert(
         app_pages_sound_set_project_view(&state, APP_PROJECT_VIEW_CONFIRM_NEW)
         == APP_SOUND_OK);
-    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_TITLE], "New project?") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "Keep this project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 1u], "Save new version first...") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 2u], "New project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_BUTTON], "BACK") == 0);
     s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
     s61_assert(state.project_view == APP_PROJECT_VIEW_MAIN);
 
     s61_assert(
         app_pages_sound_set_project_view(&state, APP_PROJECT_VIEW_CONFIRM_NEW)
         == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_SAVE_VERSION);
+
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
     s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
     s61_assert(op == APP_SOUND_RPC_OP_EMPTY_PROJECT);
 
-    /* Memory warn sub-view. */
+    /* Memory warn sub-view: row 0 is safe default "Go back", row 1 is "Open it anyway". */
     s61_assert(
         app_pages_sound_set_project_view(&state, APP_PROJECT_VIEW_MEMORY_WARN)
         == APP_SOUND_OK);
     test_capture_reset(&g_capture);
     app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
     s61_assert(strcmp(g_capture.slots[S_TITLE], "Low Memory") == 0);
-    s61_assert(strcmp(g_capture.slots[S_BUTTON], "CONTINUE") == 0);
-    s61_assert(app_pages_sound_project_back(&state));
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "Go back") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 1u], "Open it anyway") == 0);
+    s61_assert(strcmp(g_capture.slots[S_BUTTON], "BACK") == 0);
+    s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_MAIN);
+
+    s61_assert(
+        app_pages_sound_set_project_view(&state, APP_PROJECT_VIEW_MEMORY_WARN)
+        == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
 }
 
 static void test_settings_page_tabs_and_knobs(void)
@@ -496,19 +518,26 @@ static void test_letters_page_editing_and_bounds(void)
     s61_assert(state.active_page == APP_SOUND_PAGE_LETTERS);
     s61_assert(strcmp(state.letters.text, "Bass") == 0);
 
-    /* Right adds space, push adds 'C' (turn +2 on row 0 A-Z), down to a-z, down to 0-9. */
+    /* Right adds space, push adds 'C' (turn +2 on row 0 A-Z). */
     s61_assert(app_pages_sound_letters_space(&state));
     s61_assert(app_pages_sound_encoder_turn(&state, 2) == APP_SOUND_OK);
     uint8_t op = 0u, arg_a = 0u, arg_b = 0u;
     s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
     s61_assert(strcmp(state.letters.text, "Bass C") == 0);
 
-    /* Move to row 2 (0-9) and clamp col_index from 25 -> 9. */
-    s61_assert(app_pages_sound_encoder_turn(&state, 30) == APP_SOUND_OK);
-    s61_assert(state.letters.col_index == 25u);
-    s61_assert(app_pages_sound_letters_move_row(&state, 2) == APP_SOUND_OK);
-    s61_assert(state.letters.row_index == 2u);
-    s61_assert(state.letters.col_index == 9u);
+    /* Encoder turn wraps continuously across row 0 -> row 1 -> row 2 and back. */
+    s61_assert(app_pages_sound_encoder_turn(&state, 24) == APP_SOUND_OK);
+    s61_assert(state.letters.row_index == 1u && state.letters.col_index == 0u);
+    s61_assert(app_pages_sound_encoder_turn(&state, 26) == APP_SOUND_OK);
+    s61_assert(state.letters.row_index == 2u && state.letters.col_index == 0u);
+    s61_assert(app_pages_sound_encoder_turn(&state, -1) == APP_SOUND_OK);
+    s61_assert(state.letters.row_index == 1u && state.letters.col_index == 25u);
+
+    /* Move to row 2 (length 23) clamps col_index from 25 -> 22 (' '). */
+    s61_assert(app_pages_sound_letters_move_row(&state, 1) == APP_SOUND_OK);
+    s61_assert(state.letters.row_index == 2u && state.letters.col_index == 22u);
+    s61_assert(app_pages_sound_encoder_turn(&state, -13) == APP_SOUND_OK);
+    s61_assert(state.letters.row_index == 2u && state.letters.col_index == 9u);
     s61_assert(app_pages_sound_letters_append_selected(&state));
     s61_assert(strcmp(state.letters.text, "Bass C9") == 0);
 
@@ -520,19 +549,21 @@ static void test_letters_page_editing_and_bounds(void)
     app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
     s61_assert(strcmp(g_capture.slots[S_PAGE], "letters") == 0);
     s61_assert(strcmp(g_capture.slots[S_TITLE], "Rename Track") == 0);
+    s61_assert(strcmp(g_capture.slots[S_POPUP], "6 of 16 letters") == 0);
     s61_assert(strcmp(g_capture.slots[S_OPTION], "Bass C") == 0);
     s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 0);
     s61_assert(strcmp(g_capture.slots[S_CHOICE + 1u], "abcdefghijklmnopqrstuvwxyz") == 0);
-    s61_assert(strcmp(g_capture.slots[S_CHOICE + 2u], "0123456789") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 2u], "0123456789-&+#/.,()'!? ") == 0);
     s61_assert(strcmp(g_capture.slots[S_CHOICE_NOW], "2") == 0);
     s61_assert(strcmp(g_capture.slots[S_CHOICE_PICK], "9") == 0);
-    s61_assert(strcmp(g_capture.slots[S_BUTTON + 0u], "SAVE") == 0);
-    s61_assert(strcmp(g_capture.slots[S_BUTTON + 7u], "CANCEL") == 0);
+    s61_assert(strcmp(g_capture.slots[S_BUTTON + 0u], "CLEAR") == 0);
+    s61_assert(strcmp(g_capture.slots[S_BUTTON + 6u], "CANCEL") == 0);
+    s61_assert(strcmp(g_capture.slots[S_BUTTON + 7u], "DONE") == 0);
 
-    /* Max length clamping at APP_SOUND_TEXT_BYTES_MAX. */
+    /* Max length clamping at 16u (upstream lettersMost). */
     while (app_pages_sound_letters_append_selected(&state)) {
     }
-    s61_assert(state.letters.text_len == APP_SOUND_TEXT_BYTES_MAX);
+    s61_assert(state.letters.text_len == 16u);
     s61_assert(!app_pages_sound_letters_space(&state));
 }
 

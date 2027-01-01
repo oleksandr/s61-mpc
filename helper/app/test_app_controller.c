@@ -629,15 +629,15 @@ static void test_state_track_meta_clip_and_key_lights(void)
     clip.payload_bytes[LAYOUT_STATE_CLIP_CLIP_ROW_OFFSET] = APP_CLIP_ROW_COUNT;
     test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &clip, APP_CONTROLLER_ERR_RANGE);
 
-    /* STATE_KEY_LIGHTS: base note 48, 3 keys. */
+    /* STATE_KEY_LIGHTS: first_note 48, 3 keys; base_midi_note (36) must be preserved. */
     transport_message_t kl = {MSG_STATE_KEY_LIGHTS, 6u, {48u, 1u, 3u, 31u, 47u, 55u}};
     test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &kl, APP_CONTROLLER_OK);
-    s61_assert(ctrl.lights.base_midi_note == 48u);
+    s61_assert(ctrl.lights.base_midi_note == 36u);
     uint8_t key_rep[APP_LIGHTS_KEY_REPORT_BYTES];
     s61_assert(app_lights_build_key_report(&ctrl.lights, key_rep, true));
-    s61_assert(key_rep[1] == 31u);
-    s61_assert(key_rep[2] == 47u);
-    s61_assert(key_rep[3] == 55u);
+    s61_assert(key_rep[1u + (48u - 36u)] == 31u);
+    s61_assert(key_rep[1u + (49u - 36u)] == 47u);
+    s61_assert(key_rep[1u + (50u - 36u)] == 55u);
 
     kl.payload_bytes[LAYOUT_STATE_KEY_LIGHTS_COUNT_OFFSET] = APP_KEY_COUNT_S61 + 1u;
     test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &kl, APP_CONTROLLER_ERR_RANGE);
@@ -663,6 +663,12 @@ static void test_strip_select_track_and_global_buttons(void)
     s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_PRESSED_OFFSET] == 1u);
 
     test_press_ok(&ctrl, APP_BTN_SHIFT, true, &ctrl_side);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "track") == 0);
+    for (uint8_t t = 0u; t < APP_SHIFT_LEGEND_DELAY_TICKS; t++) {
+        (void)app_controller_tick_idle(&ctrl);
+    }
     test_capture_reset(&g_capture);
     app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
     s61_assert(strcmp(g_capture.slots[S_PAGE], "legend") == 0);
@@ -1058,6 +1064,231 @@ static void test_blink_and_encoder_halo_leds(void)
     s61_assert(rep[1u + APP_LED_RECORD] == red_bright);
 }
 
+static void test_hardware_led_indices_and_colors(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    /* Pin all NI S49/S61 MK2 Report 0x80 LED indices (0..41). */
+    s61_assert(APP_LED_MUTE == 0u);
+    s61_assert(APP_LED_SOLO == 1u);
+    s61_assert(APP_LED_F1_BASE == 2u);
+    s61_assert(APP_LED_ENC_LEFT == 10u);
+    s61_assert(APP_LED_ENC_UP == 11u);
+    s61_assert(APP_LED_ENC_DOWN == 12u);
+    s61_assert(APP_LED_ENC_RIGHT == 13u);
+    s61_assert(APP_LED_SHIFT == 14u);
+    s61_assert(APP_LED_SCALE == 15u);
+    s61_assert(APP_LED_ARP == 16u);
+    s61_assert(APP_LED_SCENE == 17u);
+    s61_assert(APP_LED_UNDO == 18u);
+    s61_assert(APP_LED_QUANTIZE == 19u);
+    s61_assert(APP_LED_AUTO == 20u);
+    s61_assert(APP_LED_PATTERN == 21u);
+    s61_assert(APP_LED_PRESET_UP == 22u);
+    s61_assert(APP_LED_PAGE_TRACK == 23u);
+    s61_assert(APP_LED_LOOP == 24u);
+    s61_assert(APP_LED_METRO == 25u);
+    s61_assert(APP_LED_TEMPO == 26u);
+    s61_assert(APP_LED_PRESET_DOWN == 27u);
+    s61_assert(APP_LED_KEY_MODE == 28u);
+    s61_assert(APP_LED_PLAY == 29u);
+    s61_assert(APP_LED_RECORD == 30u);
+    s61_assert(APP_LED_STOP == 31u);
+    s61_assert(APP_LED_PAGE_LEFT == 32u);
+    s61_assert(APP_LED_PAGE_RIGHT == 33u);
+    s61_assert(APP_LED_CLEAR == 34u);
+    s61_assert(APP_LED_BROWSER == 35u);
+    s61_assert(APP_LED_PLUGIN == 36u);
+    s61_assert(APP_LED_PAGE_MIXER == 37u);
+    s61_assert(APP_LED_INSTANCE == 38u);
+    s61_assert(APP_LED_MIDI == 39u);
+    s61_assert(APP_LED_PAGE_SETUP == 40u);
+    s61_assert(APP_LED_FIXED_VEL == 41u);
+    s61_assert(APP_LED_PAGE_QLINKS == 36u);
+    s61_assert(APP_LED_PAGE_CLIPS == 17u);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+    uint8_t rep[APP_LIGHTS_BUTTON_REPORT_BYTES];
+
+    /* STOP LED is bright ONLY while held (dim otherwise, never inverted). */
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_STOP] == 4u);
+    s61_assert(rep[1u + APP_LED_FIXED_VEL] == 4u);
+    test_press_ok(&ctrl, APP_BTN_STOP, true, &ctrl_side);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_STOP] == 7u);
+    test_press_ok(&ctrl, APP_BTN_STOP, false, &ctrl_side);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_STOP] == 4u);
+
+    /* FIXED_VEL LED toggles bright (7) / dim (4). */
+    test_press_ok(&ctrl, APP_BTN_FIXED_VEL, true, &ctrl_side);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_FIXED_VEL] == 7u);
+    test_press_ok(&ctrl, APP_BTN_FIXED_VEL, true, &ctrl_side);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_FIXED_VEL] == 4u);
+
+    /* F1..F8 track RGB maps to nearest NI 17-color palette on Track & Mixer pages. */
+    transport_message_t m0 = {MSG_STATE_TRACK_META, 6u, {0u, 255u, 0u, 0u, 0u, 0u}};
+    transport_message_t m1 = {MSG_STATE_TRACK_META, 6u, {1u, 0u, 0u, 255u, 0u, 0u}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &m0, APP_CONTROLLER_OK);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &m1, APP_CONTROLLER_OK);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_F1_BASE + 0u] == (uint8_t)(1u * 4u + 3u));
+    s61_assert(rep[1u + APP_LED_F1_BASE + 1u] == (uint8_t)(11u * 4u + 0u));
+}
+
+static void test_key_mode_toggle_and_key_lights(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+    s61_assert(ctrl.key_lights_enabled);
+
+    uint8_t btn_rep[APP_LIGHTS_BUTTON_REPORT_BYTES];
+    uint8_t key_rep[APP_LIGHTS_KEY_REPORT_BYTES];
+    s61_assert(app_lights_build_button_report(&ctrl.lights, btn_rep, true));
+    s61_assert(btn_rep[1u + APP_LED_KEY_MODE] == 7u);
+
+    transport_message_t kl = {MSG_STATE_KEY_LIGHTS, 6u, {48u, 1u, 3u, 31u, 47u, 55u}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &kl, APP_CONTROLLER_OK);
+    s61_assert(ctrl.lights.base_midi_note == 36u);
+    s61_assert(app_lights_build_key_report(&ctrl.lights, key_rep, true));
+    s61_assert(key_rep[1u + 12u] == 31u && key_rep[1u + 13u] == 47u && key_rep[1u + 14u] == 55u);
+
+    /* Short press KEY_MODE turns key lights off, dims LED 28, shows banner. */
+    test_press_ok(&ctrl, APP_BTN_KEY_MODE, true, &ctrl_side);
+    s61_assert(!ctrl.key_lights_enabled);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, btn_rep, true));
+    s61_assert(btn_rep[1u + APP_LED_KEY_MODE] == 4u);
+    s61_assert(app_lights_build_key_report(&ctrl.lights, key_rep, true));
+    s61_assert(key_rep[1u + 12u] == 0u && key_rep[1u + 13u] == 0u && key_rep[1u + 14u] == 0u);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_MESSAGE], "Key lights off") == 0);
+
+    /* Second press restores cached key lights and brightens LED 28. */
+    test_press_ok(&ctrl, APP_BTN_KEY_MODE, true, &ctrl_side);
+    s61_assert(ctrl.key_lights_enabled);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, btn_rep, true));
+    s61_assert(btn_rep[1u + APP_LED_KEY_MODE] == 7u);
+    s61_assert(app_lights_build_key_report(&ctrl.lights, key_rep, true));
+    s61_assert(key_rep[1u + 12u] == 31u && key_rep[1u + 13u] == 47u && key_rep[1u + 14u] == 55u);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_MESSAGE], "Key lights on") == 0);
+}
+
+static void test_mute_solo_tap_vs_chord_and_leds(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+    uint8_t rep[APP_LIGHTS_BUTTON_REPORT_BYTES];
+    transport_message_t rx;
+
+    /* Initially unmuted/unsoloed -> both LEDs dim white (4). */
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_MUTE] == 4u);
+    s61_assert(rep[1u + APP_LED_SOLO] == 4u);
+
+    /* Tap MUTE: nothing on press, toggles current track on release, LED 0 = Orange (15). */
+    test_press_ok(&ctrl, APP_BTN_MUTE, true, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+    test_press_ok(&ctrl, APP_BTN_MUTE, false, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[0] == 0u && rx.payload_bytes[1] == APP_TRACK_PARAM_MUTE);
+    s61_assert(rx.payload_bytes[2] == 1u);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_MUTE] == 15u);
+
+    /* Tap SOLO: toggles current track on release, LED 1 = Blue (47). */
+    test_press_ok(&ctrl, APP_BTN_SOLO, true, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+    test_press_ok(&ctrl, APP_BTN_SOLO, false, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == 0u && rx.payload_bytes[1] == APP_TRACK_PARAM_SOLO);
+    s61_assert(rx.payload_bytes[2] == 1u);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_SOLO] == 47u);
+
+    /* MUTE + F3 chord toggles track 2, and releasing MUTE does NOT toggle track 0. */
+    test_press_ok(&ctrl, APP_BTN_MUTE, true, &ctrl_side);
+    test_press_ok(&ctrl, APP_BTN_F3, true, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == 2u && rx.payload_bytes[1] == APP_TRACK_PARAM_MUTE);
+    test_press_ok(&ctrl, APP_BTN_MUTE, false, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+}
+
+static void test_status_banner_and_shift_legend_delay(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    /* S_STATUS formatting and S_MESSAGE countdown. */
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_STATUS], "----") == 0);
+    s61_assert(strcmp(g_capture.slots[S_MESSAGE], "") == 0);
+
+    ctrl.transport_recording = true;
+    ctrl.automation_write = true;
+    ctrl.timing_correct_off = true;
+    app_controller_show_message(&ctrl, "Quantize on");
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_STATUS], "Rwt-") == 0);
+    s61_assert(strcmp(g_capture.slots[S_MESSAGE], "Quantize on") == 0);
+
+    ctrl.transport_overdub = true;
+    for (uint16_t t = 0u; t < APP_MESSAGE_DEFAULT_TICKS; t++) {
+        (void)app_controller_tick_idle(&ctrl);
+    }
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_STATUS], "Owt-") == 0);
+    s61_assert(strcmp(g_capture.slots[S_MESSAGE], "") == 0);
+
+    /* Shift legend waits 10 ticks and resets on any other button. */
+    test_press_ok(&ctrl, APP_BTN_SHIFT, true, &ctrl_side);
+    for (uint8_t t = 0u; t < APP_SHIFT_LEGEND_DELAY_TICKS - 1u; t++) {
+        (void)app_controller_tick_idle(&ctrl);
+    }
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "track") == 0);
+
+    (void)app_controller_tick_idle(&ctrl);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "legend") == 0);
+
+    test_press_ok(&ctrl, APP_BTN_LOOP, true, &ctrl_side);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "track") == 0);
+}
+
 int main(void)
 {
     test_handshake_and_ping_pong();
@@ -1077,7 +1308,11 @@ int main(void)
     test_hardware_chords_mute_solo_transport();
     test_idle_timeout_and_wake();
     test_blink_and_encoder_halo_leds();
+    test_hardware_led_indices_and_colors();
+    test_key_mode_toggle_and_key_lights();
+    test_mute_solo_tap_vs_chord_and_leds();
+    test_status_banner_and_shift_legend_delay();
 
-    (void)printf("test_app_controller: all 17 test suites passed\n");
+    (void)printf("test_app_controller: all 21 test suites passed\n");
     return 0;
 }
