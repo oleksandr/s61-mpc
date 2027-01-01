@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app/app_feed.h"
 #include "s61_assert.h"
 #include "screens.h"
 
@@ -20,16 +21,16 @@ S61_STATIC_ASSERT(
     "Slot text buffer must match screens.h SLOT_SIZE");
 
 enum {
-    APP_HELLO_PAYLOAD_BYTES_MIN = 3u,
-    APP_TRANSPORT_PAYLOAD_BYTES_MIN = 7u,
-    APP_TRACK_PAYLOAD_HEADER_BYTES = 5u,
-    APP_MIXER_PAYLOAD_HEADER_BYTES = 2u,
-    APP_MIXER_TRACK_STRIDE_BYTES = 3u,
-    APP_QLINK_PAYLOAD_HEADER_BYTES = 3u,
-    APP_CMD_BUTTON_BYTES_LEN = 2u,
-    APP_CMD_CLIP_BYTES_LEN = 2u,
-    APP_CMD_PARAM_BYTES_LEN = 3u,
-    APP_CMD_QLINK_BYTES_LEN = 3u,
+    APP_HELLO_PAYLOAD_BYTES_MIN = LAYOUT_HELLO_HEADER_BYTES,
+    APP_TRANSPORT_PAYLOAD_BYTES_MIN = LAYOUT_STATE_TRANSPORT_HEADER_BYTES,
+    APP_TRACK_PAYLOAD_HEADER_BYTES = LAYOUT_STATE_TRACK_HEADER_BYTES,
+    APP_MIXER_PAYLOAD_HEADER_BYTES = LAYOUT_STATE_MIXER_HEADER_BYTES,
+    APP_MIXER_TRACK_STRIDE_BYTES = LAYOUT_STATE_MIXER_RECORD_BYTES,
+    APP_QLINK_PAYLOAD_HEADER_BYTES = LAYOUT_STATE_QLINK_HEADER_BYTES,
+    APP_CMD_BUTTON_BYTES_LEN = LAYOUT_CMD_PRESS_BUTTON_HEADER_BYTES,
+    APP_CMD_CLIP_BYTES_LEN = LAYOUT_CMD_LAUNCH_CLIP_HEADER_BYTES,
+    APP_CMD_PARAM_BYTES_LEN = LAYOUT_CMD_TRACK_PARAM_HEADER_BYTES,
+    APP_CMD_QLINK_BYTES_LEN = LAYOUT_CMD_ROTATE_QLINK_HEADER_BYTES,
 
     APP_COLOR_WHITE_DIM = (APP_LIGHTS_COLOR_WHITE_HUE * 4u + 1u),
     APP_COLOR_WHITE_BRIGHT = APP_LIGHTS_COLOR_WHITE_BRIGHT,
@@ -49,7 +50,22 @@ static app_controller_status_t app_controller_send_msg(
     uint16_t payload_bytes_len);
 static app_controller_status_t app_controller_handle_hello(
     app_controller_t *controller,
+    const transport_message_t *message,
+    transport_t *transport);
+static app_controller_status_t app_controller_send_options_sync(
+    const app_controller_t *controller,
+    transport_t *transport);
+static app_controller_status_t app_controller_handle_options_sync(
+    app_controller_t *controller,
     const transport_message_t *message);
+static app_controller_status_t app_controller_handle_page_message(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_page_t app_controller_page_for_button(
+    const app_controller_t *controller,
+    uint8_t button_id);
+static void app_controller_encoder_sound(app_controller_t *controller, int8_t delta, bool pushed);
+static void app_controller_encoder_arrange(app_controller_t *controller, int8_t delta);
 static app_controller_status_t app_controller_handle_ping(
     const transport_message_t *message,
     transport_t *transport);
@@ -132,6 +148,8 @@ void app_controller_init(
 
     app_options_init(&controller->options);
     app_setup_nav_init(&controller->setup_nav);
+    app_pages_sound_init(&controller->sound);
+    app_pages_arrange_init(&controller->arrange);
     app_lights_init(&controller->lights, key_count, base_midi_note);
     app_controller_refresh_lights(controller);
 
@@ -151,7 +169,7 @@ app_controller_status_t app_controller_handle_message(
 
     switch (message->message_type) {
     case MSG_HELLO:
-        status = app_controller_handle_hello(controller, message);
+        status = app_controller_handle_hello(controller, message, transport);
         break;
     case MSG_PING:
         status = app_controller_handle_ping(message, transport);
@@ -171,8 +189,11 @@ app_controller_status_t app_controller_handle_message(
     case MSG_SETUP_OPTION_SET:
         status = app_controller_handle_setup_option(controller, message);
         break;
+    case MSG_SETUP_OPTIONS_SYNC:
+        status = app_controller_handle_options_sync(controller, message);
+        break;
     default:
-        status = APP_CONTROLLER_ERR_UNSUPPORTED;
+        status = app_controller_handle_page_message(controller, message);
         break;
     }
 
@@ -201,7 +222,7 @@ app_controller_status_t app_controller_on_button(
         status = app_controller_on_transport_button(controller, button_id, pressed, transport);
     } else if (pressed) {
         if (button_id >= APP_BTN_PAGE_TRACK && button_id <= APP_BTN_PAGE_SETUP) {
-            controller->active_page = (app_page_t)(button_id - APP_BTN_PAGE_TRACK);
+            controller->active_page = app_controller_page_for_button(controller, button_id);
         } else if (button_id == APP_BTN_QLINK_PAGE) {
             controller->qlink_page_index = (controller->qlink_page_index == 0u) ? 1u : 0u;
         } else if (button_id == APP_BTN_ENCODER_MODE) {
@@ -325,8 +346,8 @@ app_controller_status_t app_controller_on_encoder(
         }
         if (pushed) {
             uint8_t payload[APP_CMD_CLIP_BYTES_LEN];
-            payload[0] = controller->current_track_index;
-            payload[1] = controller->clip_row_index;
+            payload[LAYOUT_CMD_LAUNCH_CLIP_TRACK_INDEX_OFFSET] = controller->current_track_index;
+            payload[LAYOUT_CMD_LAUNCH_CLIP_CLIP_ROW_OFFSET] = controller->clip_row_index;
             status = app_controller_send_msg(
                 transport,
                 MSG_CMD_LAUNCH_CLIP,
@@ -340,6 +361,10 @@ app_controller_status_t app_controller_on_encoder(
         if (pushed) {
             controller->qlink_page_index = (controller->qlink_page_index == 0u) ? 1u : 0u;
         }
+    } else if (controller->active_page == APP_PAGE_SOUND) {
+        app_controller_encoder_sound(controller, delta, pushed);
+    } else if (controller->active_page == APP_PAGE_ARRANGE) {
+        app_controller_encoder_arrange(controller, delta);
     }
 
     app_controller_refresh_lights(controller);
@@ -356,7 +381,7 @@ void app_controller_render_slots(
     s61_assert(sink != NULL);
     app_controller_assert_invariants(controller);
 
-    static const char *const page_names[APP_PAGE_COUNT] = {
+    static const char *const page_names[APP_PAGE_BUTTON_COUNT] = {
         [APP_PAGE_TRACK] = "track",
         [APP_PAGE_MIXER] = "mixer",
         [APP_PAGE_QLINKS] = "qlinks",
@@ -366,7 +391,10 @@ void app_controller_render_slots(
 
     char text_buf[APP_SLOT_TEXT_BYTES_MAX];
 
-    sink(sink_ctx, S_PAGE, page_names[controller->active_page]);
+    /* The sound and arrange page renderers name their own screen. */
+    if ((unsigned)controller->active_page < (unsigned)APP_PAGE_BUTTON_COUNT) {
+        sink(sink_ctx, S_PAGE, page_names[controller->active_page]);
+    }
     sink(sink_ctx, S_PLAYING, controller->transport_playing ? "1" : "0");
     sink(sink_ctx, S_LOOP, controller->transport_loop ? "1" : "0");
     sink(sink_ctx, S_ENCODER, controller->encoder_mpc_mode ? "" : "1");
@@ -410,6 +438,10 @@ void app_controller_render_slots(
         app_controller_render_track_bank(controller, false, sink, sink_ctx);
     } else if (controller->active_page == APP_PAGE_SETUP) {
         app_controller_render_setup(controller, sink, sink_ctx);
+    } else if (controller->active_page == APP_PAGE_SOUND) {
+        app_pages_sound_render_slots(&controller->sound, sink, sink_ctx);
+    } else if (controller->active_page == APP_PAGE_ARRANGE) {
+        app_pages_arrange_render_slots(&controller->arrange, sink, sink_ctx);
     }
 }
 
@@ -425,6 +457,8 @@ static void app_controller_assert_invariants(const app_controller_t *controller)
     s61_assert(controller->current_track_index <= APP_TRACK_INDEX_MAX);
     s61_assert(controller->first_track_index <= APP_TRACK_INDEX_MAX);
     s61_assert(controller->setup_nav.tab_index < APP_SETUP_TAB_COUNT);
+    s61_assert(controller->sound.active_page < APP_SOUND_PAGE_COUNT);
+    s61_assert(controller->arrange.active_page < APP_ARRANGE_PAGE_COUNT);
 }
 
 static uint16_t app_controller_get_u16_le(const uint8_t *bytes)
@@ -472,6 +506,37 @@ static app_controller_status_t app_controller_send_msg(
     return APP_CONTROLLER_OK;
 }
 
+/* Sound and arrange share the Track and Clips buttons with Shift, so those LEDs stay lit. */
+static app_page_t app_controller_led_page(const app_controller_t *controller)
+{
+    s61_assert(controller != NULL);
+    if (controller->active_page == APP_PAGE_SOUND) {
+        return APP_PAGE_TRACK;
+    }
+    if (controller->active_page == APP_PAGE_ARRANGE) {
+        return APP_PAGE_CLIPS;
+    }
+    return controller->active_page;
+}
+
+static uint8_t app_controller_sub_page_color(const app_controller_t *controller, uint8_t index)
+{
+    s61_assert(controller != NULL);
+    s61_assert(controller->active_page == APP_PAGE_SOUND ||
+        controller->active_page == APP_PAGE_ARRANGE);
+
+    uint8_t sub_count = (controller->active_page == APP_PAGE_SOUND)
+        ? (uint8_t)APP_SOUND_PAGE_COUNT
+        : (uint8_t)APP_ARRANGE_PAGE_COUNT;
+    uint8_t sub_active = (controller->active_page == APP_PAGE_SOUND)
+        ? (uint8_t)controller->sound.active_page
+        : (uint8_t)controller->arrange.active_page;
+    if (index >= sub_count) {
+        return APP_LIGHTS_COLOR_OFF;
+    }
+    return (index == sub_active) ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+}
+
 static void app_controller_refresh_lights(app_controller_t *controller)
 {
     s61_assert(controller != NULL);
@@ -503,8 +568,9 @@ static void app_controller_refresh_lights(app_controller_t *controller)
         APP_LED_METRO,
         controller->transport_metronome ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM);
 
-    for (uint8_t page = 0u; page < APP_PAGE_COUNT; page++) {
-        uint8_t color = (page == (uint8_t)controller->active_page)
+    uint8_t lit_page = (uint8_t)app_controller_led_page(controller);
+    for (uint8_t page = 0u; page < APP_PAGE_BUTTON_COUNT; page++) {
+        uint8_t color = (page == lit_page)
             ? APP_COLOR_WHITE_BRIGHT
             : APP_COLOR_WHITE_DIM;
         app_lights_set_button(&controller->lights, (uint8_t)(APP_LED_PAGE_TRACK + page), color);
@@ -522,6 +588,9 @@ static void app_controller_refresh_lights(app_controller_t *controller)
                 color = (index == controller->qlink_page_index)
                     ? APP_COLOR_BLUE_BRIGHT : APP_COLOR_WHITE_DIM;
             }
+        } else if (controller->active_page == APP_PAGE_SOUND ||
+                   controller->active_page == APP_PAGE_ARRANGE) {
+            color = app_controller_sub_page_color(controller, index);
         } else {
             uint8_t track_index = (uint8_t)(controller->first_track_index + index);
             color = (track_index == controller->current_track_index)
@@ -536,7 +605,8 @@ static void app_controller_refresh_lights(app_controller_t *controller)
 
 static app_controller_status_t app_controller_handle_hello(
     app_controller_t *controller,
-    const transport_message_t *message)
+    const transport_message_t *message,
+    transport_t *transport)
 {
     s61_assert(controller != NULL);
     s61_assert(message != NULL);
@@ -544,13 +614,159 @@ static app_controller_status_t app_controller_handle_hello(
     if (message->payload_bytes_len < APP_HELLO_PAYLOAD_BYTES_MIN) {
         return APP_CONTROLLER_ERR_MALFORMED;
     }
-    if (message->payload_bytes[0] != PROTOCOL_VERSION_V1) {
+    if (message->payload_bytes[LAYOUT_HELLO_PROTOCOL_VERSION_OFFSET] != PROTOCOL_VERSION_V1) {
         return APP_CONTROLLER_ERR_MALFORMED;
     }
 
     controller->handshake_done = true;
-    controller->peer_api_version = message->payload_bytes[1];
-    return APP_CONTROLLER_OK;
+    controller->peer_api_version = message->payload_bytes[LAYOUT_HELLO_API_VERSION_OFFSET];
+    return app_controller_send_options_sync(controller, transport);
+}
+
+/* Lets the MPC script mirror the options the helper loaded from options.txt. */
+static app_controller_status_t app_controller_send_options_sync(
+    const app_controller_t *controller,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    if (transport == NULL) {
+        return APP_CONTROLLER_OK;
+    }
+
+    uint8_t payload[APP_OPTIONS_SYNC_BYTES_MAX];
+    uint16_t payload_len = 0u;
+    app_options_status_t status = app_options_encode_sync(
+        &controller->options,
+        payload,
+        sizeof(payload),
+        &payload_len);
+    s61_assert(status == APP_OPTIONS_OK);
+    s61_assert(payload_len <= LAYOUT_SETUP_OPTIONS_SYNC_BYTES_MAX);
+    return app_controller_send_msg(transport, MSG_SETUP_OPTIONS_SYNC, payload, payload_len);
+}
+
+static app_controller_status_t app_controller_handle_options_sync(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    app_options_status_t status = app_options_decode_sync(
+        &controller->options,
+        message->payload_bytes,
+        message->payload_bytes_len);
+    if (status == APP_OPTIONS_OK) {
+        return APP_CONTROLLER_OK;
+    }
+    return (status == APP_OPTIONS_ERR_RANGE) ? APP_CONTROLLER_ERR_RANGE : APP_CONTROLLER_ERR_MALFORMED;
+}
+
+static app_controller_status_t app_controller_from_feed(app_feed_status_t status)
+{
+    if (status == APP_FEED_OK) {
+        return APP_CONTROLLER_OK;
+    }
+    return (status == APP_FEED_ERR_RANGE) ? APP_CONTROLLER_ERR_RANGE : APP_CONTROLLER_ERR_MALFORMED;
+}
+
+static app_controller_status_t app_controller_handle_page_message(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    switch (message->message_type) {
+    case MSG_STATE_FX_SLOT:
+        return app_controller_from_feed(app_feed_fx_slot(&controller->sound, message));
+    case MSG_STATE_FX_PRESETS:
+        return app_controller_from_feed(app_feed_fx_presets(&controller->sound, message));
+    case MSG_STATE_LIST:
+        return app_controller_from_feed(app_feed_list(&controller->sound, message));
+    case MSG_STATE_SOUND_KNOB:
+        return app_controller_from_feed(app_feed_sound_knob(&controller->sound, message));
+    case MSG_STATE_TIMELINE:
+        return app_controller_from_feed(app_feed_timeline(&controller->arrange, message));
+    case MSG_STATE_NOTE:
+        return app_controller_from_feed(app_feed_note(&controller->arrange, message));
+    case MSG_STATE_SEQUENCE:
+        return app_controller_from_feed(app_feed_sequence(&controller->arrange, message));
+    case MSG_STATE_SONG:
+        return app_controller_from_feed(app_feed_song(&controller->arrange, message));
+    default:
+        return APP_CONTROLLER_ERR_UNSUPPORTED;
+    }
+}
+
+/* Shift plus Track opens the sound pages, Shift plus Clips opens the arrange pages. */
+static app_page_t app_controller_page_for_button(
+    const app_controller_t *controller,
+    uint8_t button_id)
+{
+    s61_assert(controller != NULL);
+    s61_assert(button_id >= APP_BTN_PAGE_TRACK);
+    s61_assert(button_id <= APP_BTN_PAGE_SETUP);
+
+    if (controller->shift_held && button_id == APP_BTN_PAGE_TRACK) {
+        return APP_PAGE_SOUND;
+    }
+    if (controller->shift_held && button_id == APP_BTN_PAGE_CLIPS) {
+        return APP_PAGE_ARRANGE;
+    }
+    return (app_page_t)(button_id - APP_BTN_PAGE_TRACK);
+}
+
+static uint8_t app_controller_step_index(uint8_t index, int8_t delta, uint8_t count)
+{
+    s61_assert(count > 0u);
+    s61_assert(index < count);
+    return app_controller_clamp_u8((int32_t)index + (int32_t)delta, (uint8_t)(count - 1u));
+}
+
+/* Navigation only: the page models show MPC state and are never edited here. */
+static void app_controller_encoder_sound(app_controller_t *controller, int8_t delta, bool pushed)
+{
+    s61_assert(controller != NULL);
+    s61_assert(controller->active_page == APP_PAGE_SOUND);
+
+    app_pages_sound_t *sound = &controller->sound;
+    if (sound->active_page == APP_SOUND_PAGE_EFFECTS && delta != 0) {
+        uint8_t next = app_controller_step_index(
+            sound->selected_slot_index, delta, APP_FX_SLOT_COUNT);
+        (void)app_pages_sound_select_slot(sound, next);
+    } else if (sound->active_page == APP_SOUND_PAGE_LIST) {
+        if (delta != 0) {
+            (void)app_pages_sound_scroll_list(sound, delta);
+        }
+        if (pushed) {
+            app_list_side_t other = (sound->list.active_side == APP_LIST_SIDE_LEFT)
+                ? APP_LIST_SIDE_RIGHT
+                : APP_LIST_SIDE_LEFT;
+            (void)app_pages_sound_switch_side(sound, other);
+        }
+    } else if (sound->active_page == APP_SOUND_PAGE_SOUND && delta != 0) {
+        uint8_t focus = (sound->focus_knob_index == APP_SOUND_FOCUS_NONE)
+            ? 0u
+            : sound->focus_knob_index;
+        (void)app_pages_sound_set_knob_focus(
+            sound, app_controller_step_index(focus, delta, APP_SOUND_KNOB_COUNT));
+    }
+}
+
+static void app_controller_encoder_arrange(app_controller_t *controller, int8_t delta)
+{
+    s61_assert(controller != NULL);
+    s61_assert(controller->active_page == APP_PAGE_ARRANGE);
+
+    if (delta == 0) {
+        return;
+    }
+    if (controller->arrange.active_page == APP_ARRANGE_PAGE_SEQUENCES) {
+        (void)app_pages_arrange_move_sequence_cursor(&controller->arrange, delta);
+    } else if (controller->arrange.active_page == APP_ARRANGE_PAGE_SONG) {
+        (void)app_pages_arrange_move_song_step(&controller->arrange, delta);
+    }
 }
 
 static app_controller_status_t app_controller_handle_ping(
@@ -578,9 +794,11 @@ static app_controller_status_t app_controller_handle_state_transport(
         return APP_CONTROLLER_ERR_MALFORMED;
     }
 
-    uint8_t flags = message->payload_bytes[0];
-    uint16_t bpm_x100 = app_controller_get_u16_le(&message->payload_bytes[1]);
-    uint32_t ticks = app_controller_get_u32_le(&message->payload_bytes[3]);
+    uint8_t flags = message->payload_bytes[LAYOUT_STATE_TRANSPORT_FLAGS_OFFSET];
+    uint16_t bpm_x100 = app_controller_get_u16_le(
+        &message->payload_bytes[LAYOUT_STATE_TRANSPORT_BPM_X100_OFFSET]);
+    uint32_t ticks = app_controller_get_u32_le(
+        &message->payload_bytes[LAYOUT_STATE_TRANSPORT_TICKS_OFFSET]);
 
     controller->transport_playing = (flags & APP_TRANSPORT_FLAG_PLAYING) != 0u;
     controller->transport_recording = (flags & APP_TRANSPORT_FLAG_RECORDING) != 0u;
@@ -610,11 +828,11 @@ static app_controller_status_t app_controller_handle_state_track(
         return APP_CONTROLLER_ERR_MALFORMED;
     }
 
-    uint8_t track_index = message->payload_bytes[0];
-    uint8_t flags = message->payload_bytes[1];
-    uint8_t volume_u8 = message->payload_bytes[2];
-    uint8_t pan_u8 = message->payload_bytes[3];
-    uint8_t name_len = message->payload_bytes[4];
+    uint8_t track_index = message->payload_bytes[LAYOUT_STATE_TRACK_TRACK_INDEX_OFFSET];
+    uint8_t flags = message->payload_bytes[LAYOUT_STATE_TRACK_FLAGS_OFFSET];
+    uint8_t volume_u8 = message->payload_bytes[LAYOUT_STATE_TRACK_VOLUME_OFFSET];
+    uint8_t pan_u8 = message->payload_bytes[LAYOUT_STATE_TRACK_PAN_OFFSET];
+    uint8_t name_len = message->payload_bytes[LAYOUT_STATE_TRACK_NAME_LEN_OFFSET];
 
     if (track_index > APP_TRACK_INDEX_MAX ||
         volume_u8 > APP_PARAM_VALUE_MAX ||
@@ -656,8 +874,8 @@ static app_controller_status_t app_controller_handle_state_mixer(
         return APP_CONTROLLER_ERR_MALFORMED;
     }
 
-    uint8_t first_track = message->payload_bytes[0];
-    uint8_t track_count = message->payload_bytes[1];
+    uint8_t first_track = message->payload_bytes[LAYOUT_STATE_MIXER_FIRST_TRACK_OFFSET];
+    uint8_t track_count = message->payload_bytes[LAYOUT_STATE_MIXER_TRACK_COUNT_OFFSET];
 
     if (first_track > APP_TRACK_INDEX_MAX || track_count > APP_BANK_TRACK_COUNT) {
         return APP_CONTROLLER_ERR_RANGE;
@@ -671,8 +889,10 @@ static app_controller_status_t app_controller_handle_state_mixer(
     for (uint8_t index = 0u; index < track_count; index++) {
         uint16_t offset = (uint16_t)(
             APP_MIXER_PAYLOAD_HEADER_BYTES + (index * APP_MIXER_TRACK_STRIDE_BYTES));
-        if (message->payload_bytes[offset + 1u] > APP_PARAM_VALUE_MAX ||
-            message->payload_bytes[offset + 2u] > APP_PARAM_VALUE_MAX) {
+        if (message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_VOLUME_OFFSET] >
+                APP_PARAM_VALUE_MAX ||
+            message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_PAN_OFFSET] >
+                APP_PARAM_VALUE_MAX) {
             return APP_CONTROLLER_ERR_RANGE;
         }
     }
@@ -683,9 +903,9 @@ static app_controller_status_t app_controller_handle_state_mixer(
             APP_MIXER_PAYLOAD_HEADER_BYTES + (index * APP_MIXER_TRACK_STRIDE_BYTES));
         app_track_slot_t *slot = &controller->track_bank[index];
         slot->is_used = true;
-        slot->flags = message->payload_bytes[offset];
-        slot->volume_u8 = message->payload_bytes[offset + 1u];
-        slot->pan_u8 = message->payload_bytes[offset + 2u];
+        slot->flags = message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_FLAGS_OFFSET];
+        slot->volume_u8 = message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_VOLUME_OFFSET];
+        slot->pan_u8 = message->payload_bytes[offset + LAYOUT_STATE_MIXER_RECORD_PAN_OFFSET];
     }
 
     app_controller_refresh_lights(controller);
@@ -703,9 +923,9 @@ static app_controller_status_t app_controller_handle_state_qlink(
         return APP_CONTROLLER_ERR_MALFORMED;
     }
 
-    uint8_t qlink_index = message->payload_bytes[0];
-    uint8_t value_u8 = message->payload_bytes[1];
-    uint8_t name_len = message->payload_bytes[2];
+    uint8_t qlink_index = message->payload_bytes[LAYOUT_STATE_QLINK_QLINK_INDEX_OFFSET];
+    uint8_t value_u8 = message->payload_bytes[LAYOUT_STATE_QLINK_VALUE_OFFSET];
+    uint8_t name_len = message->payload_bytes[LAYOUT_STATE_QLINK_NAME_LEN_OFFSET];
 
     if (qlink_index >= APP_QLINK_COUNT_MAX || value_u8 > APP_PARAM_VALUE_MAX) {
         return APP_CONTROLLER_ERR_RANGE;
@@ -784,8 +1004,8 @@ static app_controller_status_t app_controller_on_transport_button(
     }
 
     uint8_t payload[APP_CMD_BUTTON_BYTES_LEN];
-    payload[0] = mpc_btn;
-    payload[1] = pressed ? 1u : 0u;
+    payload[LAYOUT_CMD_PRESS_BUTTON_BUTTON_ID_OFFSET] = mpc_btn;
+    payload[LAYOUT_CMD_PRESS_BUTTON_PRESSED_OFFSET] = pressed ? 1u : 0u;
     return app_controller_send_msg(
         transport,
         MSG_CMD_PRESS_BUTTON,
@@ -815,6 +1035,20 @@ static app_controller_status_t app_controller_on_f_button(
         return APP_CONTROLLER_OK;
     }
 
+    if (controller->active_page == APP_PAGE_SOUND) {
+        if (f_index < APP_SOUND_PAGE_COUNT) {
+            (void)app_pages_sound_set_page(&controller->sound, (app_sound_page_kind_t)f_index);
+        }
+        return APP_CONTROLLER_OK;
+    }
+
+    if (controller->active_page == APP_PAGE_ARRANGE) {
+        if (f_index < APP_ARRANGE_PAGE_COUNT) {
+            (void)app_pages_arrange_set_page(&controller->arrange, (app_arrange_page_t)f_index);
+        }
+        return APP_CONTROLLER_OK;
+    }
+
     uint16_t track_wide = (uint16_t)controller->first_track_index + (uint16_t)f_index;
     if (track_wide > APP_TRACK_INDEX_MAX) {
         return APP_CONTROLLER_ERR_RANGE;
@@ -823,8 +1057,8 @@ static app_controller_status_t app_controller_on_f_button(
 
     if (controller->active_page == APP_PAGE_CLIPS) {
         uint8_t payload[APP_CMD_CLIP_BYTES_LEN];
-        payload[0] = track_index;
-        payload[1] = controller->clip_row_index;
+        payload[LAYOUT_CMD_LAUNCH_CLIP_TRACK_INDEX_OFFSET] = track_index;
+        payload[LAYOUT_CMD_LAUNCH_CLIP_CLIP_ROW_OFFSET] = controller->clip_row_index;
         return app_controller_send_msg(
             transport,
             MSG_CMD_LAUNCH_CLIP,
@@ -841,9 +1075,9 @@ static app_controller_status_t app_controller_on_f_button(
             slot->flags &= (uint8_t)(~APP_TRACK_FLAG_MUTE);
         }
         uint8_t payload[APP_CMD_PARAM_BYTES_LEN];
-        payload[0] = track_index;
-        payload[1] = APP_TRACK_PARAM_MUTE;
-        payload[2] = next_mute ? 1u : 0u;
+        payload[LAYOUT_CMD_TRACK_PARAM_TRACK_INDEX_OFFSET] = track_index;
+        payload[LAYOUT_CMD_TRACK_PARAM_PARAM_ID_OFFSET] = APP_TRACK_PARAM_MUTE;
+        payload[LAYOUT_CMD_TRACK_PARAM_VALUE_OFFSET] = next_mute ? 1u : 0u;
         return app_controller_send_msg(
             transport,
             MSG_CMD_TRACK_PARAM,
@@ -890,9 +1124,9 @@ static app_controller_status_t app_controller_apply_qlink_knob(
     controller->qlinks[qlink_index].is_used = true;
 
     uint8_t payload[APP_CMD_QLINK_BYTES_LEN];
-    payload[0] = qlink_index;
-    payload[1] = (uint8_t)delta;
-    payload[2] = controller->shift_held ? 1u : 0u;
+    payload[LAYOUT_CMD_ROTATE_QLINK_QLINK_INDEX_OFFSET] = qlink_index;
+    payload[LAYOUT_CMD_ROTATE_QLINK_DELTA_OFFSET] = (uint8_t)delta;
+    payload[LAYOUT_CMD_ROTATE_QLINK_FINE_OFFSET] = controller->shift_held ? 1u : 0u;
     return app_controller_send_msg(
         transport,
         MSG_CMD_ROTATE_QLINK,
@@ -949,9 +1183,9 @@ static app_controller_status_t app_controller_apply_track_knob(
 
     slot->is_used = true;
     uint8_t payload[APP_CMD_PARAM_BYTES_LEN];
-    payload[0] = track_index;
-    payload[1] = param_id;
-    payload[2] = next_val;
+    payload[LAYOUT_CMD_TRACK_PARAM_TRACK_INDEX_OFFSET] = track_index;
+    payload[LAYOUT_CMD_TRACK_PARAM_PARAM_ID_OFFSET] = param_id;
+    payload[LAYOUT_CMD_TRACK_PARAM_VALUE_OFFSET] = next_val;
     return app_controller_send_msg(
         transport,
         MSG_CMD_TRACK_PARAM,

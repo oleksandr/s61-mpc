@@ -1,0 +1,270 @@
+# Single source of truth for every message payload layout.
+#
+# `tools/gen_protocol.py` turns this file into `helper/protocol_layouts.h` and
+# `lua/layouts.lua`. Never edit the generated files by hand. `make test` fails
+# when they are stale or when a message id here differs from `helper/protocol.h`
+# or `lua/protocol.lua`.
+#
+# Field types: u8, i8, u16le, u32le. All offsets are in payload bytes, counted
+# from the first byte after the SysEx message type.
+#
+# Tails (after the fixed fields):
+#   opaque   : raw bytes, at most `max`.
+#   text     : `length_field` bytes of text, at most `max`.
+#   records  : `count_field` records of `fields`, at most `max` records.
+#   pstrings : strings that each start with a length byte. `count` is fixed,
+#              or `count_field` gives it. Each string has at most `max` bytes.
+
+[enums.transport_flag]
+PLAYING = 0x01
+RECORDING = 0x02
+OVERDUB = 0x04
+LOOP = 0x08
+METRONOME = 0x10
+
+[enums.track_flag]
+MUTE = 0x01
+SOLO = 0x02
+ARMED = 0x04
+
+[enums.mpc_button]
+PLAY = 0x01
+STOP = 0x02
+RECORD = 0x03
+OVERDUB = 0x04
+UNDO = 0x05
+REDO = 0x06
+LOOP = 0x07
+METRONOME = 0x08
+
+[enums.track_param]
+VOLUME = 0x01
+PAN = 0x02
+MUTE = 0x03
+SOLO = 0x04
+MONITOR = 0x05
+SEND_1 = 0x06
+SEND_2 = 0x07
+SEND_3 = 0x08
+SEND_4 = 0x09
+
+[enums.fx_flag]
+USED = 0x01
+ENABLED = 0x02
+
+[enums.knob_flag]
+USED = 0x01
+BIPOLAR = 0x02
+
+[enums.timeline_flag]
+LOOP = 0x01
+PUNCH = 0x02
+
+[enums.sequence_flag]
+USED = 0x01
+ACTIVE = 0x02
+
+[messages.HELLO]
+id = 0x10
+direction = "both"
+fields = [
+  { name = "protocol_version", type = "u8" },
+  { name = "api_version", type = "u8" },
+  { name = "flags", type = "u8" },
+]
+
+[messages.PING]
+id = 0x11
+direction = "both"
+tail = { kind = "opaque", max = 16 }
+
+[messages.PONG]
+id = 0x12
+direction = "both"
+tail = { kind = "opaque", max = 16 }
+
+[messages.STATE_TRACK]
+id = 0x13
+direction = "mpc_to_helper"
+fields = [
+  { name = "track_index", type = "u8" },
+  { name = "flags", type = "u8" },
+  { name = "volume", type = "u8" },
+  { name = "pan", type = "u8" },
+  { name = "name_len", type = "u8" },
+]
+tail = { kind = "text", length_field = "name_len", max = 32 }
+
+[messages.STATE_TRANSPORT]
+id = 0x14
+direction = "mpc_to_helper"
+fields = [
+  { name = "flags", type = "u8" },
+  { name = "bpm_x100", type = "u16le" },
+  { name = "ticks", type = "u32le" },
+]
+
+[messages.STATE_MIXER]
+id = 0x15
+direction = "mpc_to_helper"
+fields = [
+  { name = "first_track", type = "u8" },
+  { name = "track_count", type = "u8" },
+]
+tail = { kind = "records", count_field = "track_count", max = 8, fields = [
+  { name = "flags", type = "u8" },
+  { name = "volume", type = "u8" },
+  { name = "pan", type = "u8" },
+] }
+
+[messages.STATE_QLINK]
+id = 0x16
+direction = "mpc_to_helper"
+fields = [
+  { name = "qlink_index", type = "u8" },
+  { name = "value", type = "u8" },
+  { name = "name_len", type = "u8" },
+]
+tail = { kind = "text", length_field = "name_len", max = 32 }
+
+[messages.CMD_TRACK_PARAM]
+id = 0x17
+direction = "helper_to_mpc"
+fields = [
+  { name = "track_index", type = "u8" },
+  { name = "param_id", type = "u8" },
+  { name = "value", type = "u8" },
+]
+
+[messages.CMD_LAUNCH_CLIP]
+id = 0x18
+direction = "helper_to_mpc"
+fields = [
+  { name = "track_index", type = "u8" },
+  { name = "clip_row", type = "u8" },
+]
+
+[messages.CMD_PRESS_BUTTON]
+id = 0x19
+direction = "helper_to_mpc"
+fields = [
+  { name = "button_id", type = "u8" },
+  { name = "pressed", type = "u8" },
+]
+
+[messages.CMD_ROTATE_QLINK]
+id = 0x1A
+direction = "helper_to_mpc"
+fields = [
+  { name = "qlink_index", type = "u8" },
+  { name = "delta", type = "i8" },
+  { name = "fine", type = "u8" },
+]
+
+[messages.SETUP_OPTION_SET]
+id = 0x1B
+direction = "both"
+fields = [
+  { name = "option_index", type = "u8" },
+  { name = "value", type = "u8" },
+]
+
+[messages.SETUP_OPTIONS_SYNC]
+id = 0x1C
+direction = "both"
+fields = [
+  { name = "sync_version", type = "u8" },
+  { name = "option_count", type = "u8" },
+]
+tail = { kind = "opaque", max = 20 }
+
+# 0x1D .. 0x1F are retired. Do not reuse them for a different meaning.
+
+[messages.STATE_FX_SLOT]
+id = 0x20
+direction = "mpc_to_helper"
+fields = [
+  { name = "slot_index", type = "u8" },
+  { name = "flags", type = "u8" },
+  { name = "preset_index", type = "u16le" },
+  { name = "preset_count", type = "u16le" },
+  { name = "name_len", type = "u8" },
+]
+tail = { kind = "text", length_field = "name_len", max = 47 }
+
+[messages.STATE_FX_PRESETS]
+id = 0x21
+direction = "mpc_to_helper"
+fields = [
+  { name = "slot_index", type = "u8" },
+]
+tail = { kind = "pstrings", count = 3, max = 47 }
+
+[messages.STATE_LIST]
+id = 0x22
+direction = "mpc_to_helper"
+fields = [
+  { name = "list_kind", type = "u8" },
+  { name = "list_side", type = "u8" },
+  { name = "tab_index", type = "u8" },
+  { name = "total_count", type = "u16le" },
+  { name = "scroll_offset", type = "u16le" },
+  { name = "row_count", type = "u8" },
+]
+tail = { kind = "pstrings", count_field = "row_count", max = 47, count_max = 7 }
+
+[messages.STATE_SOUND_KNOB]
+id = 0x23
+direction = "mpc_to_helper"
+fields = [
+  { name = "knob_index", type = "u8" },
+  { name = "flags", type = "u8" },
+  { name = "bar_permille", type = "u16le" },
+]
+tail = { kind = "pstrings", count = 2, max = 47 }
+
+[messages.STATE_TIMELINE]
+id = 0x24
+direction = "mpc_to_helper"
+fields = [
+  { name = "flags", type = "u8" },
+  { name = "song_length_bars", type = "u16le" },
+  { name = "playhead_bar", type = "u16le" },
+  { name = "loop_start_bar", type = "u16le" },
+  { name = "loop_end_bar", type = "u16le" },
+  { name = "punch_in_bar", type = "u16le" },
+  { name = "punch_out_bar", type = "u16le" },
+]
+
+[messages.STATE_NOTE]
+id = 0x25
+direction = "mpc_to_helper"
+fields = [
+  { name = "pitch", type = "u8" },
+  { name = "position_ticks", type = "u32le" },
+  { name = "length_ticks", type = "u32le" },
+  { name = "velocity", type = "u8" },
+  { name = "note_count", type = "u16le" },
+]
+
+[messages.STATE_SEQUENCE]
+id = 0x26
+direction = "mpc_to_helper"
+fields = [
+  { name = "sequence_index", type = "u8" },
+  { name = "flags", type = "u8" },
+  { name = "bar_count", type = "u16le" },
+  { name = "name_len", type = "u8" },
+]
+tail = { kind = "text", length_field = "name_len", max = 32 }
+
+[messages.STATE_SONG]
+id = 0x27
+direction = "mpc_to_helper"
+fields = [
+  { name = "step_count", type = "u8" },
+]
+tail = { kind = "records", count_field = "step_count", max = 16, fields = [
+  { name = "sequence_index", type = "u8" },
+  { name = "repeat_count", type = "u8" },
+] }

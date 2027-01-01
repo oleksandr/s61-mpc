@@ -10,6 +10,7 @@ local function load_module(short_name, fallback_name)
 end
 
 local protocol = load_module("protocol", "lua.protocol")
+local layouts = load_module("layouts", "lua.layouts")
 local transport_midi = load_module("transport_midi", "lua.transport_midi")
 
 local mpc_adapter = {}
@@ -18,38 +19,38 @@ mpc_adapter.__index = mpc_adapter
 mpc_adapter.API_VERSION = 0x01
 mpc_adapter.HELPER_PORT_INDEX = 0
 mpc_adapter.TIMER_INTERVAL_MS = 40
-mpc_adapter.TRACK_NAME_BYTES_MAX = 32
+mpc_adapter.TRACK_NAME_BYTES_MAX = layouts.STATE_TRACK.text_bytes_max
 mpc_adapter.QLINK_INDEX_MAX = 15
 mpc_adapter.BPM_X100_MAX = 65535
 mpc_adapter.PLAYHEAD_TICKS_MAX = 0xFFFFFFFF
 
 -- Transport state flag bits (MSG_STATE_TRANSPORT byte 0).
-mpc_adapter.FLAG_PLAYING = 0x01
-mpc_adapter.FLAG_RECORDING = 0x02
-mpc_adapter.FLAG_OVERDUB = 0x04
-mpc_adapter.FLAG_LOOP = 0x08
-mpc_adapter.FLAG_METRONOME = 0x10
+mpc_adapter.FLAG_PLAYING = layouts.transport_flag.PLAYING
+mpc_adapter.FLAG_RECORDING = layouts.transport_flag.RECORDING
+mpc_adapter.FLAG_OVERDUB = layouts.transport_flag.OVERDUB
+mpc_adapter.FLAG_LOOP = layouts.transport_flag.LOOP
+mpc_adapter.FLAG_METRONOME = layouts.transport_flag.METRONOME
 
 -- Track state flag bits (MSG_STATE_TRACK byte 1).
-mpc_adapter.TRACK_FLAG_MUTE = 0x01
-mpc_adapter.TRACK_FLAG_SOLO = 0x02
-mpc_adapter.TRACK_FLAG_ARMED = 0x04
+mpc_adapter.TRACK_FLAG_MUTE = layouts.track_flag.MUTE
+mpc_adapter.TRACK_FLAG_SOLO = layouts.track_flag.SOLO
+mpc_adapter.TRACK_FLAG_ARMED = layouts.track_flag.ARMED
 
 -- Button IDs (MSG_CMD_PRESS_BUTTON byte 0).
-mpc_adapter.BTN_PLAY = 0x01
-mpc_adapter.BTN_STOP = 0x02
-mpc_adapter.BTN_RECORD = 0x03
-mpc_adapter.BTN_OVERDUB = 0x04
-mpc_adapter.BTN_UNDO = 0x05
-mpc_adapter.BTN_REDO = 0x06
-mpc_adapter.BTN_LOOP = 0x07
-mpc_adapter.BTN_METRONOME = 0x08
+mpc_adapter.BTN_PLAY = layouts.mpc_button.PLAY
+mpc_adapter.BTN_STOP = layouts.mpc_button.STOP
+mpc_adapter.BTN_RECORD = layouts.mpc_button.RECORD
+mpc_adapter.BTN_OVERDUB = layouts.mpc_button.OVERDUB
+mpc_adapter.BTN_UNDO = layouts.mpc_button.UNDO
+mpc_adapter.BTN_REDO = layouts.mpc_button.REDO
+mpc_adapter.BTN_LOOP = layouts.mpc_button.LOOP
+mpc_adapter.BTN_METRONOME = layouts.mpc_button.METRONOME
 
 -- Track parameter IDs (MSG_CMD_TRACK_PARAM byte 1).
-mpc_adapter.PARAM_VOLUME = 0x01
-mpc_adapter.PARAM_PAN = 0x02
-mpc_adapter.PARAM_MUTE = 0x03
-mpc_adapter.PARAM_SOLO = 0x04
+mpc_adapter.PARAM_VOLUME = layouts.track_param.VOLUME
+mpc_adapter.PARAM_PAN = layouts.track_param.PAN
+mpc_adapter.PARAM_MUTE = layouts.track_param.MUTE
+mpc_adapter.PARAM_SOLO = layouts.track_param.SOLO
 
 assert(mpc_adapter.TRACK_NAME_BYTES_MAX <= 64, "TRACK_NAME_BYTES_MAX out of bound")
 assert(mpc_adapter.QLINK_INDEX_MAX == 15, "QLINK_INDEX_MAX must match 16 Q-Links")

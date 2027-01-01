@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "app/app_controller.h"
+#include "app/app_slots.h"
 
 enum {
     APP_FX_SLOT_COUNT = 4u,

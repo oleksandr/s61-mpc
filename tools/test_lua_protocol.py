@@ -52,9 +52,14 @@ MSG_TYPES: Final[dict[str, int]] = {
     "MSG_CMD_ROTATE_QLINK": 0x1A,
     "MSG_SETUP_OPTION_SET": 0x1B,
     "MSG_SETUP_OPTIONS_SYNC": 0x1C,
-    "MSG_LED_STATE": 0x1D,
-    "MSG_KEY_LIGHTS": 0x1E,
-    "MSG_SCREEN_SLOT": 0x1F,
+    "MSG_STATE_FX_SLOT": 0x20,
+    "MSG_STATE_FX_PRESETS": 0x21,
+    "MSG_STATE_LIST": 0x22,
+    "MSG_STATE_SOUND_KNOB": 0x23,
+    "MSG_STATE_TIMELINE": 0x24,
+    "MSG_STATE_NOTE": 0x25,
+    "MSG_STATE_SEQUENCE": 0x26,
+    "MSG_STATE_SONG": 0x27,
 }
 
 LUA_TEST_HELPERS: Final[str] = """
@@ -431,8 +436,8 @@ def build_reference_vectors() -> list[dict[str, object]]:
         (MSG_TYPES["MSG_STATE_TRACK"], bytes(range(1, 8))),
         (MSG_TYPES["MSG_STATE_TRANSPORT"], bytes(range(1, 9))),
         (MSG_TYPES["MSG_STATE_MIXER"], bytes(range(1, 16))),
-        (MSG_TYPES["MSG_KEY_LIGHTS"], bytes(range(256))),
-        (MSG_TYPES["MSG_SCREEN_SLOT"], bytes((i * 37) & 0xFF for i in range(PAYLOAD_BYTES_MAX))),
+        (MSG_TYPES["MSG_STATE_LIST"], bytes(range(256))),
+        (MSG_TYPES["MSG_STATE_SONG"], bytes((i * 37) & 0xFF for i in range(PAYLOAD_BYTES_MAX))),
     ]
     for length in range(1, 16):
         payload = bytes(((index * 19) ^ 0xA5) & 0xFF for index in range(length))

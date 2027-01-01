@@ -6,6 +6,10 @@
 
 #include "app/app_lights.h"
 #include "app/app_options.h"
+#include "app/app_pages_arrange.h"
+#include "app/app_pages_sound.h"
+#include "app/app_slots.h"
+#include "protocol_layouts.h"
 #include "transport.h"
 
 enum {
@@ -23,40 +27,39 @@ enum {
     APP_KNOB_STEP_FINE = 1u,
     APP_TICKS_PER_BEAT = 960u,
     APP_BEATS_PER_BAR = 4u,
-    APP_SLOT_TEXT_BYTES_MAX = 48u,
 
     /* Transport state flag bits (MSG_STATE_TRANSPORT byte 0). */
-    APP_TRANSPORT_FLAG_PLAYING = 0x01u,
-    APP_TRANSPORT_FLAG_RECORDING = 0x02u,
-    APP_TRANSPORT_FLAG_OVERDUB = 0x04u,
-    APP_TRANSPORT_FLAG_LOOP = 0x08u,
-    APP_TRANSPORT_FLAG_METRONOME = 0x10u,
+    APP_TRANSPORT_FLAG_PLAYING = LAYOUT_TRANSPORT_FLAG_PLAYING,
+    APP_TRANSPORT_FLAG_RECORDING = LAYOUT_TRANSPORT_FLAG_RECORDING,
+    APP_TRANSPORT_FLAG_OVERDUB = LAYOUT_TRANSPORT_FLAG_OVERDUB,
+    APP_TRANSPORT_FLAG_LOOP = LAYOUT_TRANSPORT_FLAG_LOOP,
+    APP_TRANSPORT_FLAG_METRONOME = LAYOUT_TRANSPORT_FLAG_METRONOME,
 
     /* Track state flag bits (MSG_STATE_TRACK / MSG_STATE_MIXER). */
-    APP_TRACK_FLAG_MUTE = 0x01u,
-    APP_TRACK_FLAG_SOLO = 0x02u,
-    APP_TRACK_FLAG_ARMED = 0x04u,
+    APP_TRACK_FLAG_MUTE = LAYOUT_TRACK_FLAG_MUTE,
+    APP_TRACK_FLAG_SOLO = LAYOUT_TRACK_FLAG_SOLO,
+    APP_TRACK_FLAG_ARMED = LAYOUT_TRACK_FLAG_ARMED,
 
     /* MPC command button IDs (MSG_CMD_PRESS_BUTTON byte 0). */
-    APP_MPC_BTN_PLAY = 0x01u,
-    APP_MPC_BTN_STOP = 0x02u,
-    APP_MPC_BTN_RECORD = 0x03u,
-    APP_MPC_BTN_OVERDUB = 0x04u,
-    APP_MPC_BTN_UNDO = 0x05u,
-    APP_MPC_BTN_REDO = 0x06u,
-    APP_MPC_BTN_LOOP = 0x07u,
-    APP_MPC_BTN_METRONOME = 0x08u,
+    APP_MPC_BTN_PLAY = LAYOUT_MPC_BUTTON_PLAY,
+    APP_MPC_BTN_STOP = LAYOUT_MPC_BUTTON_STOP,
+    APP_MPC_BTN_RECORD = LAYOUT_MPC_BUTTON_RECORD,
+    APP_MPC_BTN_OVERDUB = LAYOUT_MPC_BUTTON_OVERDUB,
+    APP_MPC_BTN_UNDO = LAYOUT_MPC_BUTTON_UNDO,
+    APP_MPC_BTN_REDO = LAYOUT_MPC_BUTTON_REDO,
+    APP_MPC_BTN_LOOP = LAYOUT_MPC_BUTTON_LOOP,
+    APP_MPC_BTN_METRONOME = LAYOUT_MPC_BUTTON_METRONOME,
 
     /* Track parameter IDs (MSG_CMD_TRACK_PARAM byte 1). */
-    APP_TRACK_PARAM_VOLUME = 0x01u,
-    APP_TRACK_PARAM_PAN = 0x02u,
-    APP_TRACK_PARAM_MUTE = 0x03u,
-    APP_TRACK_PARAM_SOLO = 0x04u,
-    APP_TRACK_PARAM_MONITOR = 0x05u,
-    APP_TRACK_PARAM_SEND_1 = 0x06u,
-    APP_TRACK_PARAM_SEND_2 = 0x07u,
-    APP_TRACK_PARAM_SEND_3 = 0x08u,
-    APP_TRACK_PARAM_SEND_4 = 0x09u
+    APP_TRACK_PARAM_VOLUME = LAYOUT_TRACK_PARAM_VOLUME,
+    APP_TRACK_PARAM_PAN = LAYOUT_TRACK_PARAM_PAN,
+    APP_TRACK_PARAM_MUTE = LAYOUT_TRACK_PARAM_MUTE,
+    APP_TRACK_PARAM_SOLO = LAYOUT_TRACK_PARAM_SOLO,
+    APP_TRACK_PARAM_MONITOR = LAYOUT_TRACK_PARAM_MONITOR,
+    APP_TRACK_PARAM_SEND_1 = LAYOUT_TRACK_PARAM_SEND_1,
+    APP_TRACK_PARAM_SEND_2 = LAYOUT_TRACK_PARAM_SEND_2,
+    APP_TRACK_PARAM_SEND_3 = LAYOUT_TRACK_PARAM_SEND_3,
+    APP_TRACK_PARAM_SEND_4 = LAYOUT_TRACK_PARAM_SEND_4
 };
 
 typedef enum {
@@ -73,8 +76,15 @@ typedef enum {
     APP_PAGE_QLINKS = 2u,
     APP_PAGE_CLIPS = 3u,
     APP_PAGE_SETUP = 4u,
-    APP_PAGE_COUNT = 5u
+    APP_PAGE_SOUND = 5u,
+    APP_PAGE_ARRANGE = 6u,
+    APP_PAGE_COUNT = 7u
 } app_page_t;
+
+/* Pages that have their own physical page button and LED. */
+enum {
+    APP_PAGE_BUTTON_COUNT = 5u
+};
 
 typedef enum {
     APP_MIXER_ROW_VOLUME = 0u,
@@ -178,9 +188,10 @@ typedef struct {
     app_options_t options;
     app_setup_nav_t setup_nav;
     app_lights_t lights;
-} app_controller_t;
 
-typedef void (*app_slot_sink_fn)(void *ctx, uint16_t slot, const char *text);
+    app_pages_sound_t sound;
+    app_pages_arrange_t arrange;
+} app_controller_t;
 
 void app_controller_init(
     app_controller_t *controller,

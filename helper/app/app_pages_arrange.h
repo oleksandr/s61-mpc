@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "app/app_controller.h"
+#include "app/app_slots.h"
 
 enum {
     APP_SEQUENCE_VISIBLE_MAX = 16u,
@@ -144,6 +144,9 @@ app_arrange_status_t app_pages_arrange_add_song_step(
     app_pages_arrange_t *state,
     uint8_t sequence_index,
     uint8_t repeat_count);
+
+/* Removes every song step and selects step 0. */
+void app_pages_arrange_clear_song(app_pages_arrange_t *state);
 
 app_arrange_status_t app_pages_arrange_set_song_step_repeats(
     app_pages_arrange_t *state,

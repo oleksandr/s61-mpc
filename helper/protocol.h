@@ -60,9 +60,15 @@ typedef enum {
     MSG_CMD_ROTATE_QLINK = 0x1Au,
     MSG_SETUP_OPTION_SET = 0x1Bu,
     MSG_SETUP_OPTIONS_SYNC = 0x1Cu,
-    MSG_LED_STATE = 0x1Du,
-    MSG_KEY_LIGHTS = 0x1Eu,
-    MSG_SCREEN_SLOT = 0x1Fu
+    /* 0x1D..0x1F are retired. Never reuse them for another meaning. */
+    MSG_STATE_FX_SLOT = 0x20u,
+    MSG_STATE_FX_PRESETS = 0x21u,
+    MSG_STATE_LIST = 0x22u,
+    MSG_STATE_SOUND_KNOB = 0x23u,
+    MSG_STATE_TIMELINE = 0x24u,
+    MSG_STATE_NOTE = 0x25u,
+    MSG_STATE_SEQUENCE = 0x26u,
+    MSG_STATE_SONG = 0x27u
 } protocol_message_type_t;
 
 size_t protocol_packed_bytes_len(size_t payload_bytes_len);

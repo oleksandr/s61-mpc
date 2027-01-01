@@ -107,6 +107,17 @@ static void test_handshake_and_ping_pong(void)
     s61_assert(ctrl.handshake_done);
     s61_assert(ctrl.peer_api_version == 0x01u);
 
+    /* The handshake answers with the helper's options so the MPC script can mirror them. */
+    transport_message_t sync;
+    s61_assert(transport_recv(&mpc_side, &sync) == TRANSPORT_STATUS_OK);
+    s61_assert(sync.message_type == MSG_SETUP_OPTIONS_SYNC);
+    app_options_t mirrored;
+    app_options_init(&mirrored);
+    s61_assert(
+        app_options_decode_sync(&mirrored, sync.payload_bytes, sync.payload_bytes_len) ==
+        APP_OPTIONS_OK);
+    s61_assert(memcmp(mirrored.values, ctrl.options.values, APP_OPTION_COUNT_MAX) == 0);
+    s61_assert(transport_recv(&mpc_side, &sync) == TRANSPORT_STATUS_EMPTY);
     /* PING -> PONG echo over transport_mem_pair_t. */
     transport_message_t ping = {MSG_PING, 4u, {0xDEu, 0xADu, 0xBEu, 0xEFu}};
     test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &ping, APP_CONTROLLER_OK);
@@ -426,6 +437,144 @@ static void test_render_slots(void)
     s61_assert(strcmp(g_capture.slots[S_OPTION_VALUE + 0u], "1") == 0);
 }
 
+static void test_options_sync_and_sound_feed(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    /* Inbound MSG_SETUP_OPTIONS_SYNC updates options and rejects out-of-range. */
+    app_options_t desired;
+    app_options_init(&desired);
+    s61_assert(app_options_set(&desired, APP_OPTION_FIRST_PAGE, 2u) == APP_OPTIONS_OK);
+    transport_message_t sync_msg = {MSG_SETUP_OPTIONS_SYNC, 0u, {0u}};
+    s61_assert(
+        app_options_encode_sync(
+            &desired, sync_msg.payload_bytes, sizeof(sync_msg.payload_bytes),
+            &sync_msg.payload_bytes_len) == APP_OPTIONS_OK);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &sync_msg, APP_CONTROLLER_OK);
+    s61_assert(app_options_get(&ctrl.options, APP_OPTION_FIRST_PAGE) == 2u);
+
+    sync_msg.payload_bytes[2] = 99u;
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &sync_msg, APP_CONTROLLER_ERR_RANGE);
+    s61_assert(app_options_get(&ctrl.options, APP_OPTION_FIRST_PAGE) == 2u);
+
+    /* Sound page feeds: FX slot, presets, list, and knob. */
+    transport_message_t fx = {MSG_STATE_FX_SLOT, 12u, {0u}};
+    fx.payload_bytes[LAYOUT_STATE_FX_SLOT_SLOT_INDEX_OFFSET] = 1u;
+    fx.payload_bytes[LAYOUT_STATE_FX_SLOT_FLAGS_OFFSET] = LAYOUT_FX_FLAG_ENABLED;
+    test_put_u16_le(&fx.payload_bytes[LAYOUT_STATE_FX_SLOT_PRESET_INDEX_OFFSET], 2u);
+    test_put_u16_le(&fx.payload_bytes[LAYOUT_STATE_FX_SLOT_PRESET_COUNT_OFFSET], 5u);
+    fx.payload_bytes[LAYOUT_STATE_FX_SLOT_NAME_LEN_OFFSET] = 5u;
+    (void)memcpy(&fx.payload_bytes[LAYOUT_STATE_FX_SLOT_HEADER_BYTES], "Delay", 5u);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &fx, APP_CONTROLLER_OK);
+    s61_assert(strcmp(ctrl.sound.fx_slots[1].effect_name, "Delay") == 0);
+
+    transport_message_t presets = {MSG_STATE_FX_PRESETS, 10u, {1u, 2u, 'P', '1', 2u, 'P', '2', 2u, 'P', '3'}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &presets, APP_CONTROLLER_OK);
+    s61_assert(strcmp(ctrl.sound.fx_slots[1].preset_labels[1], "P2") == 0);
+
+    transport_message_t list = {MSG_STATE_LIST, 14u, {0u}};
+    list.payload_bytes[LAYOUT_STATE_LIST_LIST_KIND_OFFSET] = APP_LIST_KIND_PLUGINS;
+    list.payload_bytes[LAYOUT_STATE_LIST_LIST_SIDE_OFFSET] = APP_LIST_SIDE_LEFT;
+    list.payload_bytes[LAYOUT_STATE_LIST_TAB_INDEX_OFFSET] = 1u;
+    test_put_u16_le(&list.payload_bytes[LAYOUT_STATE_LIST_TOTAL_COUNT_OFFSET], 10u);
+    test_put_u16_le(&list.payload_bytes[LAYOUT_STATE_LIST_SCROLL_OFFSET_OFFSET], 0u);
+    list.payload_bytes[LAYOUT_STATE_LIST_ROW_COUNT_OFFSET] = 2u;
+    list.payload_bytes[8] = 2u;
+    list.payload_bytes[9] = 'A';
+    list.payload_bytes[10] = '1';
+    list.payload_bytes[11] = 2u;
+    list.payload_bytes[12] = 'B';
+    list.payload_bytes[13] = '2';
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &list, APP_CONTROLLER_OK);
+    s61_assert(ctrl.sound.list.kind == APP_LIST_KIND_PLUGINS);
+
+    transport_message_t knob = {MSG_STATE_SOUND_KNOB, 11u, {0u}};
+    knob.payload_bytes[LAYOUT_STATE_SOUND_KNOB_KNOB_INDEX_OFFSET] = 0u;
+    knob.payload_bytes[LAYOUT_STATE_SOUND_KNOB_FLAGS_OFFSET] = LAYOUT_KNOB_FLAG_BIPOLAR;
+    test_put_u16_le(&knob.payload_bytes[LAYOUT_STATE_SOUND_KNOB_BAR_PERMILLE_OFFSET], 500u);
+    knob.payload_bytes[4] = 3u;
+    (void)memcpy(&knob.payload_bytes[5], "Cut", 3u);
+    knob.payload_bytes[8] = 2u;
+    (void)memcpy(&knob.payload_bytes[9], "50", 2u);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &knob, APP_CONTROLLER_OK);
+    s61_assert(strcmp(ctrl.sound.knobs[0].name, "Cut") == 0);
+
+    /* Shift + Track switches to Sound page; F2 -> list, encoder scrolls. */
+    s61_assert(app_controller_on_button(&ctrl, APP_BTN_SHIFT, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(app_controller_on_button(&ctrl, APP_BTN_PAGE_TRACK, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.active_page == APP_PAGE_SOUND);
+    s61_assert(app_controller_on_button(&ctrl, APP_BTN_F2, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(app_controller_on_encoder(&ctrl, 1, false, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.sound.list.left_cursor_row == 1u);
+
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "plugins") == 0);
+}
+
+static void test_arrange_feed_and_navigation(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    transport_message_t tl = {MSG_STATE_TIMELINE, LAYOUT_STATE_TIMELINE_BYTES_MAX, {0u}};
+    tl.payload_bytes[LAYOUT_STATE_TIMELINE_FLAGS_OFFSET] = LAYOUT_TIMELINE_FLAG_LOOP;
+    test_put_u16_le(&tl.payload_bytes[LAYOUT_STATE_TIMELINE_SONG_LENGTH_BARS_OFFSET], 32u);
+    test_put_u16_le(&tl.payload_bytes[LAYOUT_STATE_TIMELINE_PLAYHEAD_BAR_OFFSET], 8u);
+    test_put_u16_le(&tl.payload_bytes[LAYOUT_STATE_TIMELINE_LOOP_START_BAR_OFFSET], 4u);
+    test_put_u16_le(&tl.payload_bytes[LAYOUT_STATE_TIMELINE_LOOP_END_BAR_OFFSET], 12u);
+    test_put_u16_le(&tl.payload_bytes[LAYOUT_STATE_TIMELINE_PUNCH_IN_BAR_OFFSET], 1u);
+    test_put_u16_le(&tl.payload_bytes[LAYOUT_STATE_TIMELINE_PUNCH_OUT_BAR_OFFSET], 8u);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &tl, APP_CONTROLLER_OK);
+    s61_assert(ctrl.arrange.timeline.song_length_bars == 32u);
+
+    transport_message_t note = {MSG_STATE_NOTE, LAYOUT_STATE_NOTE_BYTES_MAX, {0u}};
+    note.payload_bytes[LAYOUT_STATE_NOTE_PITCH_OFFSET] = 64u;
+    test_put_u32_le(&note.payload_bytes[LAYOUT_STATE_NOTE_POSITION_TICKS_OFFSET], 960u);
+    test_put_u32_le(&note.payload_bytes[LAYOUT_STATE_NOTE_LENGTH_TICKS_OFFSET], 480u);
+    note.payload_bytes[LAYOUT_STATE_NOTE_VELOCITY_OFFSET] = 110u;
+    test_put_u16_le(&note.payload_bytes[LAYOUT_STATE_NOTE_NOTE_COUNT_OFFSET], 12u);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &note, APP_CONTROLLER_OK);
+    s61_assert(ctrl.arrange.notes.selected_pitch == 64u);
+
+    transport_message_t seq = {MSG_STATE_SEQUENCE, 9u, {0u}};
+    seq.payload_bytes[LAYOUT_STATE_SEQUENCE_SEQUENCE_INDEX_OFFSET] = 0u;
+    seq.payload_bytes[LAYOUT_STATE_SEQUENCE_FLAGS_OFFSET] =
+        (uint8_t)(LAYOUT_SEQUENCE_FLAG_USED | LAYOUT_SEQUENCE_FLAG_ACTIVE);
+    test_put_u16_le(&seq.payload_bytes[LAYOUT_STATE_SEQUENCE_BAR_COUNT_OFFSET], 8u);
+    seq.payload_bytes[LAYOUT_STATE_SEQUENCE_NAME_LEN_OFFSET] = 4u;
+    (void)memcpy(&seq.payload_bytes[LAYOUT_STATE_SEQUENCE_HEADER_BYTES], "Main", 4u);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &seq, APP_CONTROLLER_OK);
+    s61_assert(strcmp(ctrl.arrange.sequences[0].name, "Main") == 0);
+
+    transport_message_t song = {MSG_STATE_SONG, 5u, {2u, 0u, 4u, 1u, 2u}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &song, APP_CONTROLLER_OK);
+    s61_assert(ctrl.arrange.song_step_count == 2u);
+
+    /* Shift + Clips switches to Arrange page; F4 -> song, encoder moves step. */
+    s61_assert(app_controller_on_button(&ctrl, APP_BTN_SHIFT, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(app_controller_on_button(&ctrl, APP_BTN_PAGE_CLIPS, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.active_page == APP_PAGE_ARRANGE);
+    s61_assert(app_controller_on_button(&ctrl, APP_BTN_F4, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(app_controller_on_encoder(&ctrl, 1, false, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.arrange.selected_song_step_index == 1u);
+
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "song") == 0);
+}
+
 int main(void)
 {
     test_handshake_and_ping_pong();
@@ -435,7 +584,9 @@ int main(void)
     test_knobs_coarse_and_fine();
     test_encoder_and_setup_mutation();
     test_render_slots();
+    test_options_sync_and_sound_feed();
+    test_arrange_feed_and_navigation();
 
-    (void)printf("test_app_controller: all 7 test suites passed\n");
+    (void)printf("test_app_controller: all 9 test suites passed\n");
     return 0;
 }

@@ -101,6 +101,7 @@ HELPER_SOURCES: Final[tuple[str, ...]] = (
     "app/app_controller.c",
     "app/app_pages_sound.c",
     "app/app_pages_arrange.c",
+    "app/app_feed.c",
     "app/app_daemon.c",
 )
 
@@ -130,7 +131,7 @@ ELF_MACHINE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Machine:\s+(.+?)\s*$",
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
 invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
 invariant(TIGER_TEST_TIMEOUT_SECONDS > 0, "TIGER_TEST_TIMEOUT_SECONDS must be positive")
-invariant(len(HELPER_SOURCES) == 22, "HELPER_SOURCES count mismatch")
+invariant(len(HELPER_SOURCES) == 23, "HELPER_SOURCES count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +202,9 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         primary_source="helper/app/test_app_controller.c",
         extra_sources=(
             "helper/app/app_controller.c",
+            "helper/app/app_feed.c",
+            "helper/app/app_pages_sound.c",
+            "helper/app/app_pages_arrange.c",
             "helper/app/app_options.c",
             "helper/app/app_lights.c",
             "helper/protocol.c",
@@ -235,6 +239,9 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         extra_sources=(
             "helper/app/app_daemon.c",
             "helper/app/app_controller.c",
+            "helper/app/app_feed.c",
+            "helper/app/app_pages_sound.c",
+            "helper/app/app_pages_arrange.c",
             "helper/app/app_options.c",
             "helper/app/app_lights.c",
             "helper/protocol.c",
@@ -254,6 +261,9 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
             "helper/app/app_options.c",
             "helper/app/app_lights.c",
             "helper/app/app_controller.c",
+            "helper/app/app_feed.c",
+            "helper/app/app_pages_sound.c",
+            "helper/app/app_pages_arrange.c",
         ),
         extra_cflags=(),
         link_flags=(),
@@ -738,6 +748,12 @@ def run_tiger_tests(*, repo_root: Path, verbose: bool) -> None:
                 verbose=verbose,
             )
 
+    _run_tiger_python_step(
+        label="tools/gen_protocol.py --check",
+        argv=[sys.executable, str(repo_root / "tools" / "gen_protocol.py"), "--check"],
+        repo_root=repo_root,
+        verbose=verbose,
+    )
     _run_tiger_python_step(
         label="tools/test_lua_protocol.py",
         argv=[sys.executable, str(repo_root / "tools" / "test_lua_protocol.py")],

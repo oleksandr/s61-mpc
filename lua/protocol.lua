@@ -45,9 +45,15 @@ protocol.MSG_CMD_PRESS_BUTTON = 0x19
 protocol.MSG_CMD_ROTATE_QLINK = 0x1A
 protocol.MSG_SETUP_OPTION_SET = 0x1B
 protocol.MSG_SETUP_OPTIONS_SYNC = 0x1C
-protocol.MSG_LED_STATE = 0x1D
-protocol.MSG_KEY_LIGHTS = 0x1E
-protocol.MSG_SCREEN_SLOT = 0x1F
+-- 0x1D..0x1F are retired. Never reuse them for another meaning.
+protocol.MSG_STATE_FX_SLOT = 0x20
+protocol.MSG_STATE_FX_PRESETS = 0x21
+protocol.MSG_STATE_LIST = 0x22
+protocol.MSG_STATE_SOUND_KNOB = 0x23
+protocol.MSG_STATE_TIMELINE = 0x24
+protocol.MSG_STATE_NOTE = 0x25
+protocol.MSG_STATE_SEQUENCE = 0x26
+protocol.MSG_STATE_SONG = 0x27
 
 -- Operational error codes.
 protocol.ERR_BAD_TYPE = "bad_type"

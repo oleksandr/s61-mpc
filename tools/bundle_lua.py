@@ -55,6 +55,7 @@ VERSION_VALUE_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}
 
 BUNDLE_MODULES: Final[tuple[tuple[str, str], ...]] = (
     ("protocol", "protocol.lua"),
+    ("layouts", "layouts.lua"),
     ("transport_midi", "transport_midi.lua"),
     ("mpc_adapter", "mpc_adapter.lua"),
 )
@@ -109,9 +110,11 @@ assert(type(bundle) == "table", "bundle must return a table")
 assert(type(setup) == "table" and type(setup.version) == "string" and #setup.version > 0,
     "missing setup.version")
 assert(type(bundle.protocol) == "table", "missing bundle.protocol")
+assert(type(bundle.layouts) == "table", "missing bundle.layouts")
 assert(type(bundle.transport_midi) == "table", "missing bundle.transport_midi")
 assert(type(bundle.mpc_adapter) == "table", "missing bundle.mpc_adapter")
 assert(require("protocol") == bundle.protocol, "preload protocol mismatch")
+assert(require("layouts") == bundle.layouts, "preload layouts mismatch")
 assert(require("transport_midi") == bundle.transport_midi, "preload transport_midi mismatch")
 assert(require("mpc_adapter") == bundle.mpc_adapter, "preload mpc_adapter mismatch")
 assert(type(OnLoad) == "function" and type(kompleteKontrolS61Controls.OnLoad) == "function",
@@ -153,7 +156,7 @@ print("BUNDLE_LUA_CHECK_OK")
 invariant(SOURCE_BYTES_MAX > 0, "SOURCE_BYTES_MAX must be positive")
 invariant(BUNDLE_BYTES_MAX >= SOURCE_BYTES_MAX, "BUNDLE_BYTES_MAX too small")
 invariant(LUA_CHECK_TIMEOUT_SECONDS > 0, "LUA_CHECK_TIMEOUT_SECONDS must be positive")
-invariant(len(BUNDLE_MODULES) == 3, "BUNDLE_MODULES must contain 3 modules")
+invariant(len(BUNDLE_MODULES) == 4, "BUNDLE_MODULES must contain 4 modules")
 
 
 @dataclass(frozen=True, slots=True)

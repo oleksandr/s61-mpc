@@ -139,13 +139,13 @@ static void test_small_and_max_payloads(void)
     for (size_t byte_index = 0u; byte_index < 256u; byte_index++) {
         payload[byte_index] = (uint8_t)byte_index;
     }
-    assert_roundtrip_payload(MSG_SCREEN_SLOT, payload, 256u);
+    assert_roundtrip_payload(MSG_STATE_LIST, payload, 256u);
 
     for (size_t byte_index = 0u; byte_index < PROTOCOL_PAYLOAD_BYTES_MAX; byte_index++) {
         payload[byte_index] = (uint8_t)((byte_index * 3u + 0xA0u) & 0xFFu);
     }
     s61_assert(protocol_packed_bytes_len(PROTOCOL_PAYLOAD_BYTES_MAX) == PROTOCOL_PACKED_BYTES_MAX);
-    assert_roundtrip_payload(MSG_KEY_LIGHTS, payload, PROTOCOL_PAYLOAD_BYTES_MAX);
+    assert_roundtrip_payload(MSG_STATE_SONG, payload, PROTOCOL_PAYLOAD_BYTES_MAX);
 }
 
 static void test_all_message_types(void)
@@ -154,7 +154,9 @@ static void test_all_message_types(void)
         0x00u, MSG_HELLO, MSG_PING, MSG_PONG, MSG_STATE_TRACK, MSG_STATE_TRANSPORT,
         MSG_STATE_MIXER, MSG_STATE_QLINK, MSG_CMD_TRACK_PARAM, MSG_CMD_LAUNCH_CLIP,
         MSG_CMD_PRESS_BUTTON, MSG_CMD_ROTATE_QLINK, MSG_SETUP_OPTION_SET,
-        MSG_SETUP_OPTIONS_SYNC, MSG_LED_STATE, MSG_KEY_LIGHTS, MSG_SCREEN_SLOT, 0x7Fu
+        MSG_SETUP_OPTIONS_SYNC, MSG_STATE_FX_SLOT, MSG_STATE_FX_PRESETS, MSG_STATE_LIST,
+        MSG_STATE_SOUND_KNOB, MSG_STATE_TIMELINE, MSG_STATE_NOTE, MSG_STATE_SEQUENCE,
+        MSG_STATE_SONG, 0x7Fu
     };
     const uint8_t sample[3] = {0x00u, 0x80u, 0xFFu};
 

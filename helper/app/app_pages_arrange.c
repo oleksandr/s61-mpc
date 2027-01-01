@@ -352,6 +352,19 @@ app_arrange_status_t app_pages_arrange_add_song_step(
     return APP_ARRANGE_OK;
 }
 
+void app_pages_arrange_clear_song(app_pages_arrange_t *state)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->song_step_count <= APP_SONG_STEP_MAX);
+
+    (void)memset(state->song_steps, 0, sizeof(state->song_steps));
+    state->song_step_count = 0u;
+    state->selected_song_step_index = 0u;
+
+    s61_assert(state->song_step_count == 0u);
+    s61_assert(!state->song_steps[0].is_used);
+}
+
 app_arrange_status_t app_pages_arrange_set_song_step_repeats(
     app_pages_arrange_t *state,
     uint8_t step_index,
