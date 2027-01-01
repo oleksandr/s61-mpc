@@ -21,6 +21,7 @@ LUA_DIR: Final[Path] = REPO_ROOT / "lua"
 C_PROTOCOL_HEADER: Final[Path] = REPO_ROOT / "helper" / "protocol.h"
 LUA_FILES: Final[tuple[Path, ...]] = (
     LUA_DIR / "protocol.lua",
+    LUA_DIR / "layouts.lua",
     LUA_DIR / "transport_midi.lua",
     LUA_DIR / "mpc_adapter.lua",
     REPO_ROOT / "kompleteKontrolS61.lua",
@@ -287,6 +288,23 @@ assert(tr2:handle_sysex(assert(protocol.sysex_encode(
     protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_MUTE, 1)
 ))))
 assert(mock_track0.Mute.value == true, "track mute set failed")
+assert(tr2:handle_sysex(assert(protocol.sysex_encode(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_VOLUME, 127)
+))))
+assert(math.abs(mock_track0.Volume.value - 1.0) < 0.001, "track volume set failed")
+assert(tr2:handle_sysex(assert(protocol.sysex_encode(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_PAN, 0)
+))))
+assert(math.abs(mock_track0.Pan.value - 0.0) < 0.001, "track pan set failed")
+assert(tr2:handle_sysex(assert(protocol.sysex_encode(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_SOLO, 1)
+))))
+assert(mock_track0.Solo.value == true, "track solo set failed")
+-- Negative space: button release is ignored, out-of-range track/qlink returns false.
+assert(adapter:handle_message(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_PLAY, 0)))
+assert(not adapter:handle_message(protocol.MSG_CMD_TRACK_PARAM, string.char(99, mpc_adapter.PARAM_VOLUME, 64)))
+assert(not adapter:handle_message(protocol.MSG_CMD_ROTATE_QLINK, string.char(16, 1, 0)))
+assert(not adapter:handle_message(0x7F, ""))
 
 assert(tr2:handle_sysex(assert(protocol.sysex_encode(
     protocol.MSG_CMD_ROTATE_QLINK, string.char(2, 253, 1)
@@ -544,10 +562,37 @@ def build_lua_test_script(vectors_lua: str) -> str:
     )
 
 
+def check_layouts_alignment() -> None:
+    """Verify every constant in helper/protocol_layouts.h matches lua/layouts.lua."""
+    c_header = (REPO_ROOT / "helper" / "protocol_layouts.h").read_text(encoding="utf-8")
+    c_consts = {
+        name: int(val)
+        for name, val in re.findall(r"\bLAYOUT_([A-Z0-9_]+)\s*=\s*(\d+)u\b", c_header)
+    }
+    invariant(len(c_consts) >= 100, "expected >= 100 generated layout constants")
+    lua_text = (LUA_DIR / "layouts.lua").read_text(encoding="utf-8")
+    lua_consts: dict[str, int] = {}
+    current_table: str | None = None
+    for line in lua_text.splitlines():
+        m_tbl = re.match(r"^layouts\.([A-Za-z0-9_]+)\s*=\s*\{", line)
+        if m_tbl:
+            current_table = m_tbl.group(1).upper()
+            continue
+        if line.strip() == "}":
+            current_table = None
+            continue
+        if current_table is not None:
+            m_kv = re.match(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\d+),", line)
+            if m_kv:
+                lua_consts[f"{current_table}_{m_kv.group(1).upper()}"] = int(m_kv.group(2))
+    invariant(c_consts == lua_consts, "C protocol_layouts.h and lua/layouts.lua diverged")
+
+
 def test_tigerstyle_static_audit() -> None:
     """Verify TigerStyle formatting, C enum alignment, and MPC OS 3.11 constraints."""
     check_lua_tigerstyle_rules()
     check_c_header_alignment()
+    check_layouts_alignment()
 
 
 def test_lua_protocol_and_adapter() -> None:
@@ -579,6 +624,7 @@ def test_lua_protocol_and_adapter() -> None:
 def main() -> int:
     """Entry point for direct CLI execution."""
     c_aligned = check_c_header_alignment()
+    check_layouts_alignment()
     check_lua_tigerstyle_rules()
     test_lua_protocol_and_adapter()
     meta = {
