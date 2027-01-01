@@ -94,48 +94,61 @@ S61_STATIC_ASSERT(
     "DISPLAY_MESSAGE_MAX must hold an uncompressed screen");
 
 // ---------------------------------------------------------------- state
-typedef struct { int x0, y0, x1, y1; } Rect;
+typedef screens_rect_t Rect;
+#define DIRTY_MAX SCREENS_DIRTY_MAX
+S61_STATIC_ASSERT(DIRTY_MAX > 0, "DIRTY_MAX must allow at least one dirty rect");
 
-static char slots[SLOT_COUNT][SLOT_SIZE];
-static const char *model_name = "S61";
+static screens_state_t default_state;
+static screens_state_t *active_state = &default_state;
 
-void screens_model(const char *name) {
-    s61_assert(name != NULL);
-    model_name = name;
+static const char *active_model_name(void) {
+    s61_assert(active_state != NULL);
+    return active_state->model_name != NULL ? active_state->model_name : "S61";
 }
 
-static uint32_t canvas[SCREEN_H][CANVAS_W];
-static uint32_t window[SCREEN_H][CANVAS_W];   /* the copy of the MPC's window */
-#define DIRTY_MAX 32
-S61_STATIC_ASSERT(DIRTY_MAX > 0, "DIRTY_MAX must allow at least one dirty rect");
-static Rect dirty[DIRTY_MAX];
-static int dirty_count;
-static Rect clip;            /* drawing outside it does nothing */
+#define dirty (active_state->dirty_rects)
+#define dirty_count (active_state->dirty_rect_count)
+
+void screens_state_init(screens_state_t *state) {
+    s61_assert(state != NULL);
+    memset(state, 0, sizeof *state);
+    state->model_name = "S61";
+}
+
+void screens_state_model(screens_state_t *state, const char *name) {
+    s61_assert(state != NULL);
+    s61_assert(name != NULL);
+    state->model_name = name;
+}
+
+void screens_model(const char *name) {
+    screens_state_model(&default_state, name);
+}
 
 static const char *text_of(int slot) {
     s61_assert(slot >= 0);
     s61_assert(slot < SLOT_COUNT);
-    return slots[slot];
+    return active_state->slots[slot];
 }
 static int number_of(int slot) {
     s61_assert(slot >= 0);
     s61_assert(slot < SLOT_COUNT);
-    return atoi(slots[slot]);
+    return atoi(active_state->slots[slot]);
 }
 static int is_set(int slot) {
     s61_assert(slot >= 0);
     s61_assert(slot < SLOT_COUNT);
-    return slots[slot][0] != 0;
+    return active_state->slots[slot][0] != 0;
 }
 static int flag(int track, char letter) {
     s61_assert(track >= 0);
     s61_assert(track < COLUMNS);
     s61_assert(letter != '\0');
-    return strchr(slots[S_TRACK_FLAGS + track], letter) != NULL;
+    return strchr(active_state->slots[S_TRACK_FLAGS + track], letter) != NULL;
 }
 static int page_is(const char *name) {
     s61_assert(name != NULL);
-    return strcmp(slots[S_PAGE], name) == 0;
+    return strcmp(active_state->slots[S_PAGE], name) == 0;
 }
 static int is_list(void) {
     return page_is("fxlist") || page_is("plugins") || page_is("keygroups") || page_is("kits");
@@ -192,16 +205,17 @@ static int velocity_color(int v) {
 
 // ---------------------------------------------------------------- drawing
 static void fill(int x, int y, int w, int h, int color) {
-    s61_assert(clip.x0 >= 0);
-    s61_assert(clip.x1 <= CANVAS_W);
-    s61_assert(clip.y0 >= 0);
-    s61_assert(clip.y1 <= SCREEN_H);
-    int x1 = x + w < clip.x1 ? x + w : clip.x1;
-    int y1 = y + h < clip.y1 ? y + h : clip.y1;
-    if (x < clip.x0) x = clip.x0;
-    if (y < clip.y0) y = clip.y0;
+    const Rect c = active_state->clip;
+    s61_assert(c.x0 >= 0);
+    s61_assert(c.x1 <= CANVAS_W);
+    s61_assert(c.y0 >= 0);
+    s61_assert(c.y1 <= SCREEN_H);
+    int x1 = x + w < c.x1 ? x + w : c.x1;
+    int y1 = y + h < c.y1 ? y + h : c.y1;
+    if (x < c.x0) x = c.x0;
+    if (y < c.y0) y = c.y0;
     for (; y < y1; y++)
-        for (int i = x; i < x1; i++) canvas[y][i] = (uint32_t)color;
+        for (int i = x; i < x1; i++) active_state->canvas[y][i] = (uint32_t)color;
 }
 static void hline(int x, int y, int w, int color) { fill(x, y, w, 1, color); }
 static void vline(int x, int y, int h, int color) { fill(x, y, 1, h, color); }
@@ -244,20 +258,22 @@ static void tile(int x, int y, int w, int h, int face) { box(x, y, w, h, face, N
 static void frame(int x, int y, int w, int h, int edge) { box(x, y, w, h, NONE, edge, 3, 1); }
 
 static void blend(int x, int y, int color, int level) {
+    const Rect c = active_state->clip;
     s61_assert(level >= 0);
     s61_assert(level <= 15);
-    if (level == 0 || x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1) return;
-    uint32_t was = canvas[y][x], now = 0;
+    if (level == 0 || x < c.x0 || x >= c.x1 || y < c.y0 || y >= c.y1) return;
+    uint32_t was = active_state->canvas[y][x], now = 0;
     for (int shift = 16; shift >= 0; shift -= 8) {
         int p = (int)(was >> shift & 255), q = color >> shift & 255;
         now = now << 8 | (uint32_t)((p * (15 - level) + q * level + 7) / 15);
     }
-    canvas[y][x] = now;
+    active_state->canvas[y][x] = now;
 }
 static void stamp(uint32_t mask, int w, int h, int x, int y, int color) {
+    const Rect c = active_state->clip;
     s61_assert(w >= 0);
     s61_assert(h >= 0);
-    if (x >= clip.x1 || x + w <= clip.x0 || y >= clip.y1 || y + h <= clip.y0) return;
+    if (x >= c.x1 || x + w <= c.x0 || y >= c.y1 || y + h <= c.y0) return;
     for (int i = 0; i < w * h; i++) {
         int pair = pixels[mask + (uint32_t)i / 2];
         blend(x + i % w, y + i / w, color, i % 2 ? pair & 15 : pair >> 4);
@@ -283,13 +299,11 @@ static const Glyph *glyph_of(int font, unsigned char c) {
     }
     return NULL;
 }
-static struct name_picture names[NAMES];
-
 // The name that stands at t for a sequence or the song, see screens.h, or NULL.
 static const struct name_picture *name_at(const char *t) {
     s61_assert(t != NULL);
     int which = t[0] == 1 && t[1] && t[2] ? (t[1] - '0') * 64 + t[2] - '0' : -1;
-    return which >= 0 && which < NAMES ? &names[which] : NULL;
+    return which >= 0 && which < NAMES ? &active_state->names[which] : NULL;
 }
 static int width_n(int font, const char *t, int n) {
     s61_assert(t != NULL);
@@ -384,7 +398,7 @@ static int masters_shown(void) { return is_set(S_FIRST_TRACK) && number_of(S_FIR
 static int is_main_output(int i) {
     s61_assert(i >= 0);
     s61_assert(i < COLUMNS);
-    return strncmp(slots[S_TRACK_FLAGS + i], "O1", 2) == 0;
+    return strncmp(active_state->slots[S_TRACK_FLAGS + i], "O1", 2) == 0;
 }
 static int has_effects(void) {
     return strcmp(text_of(S_TYPE), "MIDI") != 0 && strcmp(text_of(S_TYPE), "CV") != 0;
@@ -395,7 +409,7 @@ static void track_tile(int i, int badges) {
     s61_assert(i >= 0);
     s61_assert(i < COLUMNS);
     int x = i * COLUMN + 1;
-    if (x >= clip.x1 || x + 118 <= clip.x0) return;
+    if (x >= active_state->clip.x1 || x + 118 <= active_state->clip.x0) return;
     if (!is_set(S_TRACK_NAME + i)) {
         fill(x, 0, 118, KEY_H, HEADER);
         if (i > 0 && is_set(S_TRACK_NAME + i - 1) && !page_is("clips") && !masters_shown())
@@ -468,7 +482,7 @@ static void ways(int x, int y, int end) {
     if (has_effects()) x = way(x, y, end, "PLUG-IN", "Effects");
     x = way(x, y, end, "SHIFT + MIXER", masters_shown() ? "Tracks" : "Outputs, returns");
     if (masters_shown()) {
-        const char *label = slots[S_TRACK_FLAGS][0] == 'B' ? "Outputs" : "Submixes";
+        const char *label = active_state->slots[S_TRACK_FLAGS][0] == 'B' ? "Outputs" : "Submixes";
         way(x, y, end, "SHIFT + PAGE", label);
     }
 }
@@ -495,7 +509,8 @@ static void encoder_jobs(void) {
     fill(SCREEN_W, top, SCREEN_W, SCREEN_H - KNOB_Y, FIELD);
     fill(SCREEN_W, top, SCREEN_W, 2, color);
     tile(486, top + 18, 54, 32, color);
-    text(513, top + 40, here ? model_name : "MPC", F_VALUE_S, here ? BLACK : WHITE, CENTER, 0);
+    text(513, top + 40, here ? active_model_name() : "MPC",
+         F_VALUE_S, here ? BLACK : WHITE, CENTER, 0);
     for (int k = 0; k < 4; k++) {
         const char *job = text_of(S_JOB + k);
         text(moves[k].x, top + 26 - up, moves[k].how, F_LABEL, job[0] ? LABEL : OUTLINE, LEFT, 0);
@@ -631,11 +646,10 @@ static const char *part_of(int slot, int n) {
     s61_assert(slot >= 0);
     s61_assert(slot < SLOT_COUNT);
     s61_assert(n >= 0);
-    static char parts[4][SLOT_SIZE];
-    static int next;
     const char *t = text_of(slot);
     while (n-- > 0 && t) t = strchr(t, '|') ? strchr(t, '|') + 1 : NULL;
-    char *out = parts[next = (next + 1) % 4];
+    active_state->parts_next = (active_state->parts_next + 1) % 4;
+    char *out = active_state->parts[active_state->parts_next];
     snprintf(out, SLOT_SIZE, "%s", t ? t : "");
     out[strcspn(out, "|")] = 0;
     return out;
@@ -1155,7 +1169,7 @@ static void mixer_strip(int i) {
     s61_assert(i >= 0);
     s61_assert(i < COLUMNS);
     int x = i * COLUMN;
-    if (x >= clip.x1 || x + COLUMN <= clip.x0) return;
+    if (x >= active_state->clip.x1 || x + COLUMN <= active_state->clip.x0) return;
     strip_parts(i);
     if (is_set(S_TRACK_NAME + i) && flag(i, 'c'))
         encoder_frame(x, STRIP_Y - 1, COLUMN, SCREEN_H - STRIP_Y + 1);
@@ -1203,7 +1217,7 @@ static void track_column(int i) {
     s61_assert(i >= 0);
     s61_assert(i < COLUMNS);
     int x = i * COLUMN, middle = x + 60, focus = focused(i);
-    if (x >= clip.x1 || x + COLUMN <= clip.x0) return;
+    if (x >= active_state->clip.x1 || x + COLUMN <= active_state->clip.x0) return;
     fill(x + 1, TRACK_Y, 118, SCREEN_H - TRACK_Y, PAGE);
     if (!is_set(S_KNOB_NAME + i)) {
         if (i == PRESET_KNOB) track_ways(x);
@@ -1328,8 +1342,9 @@ static void page_clips(void) {
     for (int i = 0; i < COLUMNS; i++) flat_meter(i);
     for (int r = 0; r < CLIP_ROWS; r++)
         for (int i = 0; i < COLUMNS; i++) clip_cell(r, i);
-    int row = number_of(S_ROW), y = BODY_Y + row * CLIP_H;
-    if (is_set(S_ROW))
+    int row = clamp(number_of(S_ROW), 0, CLIP_ROWS - 1);
+    int y = BODY_Y + row * CLIP_H;
+    if (is_set(S_ROW) && within(number_of(S_ROW), 0, CLIP_ROWS))
         for (int x = 0; x < CANVAS_W; x += SCREEN_W) {
             box(x, y - 2, SCREEN_W, 26, NONE, OUTLINE, 4, 2);
             encoder_frame(x, y - 2, SCREEN_W, 26);
@@ -1338,8 +1353,9 @@ static void page_clips(void) {
     fill(0, 181, CANVAS_W, 23, HEADER);
     char value[40], part[3][12];
     text(10, 197, "ROW", F_LABEL, LABEL, LEFT, 0);
-    if (number_of(S_FIRST_ROW) + row)
-        snprintf(value, sizeof value, "%d", number_of(S_FIRST_ROW) + row);
+    long long display_row = (long long)number_of(S_FIRST_ROW) + row;
+    if (display_row != 0)
+        snprintf(value, sizeof value, "%lld", display_row);
     else snprintf(value, sizeof value, "ARR");
     text(44, 198, value, F_VALUE_S, WHITE, LEFT, 0);
     if (is_set(S_TARGET)) {
@@ -1465,12 +1481,13 @@ static int qlinks_shown(void) {
     return page_is("qlinks") || (page_is("plugin") && !window_shown());
 }
 static void popup_window(void) {
-    s61_assert(clip.x0 >= 0);
-    s61_assert(clip.x1 <= CANVAS_W);
+    const Rect c = active_state->clip;
+    s61_assert(c.x0 >= 0);
+    s61_assert(c.x1 <= CANVAS_W);
     if (is_set(S_COPY)) {
-        for (int y = clip.y0 < WINDOW_Y ? WINDOW_Y : clip.y0; y < clip.y1; y++)
-            memcpy(&canvas[y][clip.x0], &window[y - WINDOW_Y][clip.x0],
-                   (size_t)(clip.x1 - clip.x0) * 4);
+        for (int y = c.y0 < WINDOW_Y ? WINDOW_Y : c.y0; y < c.y1; y++)
+            memcpy(&active_state->canvas[y][c.x0], &active_state->window[y - WINDOW_Y][c.x0],
+                   (size_t)(c.x1 - c.x0) * 4);
     } else {
         fill(0, WINDOW_Y, CANVAS_W, 22, HEADER);
         for (int x = 1; x < CANVAS_W; x += SCREEN_W)
@@ -1499,11 +1516,12 @@ static void page_plugin(void) {
     }
     if (!is_set(S_BUTTON + 6)) status_tags(&over_f7, 1);
     if (!copied) return;
-    for (int y = clip.y0; y < clip.y1 && y < WINDOW_Y; y++)
-        if (clip.x0 < 6 * COLUMN) {
-            int end = clip.x1 < 6 * COLUMN ? clip.x1 : 6 * COLUMN;
-            memcpy(&canvas[y][clip.x0], &window[WINDOW_ROWS + y][clip.x0],
-                   (size_t)(end - clip.x0) * 4);
+    const Rect c = active_state->clip;
+    for (int y = c.y0; y < c.y1 && y < WINDOW_Y; y++)
+        if (c.x0 < 6 * COLUMN) {
+            int end = c.x1 < 6 * COLUMN ? c.x1 : 6 * COLUMN;
+            memcpy(&active_state->canvas[y][c.x0], &active_state->window[WINDOW_ROWS + y][c.x0],
+                   (size_t)(end - c.x0) * 4);
         }
     for (int i = 0; i < 6 && is_set(S_PAGES); i++)
         if (is_set(S_BUTTON + i)) key(i, text_of(S_BUTTON + i));
@@ -1666,7 +1684,7 @@ static void effect_card(int i) {
     int x = i * FX_W, marked = framed() && number_of(S_FX_SLOT) == i;
     int used = is_set(S_FX_NAME + i);
     int active = strcmp(text_of(S_FX_ON + i), "0") != 0 && strcmp(text_of(S_FX_ALL), "0") != 0;
-    if (x >= clip.x1 || x + FX_W <= clip.x0) return;
+    if (x >= active_state->clip.x1 || x + FX_W <= active_state->clip.x0) return;
     fill(x + 1, TRACK_Y, FX_W - 2, SCREEN_H - TRACK_Y, PAGE);
     if (marked) encoder_frame(x + 1, TRACK_Y, FX_W - 2, SCREEN_H - TRACK_Y);
     char number[2] = {(char)('1' + i), 0};
@@ -2402,7 +2420,7 @@ static int read_place(int slot, int is_step, Place *place) {
 static void sequence_name(int x, int y, const Place *place, int color, int max) {
     s61_assert(place != NULL);
     if (place->sequence >= 1 && place->sequence <= SONG_NAME && max > 0)
-        draw_name(&names[place->sequence - 1], x, y, color, max);
+        draw_name(&active_state->names[place->sequence - 1], x, y, color, max);
 }
 // The number in front of a name goes if that shows all of the name: "Sequence 02", not "2 Seq...".
 static int number_before(int x, int y, const Place *place, int number, int color, int end) {
@@ -2410,7 +2428,8 @@ static int number_before(int x, int y, const Place *place, int number, int color
     char t[12];
     snprintf(t, sizeof t, "%d", number);
     int from = x + 6 + width(F_NAME, t);
-    int w = place->sequence >= 1 && place->sequence <= SONG_NAME ? names[place->sequence - 1].w : 0;
+    int w = place->sequence >= 1 && place->sequence <= SONG_NAME
+          ? active_state->names[place->sequence - 1].w : 0;
     if (w > end - from && w <= end - x) return x;
     text(x, y, t, F_NAME, color, LEFT, 0);
     return from;
@@ -2475,10 +2494,12 @@ static void other_sequence(int i) {
 }
 
 static void half_as_bright(int height) {
+    const Rect c = active_state->clip;
     s61_assert(height >= 0);
     s61_assert(height <= SCREEN_H);
-    for (int y = clip.y0; y < height && y < clip.y1; y++)
-        for (int x = clip.x0; x < clip.x1; x++) canvas[y][x] = canvas[y][x] >> 1 & 0x7F7F7F;
+    for (int y = c.y0; y < height && y < c.y1; y++)
+        for (int x = c.x0; x < c.x1; x++)
+            active_state->canvas[y][x] = active_state->canvas[y][x] >> 1 & 0x7F7F7F;
 }
 
 // The line above the knobs: which of the two pages this is, the encoder's jobs, and MPC state.
@@ -2620,18 +2641,32 @@ static int mark_sequences(int slot) {
     return 1;
 }
 
-int screens_name(int which, const struct name_picture *name) {
+int screens_state_name(screens_state_t *state, int which, const struct name_picture *name) {
+    s61_assert(state != NULL);
     s61_assert(name != NULL);
-    if (which < 0 || which >= NAMES || memcmp(&names[which], name, sizeof *name) == 0) return 0;
-    names[which] = *name;
-    if (!page_is("sequences") && !page_is("song") && !page_is("tools")) return 0;
-    screens_redraw_all();
-    return 1;
+    if (which < 0 || which >= NAMES || memcmp(&state->names[which], name, sizeof *name) == 0)
+        return 0;
+    state->names[which] = *name;
+    screens_state_t *prev = active_state;
+    active_state = state;
+    int visible = page_is("sequences") || page_is("song") || page_is("tools");
+    if (visible) screens_state_redraw_all(state);
+    active_state = prev;
+    return visible;
+}
+
+int screens_name(int which, const struct name_picture *name) {
+    return screens_state_name(&default_state, which, name);
+}
+
+void screens_state_forget_names(screens_state_t *state) {
+    s61_assert(state != NULL);
+    memset(state->names, 0, sizeof state->names);
+    screens_state_redraw_all(state);
 }
 
 void screens_forget_names(void) {
-    memset(names, 0, sizeof names);
-    screens_redraw_all();
+    screens_state_forget_names(&default_state);
 }
 
 static const struct { const char *name; void (*draw)(void); } pages[] = {
@@ -2647,6 +2682,11 @@ static const struct { const char *name; void (*draw)(void); } pages[] = {
 };
 
 // ---------------------------------------------------------------- what to draw again
+static void redraw_all_active(void) {
+    dirty[0] = (Rect){0, 0, CANVAS_W, SCREEN_H};
+    dirty_count = 1;
+}
+
 static void mark(int x, int y, int w, int h) {
     s61_assert(x >= 0);
     s61_assert(y >= 0);
@@ -2661,15 +2701,20 @@ static void mark(int x, int y, int w, int h) {
             dirty[i].x1 >= x + w && dirty[i].y1 >= y + h)
             return;
     if (dirty_count == DIRTY_MAX) {
-        screens_redraw_all();
+        redraw_all_active();
         return;
     }
     dirty[dirty_count++] = (Rect){x, y, x + w, y + h};
 }
 
+void screens_state_redraw_all(screens_state_t *state) {
+    s61_assert(state != NULL);
+    state->dirty_rects[0] = (Rect){0, 0, CANVAS_W, SCREEN_H};
+    state->dirty_rect_count = 1;
+}
+
 void screens_redraw_all(void) {
-    dirty[0] = (Rect){0, 0, CANVAS_W, SCREEN_H};
-    dirty_count = 1;
+    screens_state_redraw_all(&default_state);
 }
 
 // The part of the current page that shows a slot. Everything, where a smaller part is not worth
@@ -2677,7 +2722,7 @@ void screens_redraw_all(void) {
 static void mark_matrix(int slot) {
     s61_assert(slot >= 0);
     s61_assert(slot < SLOT_COUNT);
-    if (slot == S_PAGE) screens_redraw_all();
+    if (slot == S_PAGE) redraw_all_active();
     else if (within(slot, S_KNOB_NAME, 3 * COLUMNS))
         mark((slot - S_KNOB_NAME) % COLUMNS * COLUMN, KNOB_Y, COLUMN, SCREEN_H - KNOB_Y);
     else if (slot == S_FOCUS) mark(0, KNOB_Y, CANVAS_W, SCREEN_H - KNOB_Y);
@@ -2707,7 +2752,7 @@ static int mark_slot_special(int slot) {
         return 1;
     }
     if (slot == S_PAGES) {
-        if (page_is("popup") || page_is("plugin")) screens_redraw_all();
+        if (page_is("popup") || page_is("plugin")) redraw_all_active();
         return 1;
     }
     if (slot == S_VERSION) {
@@ -2742,11 +2787,11 @@ static int mark_slot_special(int slot) {
         if (slot == S_PAGE || within(slot, S_NAME, 2) || within(slot, S_BUTTON, btn_count) ||
             slot == S_POPUP || slot == S_ENCODER || slot == S_TITLE || slot == S_TOUCH ||
             within(slot, S_JOB, 4) || within(slot, S_OPTION, 10) || within(slot, S_CHOICE, 16))
-            screens_redraw_all();
+            redraw_all_active();
         return 1;
     }
     if (slot == S_WINDOW || slot == S_COPY) {
-        if (page_is("popup") || page_is("plugin")) screens_redraw_all();
+        if (page_is("popup") || page_is("plugin")) redraw_all_active();
         return 1;
     }
     if (window_shown()) {
@@ -2916,7 +2961,7 @@ static int mark_slot_status_and_mixer(int slot) {
         return 1;
     }
     if (slot == S_KNOB_ROW) {
-        if (page_is("mixer")) screens_redraw_all();
+        if (page_is("mixer")) redraw_all_active();
         return 1;
     }
     if (within(slot, S_LEVEL, COLUMNS)) {
@@ -2942,7 +2987,7 @@ static void mark_slot_tail(int slot) {
         int i = slot < S_FX_PRESET ? slot - S_FX_NAME
               : slot < S_FX_NUMBER ? (slot - S_FX_PRESET) / 3
               : slot < S_FX_SLOT ? (slot - S_FX_NUMBER) % FX_SLOTS : -1;
-        if (is_list() && (i < 0 || slot < S_FX_PRESET)) screens_redraw_all();
+        if (is_list() && (i < 0 || slot < S_FX_PRESET)) redraw_all_active();
         else if (page_is("effects") && i >= 0) mark(i * FX_W, TRACK_Y, FX_W, SCREEN_H - TRACK_Y);
         else if (page_is("effects") && slot <= S_FX_ALL)
             mark(0, BODY_Y, CANVAS_W, SCREEN_H - BODY_Y);
@@ -2972,7 +3017,7 @@ static void mark_slot_tail(int slot) {
         mark(0, 0, CANVAS_W, SCREEN_H);
         return;
     }
-    if (slot == S_PAGE || slot == S_FIRST_TRACK || !page_is("mixer")) screens_redraw_all();
+    if (slot == S_PAGE || slot == S_FIRST_TRACK || !page_is("mixer")) redraw_all_active();
 }
 
 static void mark_slot(int slot) {
@@ -2992,7 +3037,7 @@ static void mark_head(int x) {
 
 static int set_slot(unsigned slot, const char *t, unsigned length);
 static int set_named(unsigned slot, const char *t, unsigned length);
-int screens_set(unsigned slot, const char *t, unsigned length) {
+static int set_active(unsigned slot, const char *t, unsigned length) {
     if (length > 0) s61_assert(t != NULL);
     if (within((int)slot, S_KNOB_NAME, COLUMNS) || within((int)slot, S_OTHER_NAME, COLUMNS)) {
         int none = no_qlinks(), changed = set_named(slot, t, length);
@@ -3000,6 +3045,19 @@ int screens_set(unsigned slot, const char *t, unsigned length) {
         return changed;
     }
     return set_named(slot, t, length);
+}
+
+int screens_state_set(screens_state_t *state, unsigned slot, const char *t, unsigned length) {
+    s61_assert(state != NULL);
+    screens_state_t *prev = active_state;
+    active_state = state;
+    int changed = set_active(slot, t, length);
+    active_state = prev;
+    return changed;
+}
+
+int screens_set(unsigned slot, const char *t, unsigned length) {
+    return screens_state_set(&default_state, slot, t, length);
 }
 static int set_named(unsigned slot, const char *t, unsigned length) {
     if (slot != S_FOCUS && (slot < S_KNOB_NAME || slot >= S_KNOB_NAME + 2 * COLUMNS))
@@ -3012,14 +3070,15 @@ static int set_slot(unsigned slot, const char *t, unsigned length) {
     if (slot >= SLOT_COUNT) return 0;
     if (length > 0) s61_assert(t != NULL);
     if (length >= SLOT_SIZE) length = SLOT_SIZE - 1;
-    if (strlen(slots[slot]) == length && memcmp(slots[slot], t, length) == 0) return 0;
+    char *dst = active_state->slots[slot];
+    if (strlen(dst) == length && (length == 0 || memcmp(dst, t, length) == 0)) return 0;
     if (slot == S_FOCUS && !page_is("mixer") && !window_shown()) {
         // Only the cells that gain or lose the focus.
         int y = page_is("track") || page_is("effects") ||
                 (page_is("sound") && sound_has("inserts")) ? TRACK_Y : KNOB_Y;
         int was = is_set(S_FOCUS) ? number_of(S_FOCUS) : -1;
-        memcpy(slots[slot], t, length);
-        slots[slot][length] = 0;
+        if (length > 0) memcpy(dst, t, length);
+        dst[length] = 0;
         int now = is_set(S_FOCUS) ? number_of(S_FOCUS) : -1;
         if (within(was, 0, COLUMNS)) mark(was * COLUMN, y, COLUMN, SCREEN_H - y);
         if (within(now, 0, COLUMNS)) mark(now * COLUMN, y, COLUMN, SCREEN_H - y);
@@ -3027,8 +3086,8 @@ static int set_slot(unsigned slot, const char *t, unsigned length) {
     }
     if (slot == S_ROLL_HEAD && is_set(S_ROLL_HEAD)) mark_slot(S_ROLL_HEAD);
     int before = song_head();
-    memcpy(slots[slot], t, length);
-    slots[slot][length] = 0;
+    if (length > 0) memcpy(dst, t, length);
+    dst[length] = 0;
     if (slot == S_SONG_HEAD) {
         // Only the places that the playhead leaves and comes to.
         if (!page_is("arrange")) return 1;
@@ -3040,18 +3099,38 @@ static int set_slot(unsigned slot, const char *t, unsigned length) {
     return 1;
 }
 
-void screens_window(int from, int to, uint32_t picture[SCREEN_H][CANVAS_W]) {
+void screens_state_window(screens_state_t *state, int from, int to,
+                          uint32_t picture[SCREEN_H][CANVAS_W]) {
+    s61_assert(state != NULL);
     s61_assert(picture != NULL);
     if (from < 0) from = 0;
     if (to > SCREEN_H) to = SCREEN_H;
     if (from >= to) return;
-    memcpy(window[from], picture[from], (size_t)(to - from) * sizeof window[0]);
-    if (!window_shown() || !is_set(S_COPY)) return;
-    if (from < WINDOW_ROWS)
-        mark(0, WINDOW_Y + from, CANVAS_W, (to < WINDOW_ROWS ? to : WINDOW_ROWS) - from);
-    if (to > WINDOW_ROWS)
-        mark(0, from < WINDOW_ROWS ? 0 : from - WINDOW_ROWS,
-             6 * COLUMN, to - (from < WINDOW_ROWS ? WINDOW_ROWS : from));
+    memcpy(state->window[from], picture[from], (size_t)(to - from) * sizeof state->window[0]);
+    screens_state_t *prev = active_state;
+    active_state = state;
+    if (window_shown() && is_set(S_COPY)) {
+        if (from < WINDOW_ROWS)
+            mark(0, WINDOW_Y + from, CANVAS_W, (to < WINDOW_ROWS ? to : WINDOW_ROWS) - from);
+        if (to > WINDOW_ROWS)
+            mark(0, from < WINDOW_ROWS ? 0 : from - WINDOW_ROWS,
+                 6 * COLUMN, to - (from < WINDOW_ROWS ? WINDOW_ROWS : from));
+    }
+    active_state = prev;
+}
+
+void screens_window(int from, int to, uint32_t picture[SCREEN_H][CANVAS_W]) {
+    screens_state_window(&default_state, from, to, picture);
+}
+
+void screens_state_wave(screens_state_t *state, const struct wave *wave) {
+    s61_assert(state != NULL);
+    screens_state_t *prev = active_state;
+    active_state = state;
+    state->has_wave = wave != NULL;
+    if (wave) state->wave = *wave;
+    if (page_is("sound")) mark(sound_lists() ? SCREEN_W : 0, SOUND_Y, SCREEN_W, KNOB_Y - SOUND_Y);
+    active_state = prev;
 }
 
 // To 16 bits. Near-gray pixels get the same 5-bit level in all three colors, because green's extra
@@ -3068,23 +3147,45 @@ static uint16_t to_565(uint32_t c) {
     return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | b >> 3);
 }
 
-int screens_draw(uint16_t picture[SCREEN_H][CANVAS_W]) {
+int screens_state_draw(screens_state_t *state, uint16_t picture[SCREEN_H][CANVAS_W]) {
+    s61_assert(state != NULL);
+    if (state->model_name == NULL) {
+        state->model_name = "S61";
+    }
+    s61_assert(state->model_name != NULL);
     s61_assert(picture != NULL);
-    s61_assert(dirty_count >= 0);
-    s61_assert(dirty_count <= DIRTY_MAX);
-    if (dirty_count == 0) return 0;
-    for (int i = 0; i < dirty_count; i++) {
-        clip = dirty[i];
+    s61_assert(state->dirty_rect_count >= 0);
+    s61_assert(state->dirty_rect_count <= SCREENS_DIRTY_MAX);
+    if (state->dirty_rect_count == 0) return 0;
+    screens_state_t *prev_state = active_state;
+    int prev_has_wave = has_wave;
+    struct wave prev_wave;
+    if (prev_has_wave) prev_wave = sound_wave;
+    active_state = state;
+    has_wave = state->has_wave;
+    if (has_wave) sound_wave = state->wave;
+    for (int i = 0; i < state->dirty_rect_count; i++) {
+        state->clip = state->dirty_rects[i];
         fill(0, 0, CANVAS_W, SCREEN_H, BLACK);
         for (size_t k = 0; k < sizeof pages / sizeof pages[0]; k++)
             if (page_is(pages[k].name)) pages[k].draw();
         if (encoder_told()) encoder_jobs();
-        for (int y = clip.y0; y < clip.y1; y++)
-            for (int x = clip.x0; x < clip.x1; x++) picture[y][x] = to_565(canvas[y][x]);
+        for (int y = state->clip.y0; y < state->clip.y1; y++)
+            for (int x = state->clip.x0; x < state->clip.x1; x++)
+                picture[y][x] = to_565(state->canvas[y][x]);
     }
-    dirty_count = 0;
-    s61_assert(dirty_count == 0);
+    state->dirty_rect_count = 0;
+    s61_assert(state->dirty_rect_count == 0);
+    has_wave = prev_has_wave;
+    if (prev_has_wave) sound_wave = prev_wave;
+    active_state = prev_state;
     return 1;
+}
+
+int screens_draw(uint16_t picture[SCREEN_H][CANVAS_W]) {
+    default_state.has_wave = has_wave;
+    if (has_wave) default_state.wave = sound_wave;
+    return screens_state_draw(&default_state, picture);
 }
 
 // ---------------------------------------------------------------- the keyboard's display message

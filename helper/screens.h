@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "wave.h"
+
 #define SCREEN_W 480
 #define SCREEN_H 272
 #define CANVAS_W (2 * SCREEN_W)              /* both screens, drawn as one picture */
@@ -272,8 +274,43 @@ int screens_set(unsigned slot, const char *text, unsigned length);
 void screens_window(int from, int to, uint32_t picture[SCREEN_H][CANVAS_W]);
 
 // The waveform that the page sound shows, or NULL.
-struct wave;
 void screens_wave(const struct wave *wave);
+
+// Explicit renderer state for isolated, deterministic rendering without hidden globals.
+#define SCREENS_DIRTY_MAX 32
+
+typedef struct screens_rect {
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+} screens_rect_t;
+
+typedef struct screens_state {
+    char slots[SLOT_COUNT][SLOT_SIZE];
+    const char *model_name;
+    uint32_t canvas[SCREEN_H][CANVAS_W];
+    uint32_t window[SCREEN_H][CANVAS_W];
+    screens_rect_t dirty_rects[SCREENS_DIRTY_MAX];
+    int dirty_rect_count;
+    screens_rect_t clip;
+    struct name_picture names[NAMES];
+    struct wave wave;
+    int has_wave;
+    char parts[4][SLOT_SIZE];
+    int parts_next;
+} screens_state_t;
+
+void screens_state_init(screens_state_t *state);
+void screens_state_model(screens_state_t *state, const char *name);
+int screens_state_set(screens_state_t *state, unsigned slot, const char *text, unsigned length);
+void screens_state_window(screens_state_t *state, int from, int to,
+                          uint32_t picture[SCREEN_H][CANVAS_W]);
+void screens_state_wave(screens_state_t *state, const struct wave *wave);
+int screens_state_name(screens_state_t *state, int which, const struct name_picture *name);
+void screens_state_forget_names(screens_state_t *state);
+void screens_state_redraw_all(screens_state_t *state);
+int screens_state_draw(screens_state_t *state, uint16_t picture[SCREEN_H][CANVAS_W]);
 
 // What the pages call the keyboard, "S61" or "S49".
 void screens_model(const char *name);

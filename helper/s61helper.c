@@ -53,11 +53,14 @@ enum {
     S61_STOP_ALARM_S = 2u,
     S61_SLOT_TEXT_BYTES_MAX = 1024u,
     S61_BASE_MIDI_NOTE_DEFAULT = 36u,
-    S61_LOG_BYTES_MAX = 256u * 1024u
+    S61_LOG_BYTES_MAX = 256u * 1024u,
+    S61_EFFECTS_DRAIN_MAX = 16u,
+    S61_PROBE_PATH_BYTES = 128u
 };
 
 S61_STATIC_ASSERT(S61_POLL_TIMEOUT_MS > 0, "Poll timeout must be strictly positive");
 S61_STATIC_ASSERT(S61_LOG_BYTES_MAX >= 4096u, "Log size cap must be at least 4 KB");
+S61_STATIC_ASSERT(S61_EFFECTS_DRAIN_MAX > 0u, "Effects drain bound must be positive");
 
 static const uint8_t s61_giveback_report[APP_RUNTIME_MODE_REPORT_BYTES] = {
     APP_RUNTIME_MODE_REPORT_ID, 0x93u, 0x00u
@@ -256,6 +259,106 @@ static const app_runtime_ops_t g_host_ops = {
     .options_save = s61_ops_options_save,
     .transport_reopen = s61_ops_transport_reopen,
     .log_event = s61_ops_log_event
+};
+
+static void s61_levels_on_levels(
+    void *ctx,
+    const struct mixer_view *view,
+    const int meter_levels[9][2])
+{
+    s61_assert(ctx != NULL);
+    s61_assert(view != NULL);
+    s61_assert(meter_levels != NULL);
+    (void)ctx;
+    display_levels(view, meter_levels);
+}
+
+static void s61_levels_on_parts(
+    void *ctx,
+    const struct mixer_view *view,
+    int track,
+    const char *digits)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(view != NULL);
+    s61_assert(track >= 0 && track < 8);
+    s61_assert(digits != NULL);
+    (void)ctx;
+    display_parts(view, track, digits);
+}
+
+static void s61_levels_on_copy(
+    void *ctx,
+    unsigned number,
+    int from,
+    int to,
+    uint32_t picture[SCREEN_H][CANVAS_W])
+{
+    s61_assert(ctx != NULL);
+    s61_assert(number > 0u);
+    s61_assert(from >= 0 && to >= from && to <= SCREEN_H);
+    (void)ctx;
+    display_copy(number, from, to, picture);
+}
+
+static void s61_levels_on_copies(void *ctx, int possible)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(possible == 0 || possible == 1);
+    (void)ctx;
+    display_copies(possible);
+}
+
+static void s61_levels_on_wave(void *ctx, unsigned number, const struct wave *wave)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(number > 0u);
+    (void)ctx;
+    display_wave(number, wave);
+}
+
+static void s61_levels_on_name(void *ctx, int which, const struct name_picture *name)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(which >= 0);
+    s61_assert(name != NULL);
+    (void)ctx;
+    display_name(which, name);
+}
+
+static void s61_levels_on_forget_names(void *ctx)
+{
+    s61_assert(ctx != NULL);
+    (void)ctx;
+    display_forget_names();
+}
+
+static void s61_levels_on_effect_event(void *ctx, int answer)
+{
+    s61_assert(ctx != NULL);
+    (void)ctx;
+    logf_("levels effect event drained: %d", answer);
+}
+
+static void s61_levels_on_scale_seen(void *ctx, const char *root, const char *name)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(root != NULL);
+    s61_assert(name != NULL);
+    (void)ctx;
+    logf_("levels scale seen: %s %s", root, name);
+}
+
+static const levels_sink_t g_levels_sink = {
+    .on_levels = s61_levels_on_levels,
+    .on_parts = s61_levels_on_parts,
+    .on_copy = s61_levels_on_copy,
+    .on_copies = s61_levels_on_copies,
+    .on_wave = s61_levels_on_wave,
+    .on_name = s61_levels_on_name,
+    .on_forget_names = s61_levels_on_forget_names,
+    .on_effect_event = s61_levels_on_effect_event,
+    .on_scale_seen = s61_levels_on_scale_seen
 };
 
 static void s61_signal_handler(int signal_num)
@@ -505,6 +608,7 @@ static bool s61_host_init(s61_host_t *host)
     app_daemon_init(&host->daemon, &d_cfg);
     app_runtime_init(&host->runtime, &host->daemon, &g_host_ops, host);
     s61_resolve_sidecar_paths(host);
+    levels_set_sink(&g_levels_sink, host);
 
     if (!display_start()) {
         logf_("the screens stay off: display_start failed");
@@ -518,10 +622,24 @@ static bool s61_host_init(s61_host_t *host)
     return true;
 }
 
+static void s61_drain_effects_pipe(void)
+{
+    if (effects_fd() < 0) {
+        return;
+    }
+    for (uint32_t i = 0u; i < S61_EFFECTS_DRAIN_MAX; i++) {
+        int answer = effects_answer();
+        if (answer == 0) {
+            break;
+        }
+        logf_("effects answer drained: %d", answer);
+    }
+}
+
 static void s61_poll_and_tick(s61_host_t *host)
 {
     s61_assert(host != NULL);
-    struct pollfd fds[2];
+    struct pollfd fds[3];
     nfds_t nfds = 0u;
     int usb_idx = -1;
 
@@ -539,6 +657,14 @@ static void s61_poll_and_tick(s61_host_t *host)
         fds[nfds].revents = 0;
         nfds++;
     }
+    int fx_fd = effects_fd();
+    if (fx_fd >= 0) {
+        fds[nfds].fd = fx_fd;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        nfds++;
+    }
+    s61_assert(nfds <= 3u);
 
     int ready = poll(fds, nfds, S61_POLL_TIMEOUT_MS);
     if (ready < 0) {
@@ -547,6 +673,8 @@ static void s61_poll_and_tick(s61_host_t *host)
         }
         return;
     }
+
+    s61_drain_effects_pipe();
 
     bool usb_hung_up = false;
     bool usb_readable = false;
@@ -558,10 +686,78 @@ static void s61_poll_and_tick(s61_host_t *host)
     app_runtime_tick(&host->runtime, s61_monotonic_ms(), usb_readable, usb_hung_up);
 }
 
+static const char *s61_arch_name(void)
+{
+#if defined(__aarch64__)
+    return "aarch64";
+#elif defined(__arm__)
+    return "armv7";
+#else
+    return "host";
+#endif
+}
+
+static int s61_run_probe(void)
+{
+    unsigned ptr_bits = (unsigned)(sizeof(void *) * 8u);
+    s61_assert(ptr_bits == 32u || ptr_bits == 64u);
+    (void)printf("s61helper %s (%u-bit, %s)\n", VERSION, ptr_bits, s61_arch_name());
+
+    char usb_path[S61_PROBE_PATH_BYTES];
+    usb_path[0] = '\0';
+    errno = 0;
+    int usb_fd = usb_open(usb_path, sizeof(usb_path));
+    if (usb_fd >= 0) {
+        const struct keyboard_model *model = keyboard_model;
+        const char *model_name = (model != NULL && model->name != NULL) ? model->name : "unknown";
+        int keys = (model != NULL) ? model->keys : 0;
+        (void)close(usb_fd);
+        (void)printf("usb: model=%s keys=%d path=%s\n", model_name, keys, usb_path);
+    } else {
+        int usb_err = errno;
+        (void)printf(
+            "usb: model=none keys=0 path=none errno=%d (%s)\n",
+            usb_err,
+            strerror(usb_err));
+    }
+
+    transport_alsa_t alsa;
+    transport_t tr;
+    (void)memset(&alsa, 0, sizeof(alsa));
+    transport_alsa_bind(&alsa, &tr);
+    transport_alsa_config_t alsa_cfg = {.port_name = "S61 Probe", .device_name = "default"};
+    transport_status_t alsa_st = transport_init(&tr, &alsa_cfg);
+    if (alsa_st == TRANSPORT_STATUS_OK) {
+        int alsa_fd = transport_poll_fd(&tr);
+        transport_close(&tr);
+        (void)printf("alsa: ok poll_fd=%d\n", alsa_fd);
+    } else {
+        (void)printf("alsa: unavailable status=%d\n", (int)alsa_st);
+    }
+
+    levels_stats_t fb_stats;
+    (void)memset(&fb_stats, 0, sizeof(fb_stats));
+    levels_get_stats(&fb_stats);
+    (void)printf(
+        "framebuffer: buffers_mapped=%d upright=%d faults=%u borrow_attempts=%u last_errno=%d\n",
+        fb_stats.buffers_mapped,
+        fb_stats.upright_detected,
+        fb_stats.fault_count,
+        fb_stats.borrow_attempts,
+        fb_stats.last_errno);
+    (void)fflush(stdout);
+    return APP_RUNTIME_EXIT_OK;
+}
+
 int main(int argc, char **argv)
 {
     s61_assert(argc >= 0);
     s61_assert(argv != NULL || argc == 0);
+
+    if (argc > 1 && argv != NULL && argv[1] != NULL &&
+        strcmp(argv[1], "--probe") == 0) {
+        return s61_run_probe();
+    }
 
     bool detached = (argc > 1 && argv != NULL && argv[1] != NULL &&
         strcmp(argv[1], "--detach") == 0);

@@ -5,6 +5,24 @@
 
 #include "screens.h"
 
+// Optional USB screen I/O backend for host unit testing without real USB hardware.
+// Any NULL callback (or passing ops == NULL to display_set_usb_ops) falls back to the real
+// Linux usbdevfs and clock implementation.
+typedef struct {
+    int (*open_screens)(void *ctx);
+    void (*close_screens)(void *ctx, int fd);
+    int (*transfer)(void *ctx, int fd, const unsigned char *data, int length);
+    double (*now_ms)(void *ctx);
+    void (*sleep_ms)(void *ctx, double ms);
+} display_usb_ops_t;
+
+void display_set_usb_ops(const display_usb_ops_t *ops, void *ctx);
+void display_reset_state(void);
+// Synchronously run one screen-worker step for deterministic host unit testing when
+// display_start() is not running. Returns 1 if a frame was sent, 0 if idle/disconnected/gave up,
+// or a negative errno value on USB error.
+int display_flush_once(void);
+
 int display_start(void);                     /* once, at the start; 0 if it failed */
 void display_set(unsigned slot, const char *text, unsigned length);
 

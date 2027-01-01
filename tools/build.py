@@ -340,9 +340,30 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         uses_screens_obj=False,
         optional=False,
     ),
+    TigerCTestSpec(
+        name="test_display",
+        primary_source="helper/test_display.c",
+        extra_sources=(
+            "helper/display.c",
+            "helper/usb.c",
+        ),
+        extra_cflags=("-D_GNU_SOURCE=",),
+        link_flags=("-lm", "-lpthread"),
+        uses_screens_obj=True,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_screens_pbt",
+        primary_source="helper/test_screens_pbt.c",
+        extra_sources=(),
+        extra_cflags=("-D_GNU_SOURCE=",),
+        link_flags=("-lm",),
+        uses_screens_obj=True,
+        optional=False,
+    ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 14, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 16, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)

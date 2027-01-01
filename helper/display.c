@@ -70,6 +70,19 @@ static uint16_t picture[SCREEN_H][CANVAS_W], shown[SCREEN_H][CANVAS_W];
 static int have_shown[2];                    /* shown holds what this screen displays */
 static unsigned char message[DISPLAY_MESSAGE_MAX];
 
+typedef struct {
+    int fd;
+    int errors;
+    unsigned mine;
+    double last;
+} screen_worker_t;
+
+static screen_worker_t g_worker = { .fd = -1 };
+static int g_thread_started;
+static display_usb_ops_t g_usb_ops;
+static void *g_usb_ops_ctx;
+static int g_usb_ops_set;
+
 static void lock_mutex(pthread_mutex_t *mutex) {
     s61_assert(mutex != NULL);
     int rc = pthread_mutex_lock(mutex);
@@ -174,6 +187,48 @@ static void sleep_ms(double ms) {
     (void)nanosleep(&t, NULL);
 }
 
+static int do_open_screens(void) {
+    if (g_usb_ops_set && g_usb_ops.open_screens != NULL) {
+        return g_usb_ops.open_screens(g_usb_ops_ctx);
+    }
+    return open_screens();
+}
+
+static void do_close_screens(int fd) {
+    s61_assert(fd >= 0);
+    if (g_usb_ops_set && g_usb_ops.close_screens != NULL) {
+        g_usb_ops.close_screens(g_usb_ops_ctx, fd);
+        return;
+    }
+    close_screens(fd);
+}
+
+static int do_transfer(int fd, unsigned char *data, int length) {
+    s61_assert(fd >= 0);
+    s61_assert(data != NULL);
+    s61_assert(length >= 0);
+    s61_assert(length <= DISPLAY_MESSAGE_MAX);
+    if (g_usb_ops_set && g_usb_ops.transfer != NULL) {
+        return g_usb_ops.transfer(g_usb_ops_ctx, fd, data, length);
+    }
+    return transfer(fd, data, length);
+}
+
+static double do_now_ms(void) {
+    if (g_usb_ops_set && g_usb_ops.now_ms != NULL) {
+        return g_usb_ops.now_ms(g_usb_ops_ctx);
+    }
+    return now_ms();
+}
+
+static void do_sleep_ms(double ms) {
+    if (g_usb_ops_set && g_usb_ops.sleep_ms != NULL) {
+        g_usb_ops.sleep_ms(g_usb_ops_ctx, ms);
+        return;
+    }
+    sleep_ms(ms);
+}
+
 // Send both screens. Returns 0, or the error.
 static int send_picture(int fd) {
     s61_assert(fd >= 0);
@@ -183,7 +238,7 @@ static int send_picture(int fd) {
         s61_assert(n <= DISPLAY_MESSAGE_MAX);
         if (n == 0) continue;
         have_shown[screen] = 0;              // unknown until all of it has arrived
-        int error = transfer(fd, message, n);
+        int error = do_transfer(fd, message, n);
         if (error) return error;
         for (int y = 0; y < SCREEN_H; y++) {
             memcpy(
@@ -197,15 +252,13 @@ static int send_picture(int fd) {
 }
 
 // With lock held. Resets device state on disconnect or reconnect.
-static void run_screens_reset(int *fd, int *errors, unsigned *mine) {
-    s61_assert(fd != NULL);
-    s61_assert(errors != NULL);
-    s61_assert(mine != NULL);
-    if (*fd >= 0) close_screens(*fd);
-    *fd = -1;
+static void run_screens_reset(screen_worker_t *w) {
+    s61_assert(w != NULL);
+    if (w->fd >= 0) do_close_screens(w->fd);
+    w->fd = -1;
     claimed = 0;
-    *errors = 0;
-    *mine = connection;
+    w->errors = 0;
+    w->mine = connection;
     have_shown[0] = 0;
     have_shown[1] = 0;
     screens_redraw_all();
@@ -260,12 +313,12 @@ static int run_screens_send_frame(
         }
     }
     screens_draw(picture);
-    if (*fd < 0) *fd = open_screens();
+    if (*fd < 0) *fd = do_open_screens();
     int error = *fd < 0 ? ENODEV : send_picture(*fd);
     if (error) {
         if (*fd >= 0) {
             logf_("screens: %s", strerror(error));
-            close_screens(*fd);
+            do_close_screens(*fd);
         }
         *fd = -1;
         have_shown[0] = 0;
@@ -274,21 +327,40 @@ static int run_screens_send_frame(
             logf_("screens: giving up until the keyboard is plugged in again");
         }
     } else if (*last == 0.0 || *errors) {
-        logf_("screens: first picture took %.0f ms", now_ms() - start);
+        logf_("screens: first picture took %.0f ms", do_now_ms() - start);
         *errors = 0;
     }
-    *last = now_ms();
+    *last = do_now_ms();
+    return error;
+}
+
+// With lock held. Collects pending state, unlocks, draws and sends one frame, updates status
+// under lock, and returns 0 on success or an errno value on failure (with lock unlocked).
+static int run_screens_execute_locked(screen_worker_t *w, double *out_start) {
+    static char new_texts[SLOT_COUNT][SLOT_SIZE];
+    static unsigned char is_new[SLOT_COUNT];
+    s61_assert(w != NULL);
+    s61_assert(out_start != NULL);
+
+    run_screens_collect(new_texts, is_new);
+
+    double start = do_now_ms();
+    *out_start = start;
+    int error = run_screens_send_frame(new_texts, is_new, &w->fd, &w->errors, start, &w->last);
+
+    lock_mutex(&lock);
+    claimed = w->fd >= 0;
+    busy = 0;                            // sleeping holds up nobody
+    if (error) waiting = 1;
+    if (w->errors >= MAX_ERRORS && w->mine == connection) gave_up = 1;
+    broadcast_cond(&changed);
+    unlock_mutex(&lock);
     return error;
 }
 
 static void *run_screens(void *unused) {
     (void)unused;
-    static char new_texts[SLOT_COUNT][SLOT_SIZE];
-    static unsigned char is_new[SLOT_COUNT];
     (void)setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5); // MPC's own work goes first
-    int fd = -1, errors = 0;
-    unsigned mine = 0;
-    double last = 0.0;
 
     // Intentional daemon event loop: runs for the lifetime of the helper process, sleeping on
     // `changed` when idle or disconnected.
@@ -296,37 +368,118 @@ static void *run_screens(void *unused) {
         lock_mutex(&lock);
         busy = 0;
         broadcast_cond(&changed);
-        while (connected ? !waiting || (errors >= MAX_ERRORS && mine == connection) : fd < 0) {
+        while (connected
+                   ? !waiting || (g_worker.errors >= MAX_ERRORS && g_worker.mine == connection)
+                   : g_worker.fd < 0) {
             wait_cond(&changed, &lock);
         }
-        if (!connected || mine != connection) {
-            run_screens_reset(&fd, &errors, &mine);
+        if (!connected || g_worker.mine != connection) {
+            run_screens_reset(&g_worker);
             if (!connected) {
                 broadcast_cond(&changed);
                 unlock_mutex(&lock);
                 continue;
             }
         }
-        run_screens_collect(new_texts, is_new);
-
-        double start = now_ms();
-        int error = run_screens_send_frame(new_texts, is_new, &fd, &errors, start, &last);
-
-        lock_mutex(&lock);
-        claimed = fd >= 0;
-        busy = 0;                            // sleeping holds up nobody
-        if (error) waiting = 1;
-        if (errors >= MAX_ERRORS && mine == connection) gave_up = 1;
-        broadcast_cond(&changed);
-        unlock_mutex(&lock);
-        sleep_ms(error ? RETRY_MS : FRAME_MS - (last - start));
+        double start = 0.0;
+        int error = run_screens_execute_locked(&g_worker, &start);
+        do_sleep_ms(error ? RETRY_MS : FRAME_MS - (g_worker.last - start));
     }
     return NULL;
 }
 
+void display_set_usb_ops(const display_usb_ops_t *ops, void *ctx) {
+    lock_mutex(&lock);
+    if (ops != NULL) {
+        g_usb_ops = *ops;
+        g_usb_ops_ctx = ctx;
+        g_usb_ops_set = 1;
+    } else {
+        memset(&g_usb_ops, 0, sizeof g_usb_ops);
+        g_usb_ops_ctx = NULL;
+        g_usb_ops_set = 0;
+    }
+    unlock_mutex(&lock);
+}
+
+void display_reset_state(void) {
+    s61_assert(!g_thread_started);
+    lock_mutex(&lock);
+    connected = 0;
+    waiting = 0;
+    busy = 0;
+    claimed = 0;
+    gave_up = 0;
+    connection = 0;
+    memset(texts, 0, sizeof texts);
+    memset(fresh, 0, sizeof fresh);
+    copy_number = 1;
+    copies = 0;
+    memset(&wave, 0, sizeof wave);
+    wave_new = 0;
+    memset(picture, 0, sizeof picture);
+    memset(shown, 0, sizeof shown);
+    have_shown[0] = 0;
+    have_shown[1] = 0;
+    memset(message, 0, sizeof message);
+    g_worker.fd = -1;
+    g_worker.errors = 0;
+    g_worker.mine = 0;
+    g_worker.last = 0.0;
+    g_usb_ops_set = 0;
+    memset(&g_usb_ops, 0, sizeof g_usb_ops);
+    g_usb_ops_ctx = NULL;
+    unlock_mutex(&lock);
+
+    lock_mutex(&copy_lock);
+    memset(copy, 0, sizeof copy);
+    copy_from = SCREEN_H;
+    copy_to = 0;
+    memset(new_names, 0, sizeof new_names);
+    new_name_count = 0;
+    names_forgotten = 0;
+    unlock_mutex(&copy_lock);
+
+    for (unsigned slot = 0; slot < SLOT_COUNT; slot++) {
+        screens_set(slot, "", 0);
+    }
+    screens_wave(NULL);
+    screens_forget_names();
+    screens_redraw_all();
+}
+
+int display_flush_once(void) {
+    s61_assert(!g_thread_started);
+    lock_mutex(&lock);
+    if (!connected) {
+        if (g_worker.fd >= 0) run_screens_reset(&g_worker);
+        broadcast_cond(&changed);
+        unlock_mutex(&lock);
+        return 0;
+    }
+    if (g_worker.mine != connection) {
+        run_screens_reset(&g_worker);
+    }
+    if (!waiting || (g_worker.errors >= MAX_ERRORS && g_worker.mine == connection)) {
+        unlock_mutex(&lock);
+        return 0;
+    }
+    double start = 0.0;
+    int error = run_screens_execute_locked(&g_worker, &start);
+    return error ? -error : 1;
+}
+
 int display_start(void) {
     pthread_t thread;
+    lock_mutex(&lock);
+    g_thread_started = 1;
+    unlock_mutex(&lock);
     int rc = pthread_create(&thread, NULL, run_screens, NULL);
+    if (rc != 0) {
+        lock_mutex(&lock);
+        g_thread_started = 0;
+        unlock_mutex(&lock);
+    }
     return rc == 0;
 }
 
@@ -613,7 +766,11 @@ void display_disconnect(void) {
     lock_mutex(&lock);
     connected = 0;
     broadcast_cond(&changed);
-    while (busy || claimed) wait_cond(&changed, &lock);
+    if (!g_thread_started) {
+        if (g_worker.fd >= 0 || claimed) run_screens_reset(&g_worker);
+    } else {
+        while (busy || claimed) wait_cond(&changed, &lock);
+    }
     s61_assert(!busy);
     s61_assert(!claimed);
     unlock_mutex(&lock);
