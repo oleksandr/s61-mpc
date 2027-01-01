@@ -1,0 +1,430 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "app/app_daemon.h"
+#include "s61_assert.h"
+#include "screens.h"
+#include "transport.h"
+
+typedef struct {
+    char slots[SLOT_COUNT][APP_SLOT_TEXT_BYTES_MAX];
+    bool seen[SLOT_COUNT];
+    uint32_t total_writes;
+} test_slot_sink_state_t;
+
+typedef struct {
+    uint32_t button_report_count;
+    uint32_t key_report_count;
+    uint8_t last_button_report[APP_LIGHTS_BUTTON_REPORT_BYTES];
+    uint8_t last_key_report[APP_LIGHTS_KEY_REPORT_BYTES];
+    bool fail_next_send;
+} test_hid_sink_state_t;
+
+static test_slot_sink_state_t g_slots;
+static test_hid_sink_state_t g_hid;
+
+static void test_slot_sink(void *ctx, uint16_t slot, const char *text)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(slot < SLOT_COUNT);
+    s61_assert(text != NULL);
+
+    test_slot_sink_state_t *state = (test_slot_sink_state_t *)ctx;
+    size_t len = strlen(text);
+    if (len >= APP_SLOT_TEXT_BYTES_MAX) {
+        len = APP_SLOT_TEXT_BYTES_MAX - 1u;
+    }
+    (void)memcpy(state->slots[slot], text, len);
+    state->slots[slot][len] = '\0';
+    state->seen[slot] = true;
+    state->total_writes++;
+}
+
+static bool test_hid_send(
+    void *ctx,
+    const uint8_t *report_bytes,
+    uint16_t report_bytes_len)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(report_bytes != NULL);
+
+    test_hid_sink_state_t *state = (test_hid_sink_state_t *)ctx;
+    if (state->fail_next_send) {
+        state->fail_next_send = false;
+        return false;
+    }
+
+    if (report_bytes_len == APP_LIGHTS_BUTTON_REPORT_BYTES &&
+        report_bytes[0] == APP_LIGHTS_BUTTON_REPORT_ID) {
+        (void)memcpy(state->last_button_report, report_bytes, report_bytes_len);
+        state->button_report_count++;
+        return true;
+    }
+
+    if (report_bytes_len == APP_LIGHTS_KEY_REPORT_BYTES &&
+        report_bytes[0] == APP_LIGHTS_KEY_REPORT_ID) {
+        (void)memcpy(state->last_key_report, report_bytes, report_bytes_len);
+        state->key_report_count++;
+        return true;
+    }
+
+    s61_assert(false);
+    return false;
+}
+
+static void test_put_u16_le(uint8_t *target, uint16_t value)
+{
+    s61_assert(target != NULL);
+    target[0] = (uint8_t)(value & 0xFFu);
+    target[1] = (uint8_t)((value >> 8u) & 0xFFu);
+}
+
+static void test_set_flag_bit(uint8_t report[32], uint8_t flag_bit)
+{
+    s61_assert(report != NULL);
+    s61_assert(flag_bit < APP_DAEMON_HID_FLAG_BITS);
+    report[1u + (flag_bit / 8u)] |= (uint8_t)(1u << (flag_bit % 8u));
+}
+
+static void test_make_controls_report(
+    uint8_t report[32],
+    const uint16_t knobs[APP_BANK_TRACK_COUNT],
+    uint8_t encoder_raw,
+    uint8_t first_key)
+{
+    s61_assert(report != NULL);
+    (void)memset(report, 0, 32u);
+    report[0] = APP_DAEMON_HID_REPORT_CONTROLS_ID;
+    if (knobs != NULL) {
+        for (uint8_t idx = 0u; idx < APP_BANK_TRACK_COUNT; idx++) {
+            test_put_u16_le(&report[APP_DAEMON_HID_KNOB_OFFSET + (idx * 2u)], knobs[idx]);
+        }
+    }
+    report[APP_DAEMON_HID_ENCODER_OFFSET] = (uint8_t)(encoder_raw & APP_DAEMON_ENCODER_MASK);
+    report[APP_DAEMON_HID_FIRST_KEY_OFFSET] = first_key;
+}
+
+static void test_make_strip_report(uint8_t report[10], uint16_t position)
+{
+    s61_assert(report != NULL);
+    (void)memset(report, 0, 10u);
+    report[0] = APP_DAEMON_HID_REPORT_STRIP_ID;
+    test_put_u16_le(&report[APP_DAEMON_HID_STRIP_OFFSET], position);
+}
+
+static void test_daemon_setup(
+    transport_mem_pair_t *pair,
+    transport_t *mpc_side,
+    transport_t *daemon_side,
+    app_daemon_t *daemon)
+{
+    s61_assert(pair != NULL);
+    s61_assert(mpc_side != NULL);
+    s61_assert(daemon_side != NULL);
+    s61_assert(daemon != NULL);
+
+    (void)memset(&g_slots, 0, sizeof(g_slots));
+    (void)memset(&g_hid, 0, sizeof(g_hid));
+    transport_mem_pair_init(pair, mpc_side, daemon_side);
+
+    app_daemon_config_t cfg = {
+        .transport = daemon_side,
+        .slot_sink = test_slot_sink,
+        .slot_sink_ctx = &g_slots,
+        .hid_send = test_hid_send,
+        .hid_send_ctx = &g_hid,
+        .key_count = APP_KEY_COUNT_S61,
+        .base_midi_note = 36u
+    };
+    app_daemon_init(daemon, &cfg);
+}
+
+static void test_hid_buttons_and_malformed(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t bad_short[4] = {APP_DAEMON_HID_REPORT_CONTROLS_ID, 0u, 0u, 0u};
+    s61_assert(app_daemon_on_hid_report(&daemon, bad_short, 0u) == APP_DAEMON_ERR_MALFORMED);
+    s61_assert(app_daemon_on_hid_report(&daemon, bad_short, 4u) == APP_DAEMON_ERR_MALFORMED);
+    s61_assert(daemon.hid_reports_ignored == 2u);
+
+    /* Press Play on first report. */
+    uint8_t rep[32];
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_PLAY);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    transport_message_t rx;
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_PLAY);
+    s61_assert(rx.payload_bytes[1] == 1u);
+
+    /* Hold Shift + Record -> emits Overdub. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_SHIFT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    /* Play release arrives first. */
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_PLAY);
+    s61_assert(rx.payload_bytes[1] == 0u);
+
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_RECORD);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_OVERDUB);
+    s61_assert(rx.payload_bytes[1] == 1u);
+}
+
+static void test_hid_knobs_wraparound_and_tremble(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    /* Baseline: knob 0 at 996. First report must emit zero knob commands. */
+    uint16_t knobs[APP_BANK_TRACK_COUNT] = {996u, 500u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t rep[32];
+    test_make_controls_report(rep, knobs, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    transport_message_t rx;
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+
+    /* Tremble within deadband (+/- 3 counts) -> must emit nothing. */
+    knobs[0] = 999u;
+    test_make_controls_report(rep, knobs, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+
+    knobs[0] = 993u;
+    test_make_controls_report(rep, knobs, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+
+    /* Forward 10-bit wraparound: 996 -> 12 (+16 counts = +2 clicks, +8 volume). */
+    knobs[0] = 12u;
+    test_make_controls_report(rep, knobs, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[0] == 0u);
+    s61_assert(rx.payload_bytes[1] == APP_TRACK_PARAM_VOLUME);
+    s61_assert(rx.payload_bytes[2] == 108u);
+
+    /* Backward 10-bit wraparound: 12 -> 996 (-16 counts = -2 clicks, back to 100). */
+    knobs[0] = 996u;
+    test_make_controls_report(rep, knobs, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[2] == 100u);
+}
+
+static void test_hid_encoder_wraparound_and_push(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    /* Switch to Setup page and set baseline encoder = 15. */
+    uint8_t rep[32];
+    test_make_controls_report(rep, NULL, 15u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_PAGE_SETUP);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.active_page == APP_PAGE_SETUP);
+    s61_assert(daemon.controller.setup_nav.row_index_by_tab[0] == 0u);
+
+    /* Wraparound +2 (15 -> 1) moves setup row forward by 2. */
+    test_make_controls_report(rep, NULL, 1u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.row_index_by_tab[0] == 2u);
+
+    /* Wraparound -2 (1 -> 15) moves setup row back to 0. */
+    test_make_controls_report(rep, NULL, 15u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.row_index_by_tab[0] == 0u);
+
+    /* Switch to Setup tab 1 (has configurable options) via F2, then push encoder. */
+    test_make_controls_report(rep, NULL, 15u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_F2);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.tab_index == 1u);
+
+    /* Encoder push enters option picker; release does not exit picker. */
+    test_make_controls_report(rep, NULL, 15u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_ENCODER_PUSH);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.is_picking);
+
+    test_make_controls_report(rep, NULL, 15u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.is_picking);
+}
+
+static void test_hid_touch_strip_and_leds(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    /* Flush initial dirty state. */
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    uint32_t initial_flushes = g_hid.button_report_count;
+
+    /* Initial touch at center (512) applies immediately. */
+    uint8_t strip[10];
+    test_make_strip_report(strip, 512u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    s61_assert(daemon.strip_last_value > 0u);
+    uint8_t center_val = daemon.strip_last_value;
+
+    /* Small tremble (< STRIP_TREMBLE_PLAY) must be ignored. */
+    test_make_strip_report(strip, 514u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    test_make_strip_report(strip, 515u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    s61_assert(daemon.strip_last_value == center_val);
+
+    /* Deliberate move to max (1024), confirmed on next sample. */
+    test_make_strip_report(strip, 1024u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    test_make_strip_report(strip, 1024u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    s61_assert(daemon.strip_last_value == APP_DAEMON_STRIP_VALUE_MAX);
+
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(g_hid.button_report_count > initial_flushes);
+    s61_assert(
+        g_hid.last_button_report[1u + APP_LIGHTS_STRIP_FIRST_INDEX + APP_LIGHTS_STRIP_COUNT - 1u] ==
+        APP_LIGHTS_COLOR_WHITE_BRIGHT);
+
+    /* Finger lift (0) clears strip LEDs. */
+    test_make_strip_report(strip, 0u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    s61_assert(daemon.strip_last_value == 0u);
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(
+        g_hid.last_button_report[1u + APP_LIGHTS_STRIP_FIRST_INDEX] == APP_LIGHTS_COLOR_OFF);
+}
+
+static void test_incoming_state_and_usb_reconnect(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    /* Send HELLO + STATE_TRANSPORT (playing + recording) from MPC. */
+    transport_message_t hello = {MSG_HELLO, 3u, {PROTOCOL_VERSION_V1, 1u, 0u}};
+    s61_assert(transport_send(&mpc_side, &hello) == TRANSPORT_STATUS_OK);
+
+    transport_message_t tr = {MSG_STATE_TRANSPORT, 7u, {0u}};
+    tr.payload_bytes[0] = (uint8_t)(APP_TRANSPORT_FLAG_PLAYING | APP_TRANSPORT_FLAG_RECORDING);
+    test_put_u16_le(&tr.payload_bytes[1], 1285u);
+    tr.payload_bytes[3] = 2u;
+    tr.payload_bytes[4] = 3u;
+    s61_assert(transport_send(&mpc_side, &tr) == TRANSPORT_STATUS_OK);
+
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.rx_messages_handled == 2u);
+    s61_assert(daemon.controller.handshake_done);
+    s61_assert(daemon.controller.transport_playing);
+    s61_assert(daemon.controller.transport_recording);
+    s61_assert(g_slots.total_writes > 0u);
+    s61_assert(g_hid.button_report_count == 1u);
+    s61_assert(g_hid.key_report_count == 1u);
+
+    /* Second step with no changes must not re-render or re-flush. */
+    uint32_t renders_before = daemon.slot_renders;
+    uint32_t flushes_before = daemon.hid_led_flushes;
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.slot_renders == renders_before);
+    s61_assert(daemon.hid_led_flushes == flushes_before);
+
+    /* USB reconnect forces full 0x80 + 0x81 LED resend and full slot render. */
+    s61_assert(app_daemon_on_usb_reconnect(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.slot_renders == renders_before + 1u);
+    s61_assert(g_hid.button_report_count == 2u);
+    s61_assert(g_hid.key_report_count == 2u);
+    s61_assert(!daemon.hid_state_initialized);
+
+    /* Simulate transient HID write failure during reconnect -> retry succeeds on step. */
+    g_hid.fail_next_send = true;
+    s61_assert(app_daemon_on_usb_reconnect(&daemon) == APP_DAEMON_ERR_IO);
+    s61_assert(daemon.lights_force_flush);
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(!daemon.lights_force_flush);
+    s61_assert(g_hid.button_report_count == 3u);
+    s61_assert(g_hid.key_report_count == 3u);
+}
+
+static void test_bounded_drain_under_queue_flood(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    /* Flood full queue (64 messages) with PINGs. */
+    for (uint32_t idx = 0u; idx < TRANSPORT_QUEUE_COUNT_MAX; idx++) {
+        transport_message_t ping = {MSG_PING, 1u, {(uint8_t)idx}};
+        s61_assert(transport_send(&mpc_side, &ping) == TRANSPORT_STATUS_OK);
+    }
+
+    /* Step 1 must drain exactly APP_DAEMON_RECV_BUDGET_MAX (32) messages. */
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.rx_messages_handled == APP_DAEMON_RECV_BUDGET_MAX);
+
+    /* Drain the 32 PONG replies on MPC side. */
+    for (uint32_t idx = 0u; idx < APP_DAEMON_RECV_BUDGET_MAX; idx++) {
+        transport_message_t pong;
+        s61_assert(transport_recv(&mpc_side, &pong) == TRANSPORT_STATUS_OK);
+        s61_assert(pong.message_type == MSG_PONG);
+        s61_assert(pong.payload_bytes[0] == (uint8_t)idx);
+    }
+    transport_message_t empty_check;
+    s61_assert(transport_recv(&mpc_side, &empty_check) == TRANSPORT_STATUS_EMPTY);
+
+    /* Step 2 drains remaining 32 messages. */
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.rx_messages_handled == TRANSPORT_QUEUE_COUNT_MAX);
+
+    for (uint32_t idx = APP_DAEMON_RECV_BUDGET_MAX; idx < TRANSPORT_QUEUE_COUNT_MAX; idx++) {
+        transport_message_t pong;
+        s61_assert(transport_recv(&mpc_side, &pong) == TRANSPORT_STATUS_OK);
+        s61_assert(pong.message_type == MSG_PONG);
+        s61_assert(pong.payload_bytes[0] == (uint8_t)idx);
+    }
+
+    /* Step 3 finds queue empty. */
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_OK);
+    s61_assert(daemon.rx_messages_handled == TRANSPORT_QUEUE_COUNT_MAX);
+}
+
+int main(void)
+{
+    test_hid_buttons_and_malformed();
+    test_hid_knobs_wraparound_and_tremble();
+    test_hid_encoder_wraparound_and_push();
+    test_hid_touch_strip_and_leds();
+    test_incoming_state_and_usb_reconnect();
+    test_bounded_drain_under_queue_flood();
+    (void)printf("PASS  test_app_daemon (all 6 suites)\n");
+    return 0;
+}

@@ -1,0 +1,516 @@
+#include "app/app_daemon.h"
+
+#include <string.h>
+
+#include "s61_assert.h"
+
+S61_STATIC_ASSERT(
+    APP_DAEMON_HID_FLAG_BYTES * 8u == APP_DAEMON_HID_FLAG_BITS,
+    "HID flag byte count must match flag bit count");
+S61_STATIC_ASSERT(
+    APP_DAEMON_HID_KNOB_OFFSET + (APP_BANK_TRACK_COUNT * 2u) <= APP_DAEMON_HID_ENCODER_OFFSET,
+    "HID knob field must not overlap encoder byte");
+S61_STATIC_ASSERT(
+    APP_DAEMON_HID_CONTROLS_BYTES_MIN == APP_DAEMON_HID_ENCODER_OFFSET + 1u,
+    "Minimum controls report length must cover encoder byte");
+S61_STATIC_ASSERT(
+    APP_DAEMON_HID_STRIP_BYTES_MIN == APP_DAEMON_HID_STRIP_OFFSET + 2u,
+    "Minimum strip report length must cover 16-bit strip position");
+S61_STATIC_ASSERT(
+    APP_DAEMON_RECV_BUDGET_MAX > 0u,
+    "Receive budget must be positive");
+
+static void app_daemon_assert_invariants(const app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(daemon->transport != NULL);
+    s61_assert(daemon->prev_encoder_raw <= APP_DAEMON_ENCODER_MASK);
+    s61_assert(daemon->strip_last_value <= APP_DAEMON_STRIP_VALUE_MAX);
+    s61_assert(daemon->strip_last_sent_pos <= APP_DAEMON_STRIP_RANGE);
+    s61_assert(daemon->strip_pending_pos <= APP_DAEMON_STRIP_RANGE);
+
+    for (uint8_t knob_index = 0u; knob_index < APP_BANK_TRACK_COUNT; knob_index++) {
+        s61_assert(daemon->prev_knob_positions[knob_index] < APP_DAEMON_KNOB_RANGE);
+    }
+}
+
+static uint16_t app_daemon_read_u16_le(const uint8_t *bytes)
+{
+    s61_assert(bytes != NULL);
+    uint16_t low_byte = (uint16_t)bytes[0];
+    uint16_t high_byte = (uint16_t)((uint16_t)bytes[1] << 8u);
+    return (uint16_t)(low_byte | high_byte);
+}
+
+static bool app_daemon_flag_is_set(
+    const uint8_t flag_bytes[APP_DAEMON_HID_FLAG_BYTES],
+    uint8_t bit_index)
+{
+    s61_assert(flag_bytes != NULL);
+    s61_assert(bit_index < APP_DAEMON_HID_FLAG_BITS);
+
+    uint8_t byte_index = (uint8_t)(bit_index / 8u);
+    uint8_t bit_mask = (uint8_t)(1u << (bit_index % 8u));
+    return (flag_bytes[byte_index] & bit_mask) != 0u;
+}
+
+static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
+{
+    s61_assert(flag_bit < APP_DAEMON_HID_FLAG_BITS);
+
+    switch (flag_bit) {
+    case APP_DAEMON_FLAG_BIT_F1: return APP_BTN_F1;
+    case APP_DAEMON_FLAG_BIT_F2: return APP_BTN_F2;
+    case APP_DAEMON_FLAG_BIT_F3: return APP_BTN_F3;
+    case APP_DAEMON_FLAG_BIT_F4: return APP_BTN_F4;
+    case APP_DAEMON_FLAG_BIT_F5: return APP_BTN_F5;
+    case APP_DAEMON_FLAG_BIT_F6: return APP_BTN_F6;
+    case APP_DAEMON_FLAG_BIT_F7: return APP_BTN_F7;
+    case APP_DAEMON_FLAG_BIT_F8: return APP_BTN_F8;
+    case APP_DAEMON_FLAG_BIT_PLAY: return APP_BTN_PLAY;
+    case APP_DAEMON_FLAG_BIT_LOOP: return APP_BTN_LOOP;
+    case APP_DAEMON_FLAG_BIT_UNDO: return APP_BTN_UNDO;
+    case APP_DAEMON_FLAG_BIT_SHIFT: return APP_BTN_SHIFT;
+    case APP_DAEMON_FLAG_BIT_STOP: return APP_BTN_STOP;
+    case APP_DAEMON_FLAG_BIT_RECORD: return APP_BTN_RECORD;
+    case APP_DAEMON_FLAG_BIT_METRO: return APP_BTN_METRO;
+    case APP_DAEMON_FLAG_BIT_BANK_NEXT: return APP_BTN_BANK_NEXT;
+    case APP_DAEMON_FLAG_BIT_BANK_PREV: return APP_BTN_BANK_PREV;
+    case APP_DAEMON_FLAG_BIT_PAGE_CLIPS: return APP_BTN_PAGE_CLIPS;
+    case APP_DAEMON_FLAG_BIT_QLINK_PAGE: return APP_BTN_QLINK_PAGE;
+    case APP_DAEMON_FLAG_BIT_PAGE_TRACK: return APP_BTN_PAGE_TRACK;
+    case APP_DAEMON_FLAG_BIT_PAGE_MIXER: return APP_BTN_PAGE_MIXER;
+    case APP_DAEMON_FLAG_BIT_PAGE_QLINKS: return APP_BTN_PAGE_QLINKS;
+    case APP_DAEMON_FLAG_BIT_PAGE_SETUP: return APP_BTN_PAGE_SETUP;
+    case APP_DAEMON_FLAG_BIT_ENCODER_MODE: return APP_BTN_ENCODER_MODE;
+    default: return APP_BTN_COUNT;
+    }
+}
+
+static void app_daemon_reset_hid_state(app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+
+    (void)memset(daemon->prev_flag_bytes, 0, sizeof(daemon->prev_flag_bytes));
+    (void)memset(daemon->prev_knob_positions, 0, sizeof(daemon->prev_knob_positions));
+    daemon->prev_encoder_raw = 0u;
+    daemon->hid_state_initialized = false;
+    daemon->strip_last_sent_pos = 0u;
+    daemon->strip_pending_pos = 0u;
+    daemon->strip_last_value = 0u;
+
+    s61_assert(!daemon->hid_state_initialized);
+}
+
+static int8_t app_daemon_knob_clicks(uint16_t prev_pos, uint16_t curr_pos)
+{
+    s61_assert(prev_pos < APP_DAEMON_KNOB_RANGE);
+    s61_assert(curr_pos < APP_DAEMON_KNOB_RANGE);
+
+    int32_t delta = (int32_t)curr_pos - (int32_t)prev_pos;
+    int32_t half_range = (int32_t)(APP_DAEMON_KNOB_RANGE / 2u);
+    if (delta > half_range) {
+        delta -= (int32_t)APP_DAEMON_KNOB_RANGE;
+    } else if (delta < -half_range) {
+        delta += (int32_t)APP_DAEMON_KNOB_RANGE;
+    }
+
+    int32_t clicks = delta / (int32_t)APP_DAEMON_KNOB_COUNTS_PER_CLICK;
+    if (clicks > 127) {
+        clicks = 127;
+    } else if (clicks < -127) {
+        clicks = -127;
+    }
+    return (int8_t)clicks;
+}
+
+static app_daemon_status_t app_daemon_process_buttons(
+    app_daemon_t *daemon,
+    const uint8_t new_flags[APP_DAEMON_HID_FLAG_BYTES],
+    bool *encoder_pushed_edge_out)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(new_flags != NULL);
+    s61_assert(encoder_pushed_edge_out != NULL);
+
+    *encoder_pushed_edge_out = false;
+    app_daemon_status_t status = APP_DAEMON_OK;
+
+    for (uint8_t bit = 0u; bit < APP_DAEMON_HID_FLAG_BITS; bit++) {
+        bool was_set = app_daemon_flag_is_set(daemon->prev_flag_bytes, bit);
+        bool is_set = app_daemon_flag_is_set(new_flags, bit);
+        if (was_set == is_set) {
+            continue;
+        }
+
+        if (bit == APP_DAEMON_FLAG_BIT_ENCODER_PUSH) {
+            if (is_set) {
+                *encoder_pushed_edge_out = true;
+            }
+            continue;
+        }
+
+        uint8_t button_id = app_daemon_map_flag_bit(bit);
+        if (button_id >= APP_BTN_COUNT) {
+            continue;
+        }
+
+        app_controller_status_t ctrl_st = app_controller_on_button(
+            &daemon->controller,
+            button_id,
+            is_set,
+            daemon->transport);
+        daemon->slots_dirty = true;
+        if (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) {
+            status = APP_DAEMON_ERR_TRANSPORT;
+        }
+    }
+
+    (void)memcpy(daemon->prev_flag_bytes, new_flags, APP_DAEMON_HID_FLAG_BYTES);
+    return status;
+}
+
+static app_daemon_status_t app_daemon_process_knobs(
+    app_daemon_t *daemon,
+    const uint16_t raw_positions[APP_BANK_TRACK_COUNT])
+{
+    s61_assert(daemon != NULL);
+    s61_assert(raw_positions != NULL);
+
+    app_daemon_status_t status = APP_DAEMON_OK;
+    for (uint8_t knob_index = 0u; knob_index < APP_BANK_TRACK_COUNT; knob_index++) {
+        uint16_t curr_pos = raw_positions[knob_index];
+        s61_assert(curr_pos < APP_DAEMON_KNOB_RANGE);
+
+        int8_t clicks = app_daemon_knob_clicks(daemon->prev_knob_positions[knob_index], curr_pos);
+        if (clicks == 0) {
+            continue;
+        }
+
+        int32_t advanced = (int32_t)daemon->prev_knob_positions[knob_index] +
+            ((int32_t)clicks * (int32_t)APP_DAEMON_KNOB_COUNTS_PER_CLICK) +
+            (int32_t)APP_DAEMON_KNOB_RANGE;
+        daemon->prev_knob_positions[knob_index] =
+            (uint16_t)(advanced % (int32_t)APP_DAEMON_KNOB_RANGE);
+
+        app_controller_status_t ctrl_st = app_controller_on_knob(
+            &daemon->controller,
+            knob_index,
+            clicks,
+            daemon->transport);
+        daemon->slots_dirty = true;
+        if (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) {
+            status = APP_DAEMON_ERR_TRANSPORT;
+        }
+    }
+
+    return status;
+}
+
+static app_daemon_status_t app_daemon_process_controls_report(
+    app_daemon_t *daemon,
+    const uint8_t *report_bytes,
+    uint16_t report_bytes_len)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(report_bytes != NULL);
+    s61_assert(report_bytes_len >= APP_DAEMON_HID_CONTROLS_BYTES_MIN);
+
+    uint8_t enc_raw = (uint8_t)(report_bytes[APP_DAEMON_HID_ENCODER_OFFSET] &
+        APP_DAEMON_ENCODER_MASK);
+    uint16_t raw_positions[APP_BANK_TRACK_COUNT];
+    for (uint8_t knob_index = 0u; knob_index < APP_BANK_TRACK_COUNT; knob_index++) {
+        uint16_t offset = (uint16_t)(APP_DAEMON_HID_KNOB_OFFSET + (knob_index * 2u));
+        uint16_t raw_val = app_daemon_read_u16_le(&report_bytes[offset]);
+        raw_positions[knob_index] = (uint16_t)(raw_val % APP_DAEMON_KNOB_RANGE);
+    }
+
+    if (!daemon->hid_state_initialized) {
+        daemon->prev_encoder_raw = enc_raw;
+        (void)memcpy(daemon->prev_knob_positions, raw_positions, sizeof(raw_positions));
+        daemon->hid_state_initialized = true;
+    }
+
+    if (report_bytes_len > APP_DAEMON_HID_FIRST_KEY_OFFSET) {
+        uint8_t first_key = report_bytes[APP_DAEMON_HID_FIRST_KEY_OFFSET];
+        if (first_key < APP_MIDI_NOTE_COUNT &&
+            first_key != daemon->controller.lights.base_midi_note) {
+            app_lights_set_base_note(&daemon->controller.lights, first_key);
+        }
+    }
+
+    bool enc_pushed = false;
+    app_daemon_status_t btn_status =
+        app_daemon_process_buttons(daemon, &report_bytes[1], &enc_pushed);
+
+    int32_t enc_delta =
+        (int32_t)((enc_raw - daemon->prev_encoder_raw) & APP_DAEMON_ENCODER_MASK);
+    if (enc_delta >= 8) {
+        enc_delta -= 16;
+    }
+    daemon->prev_encoder_raw = enc_raw;
+
+    app_daemon_status_t enc_status = APP_DAEMON_OK;
+    if (enc_delta != 0 || enc_pushed) {
+        app_controller_status_t ctrl_st = app_controller_on_encoder(
+            &daemon->controller,
+            (int8_t)enc_delta,
+            enc_pushed,
+            daemon->transport);
+        daemon->slots_dirty = true;
+        if (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) {
+            enc_status = APP_DAEMON_ERR_TRANSPORT;
+        }
+    }
+
+    app_daemon_status_t knob_status = app_daemon_process_knobs(daemon, raw_positions);
+    if (btn_status != APP_DAEMON_OK) {
+        return btn_status;
+    }
+    if (enc_status != APP_DAEMON_OK) {
+        return enc_status;
+    }
+    return knob_status;
+}
+
+static void app_daemon_apply_strip_position(app_daemon_t *daemon, uint16_t position)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(position <= APP_DAEMON_STRIP_RANGE);
+
+    uint8_t strip_value = 0u;
+    if (position > 0u) {
+        uint32_t scaled = 1u + (((uint32_t)(position - 1u) * (APP_DAEMON_STRIP_VALUE_MAX - 1u)) /
+            (APP_DAEMON_STRIP_RANGE - 1u));
+        strip_value = (uint8_t)scaled;
+    }
+
+    daemon->strip_last_sent_pos = position;
+    if (strip_value == daemon->strip_last_value) {
+        return;
+    }
+
+    daemon->strip_last_value = strip_value;
+    if (strip_value == 0u) {
+        for (uint8_t idx = 0u; idx < APP_LIGHTS_STRIP_COUNT; idx++) {
+            app_lights_set_button(
+                &daemon->controller.lights,
+                (uint8_t)(APP_LIGHTS_STRIP_FIRST_INDEX + idx),
+                APP_LIGHTS_COLOR_OFF);
+        }
+    } else {
+        uint8_t bar_pos = (uint8_t)(((uint32_t)(strip_value - 1u) *
+            (APP_LIGHTS_STRIP_COUNT - 1u)) / (APP_DAEMON_STRIP_VALUE_MAX - 1u));
+        app_lights_set_strip_bar(
+            &daemon->controller.lights,
+            bar_pos,
+            APP_LIGHTS_COLOR_WHITE_BRIGHT);
+    }
+    daemon->slots_dirty = true;
+}
+
+static void app_daemon_process_strip_report(
+    app_daemon_t *daemon,
+    const uint8_t *report_bytes,
+    uint16_t report_bytes_len)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(report_bytes != NULL);
+    s61_assert(report_bytes_len >= APP_DAEMON_HID_STRIP_BYTES_MIN);
+
+    uint16_t position = app_daemon_read_u16_le(&report_bytes[APP_DAEMON_HID_STRIP_OFFSET]);
+    if (position > APP_DAEMON_STRIP_RANGE) {
+        position = APP_DAEMON_STRIP_RANGE;
+    }
+
+    if (position == 0u || daemon->strip_last_value == 0u) {
+        daemon->strip_pending_pos = 0u;
+        app_daemon_apply_strip_position(daemon, position);
+        return;
+    }
+
+    uint16_t moved = (daemon->strip_pending_pos > daemon->strip_last_sent_pos)
+        ? (uint16_t)(daemon->strip_pending_pos - daemon->strip_last_sent_pos)
+        : (uint16_t)(daemon->strip_last_sent_pos - daemon->strip_pending_pos);
+
+    if (daemon->strip_pending_pos > 0u &&
+        (moved >= APP_DAEMON_STRIP_TREMBLE_PLAY ||
+         daemon->strip_pending_pos == 1u ||
+         daemon->strip_pending_pos == APP_DAEMON_STRIP_RANGE)) {
+        app_daemon_apply_strip_position(daemon, daemon->strip_pending_pos);
+    }
+    daemon->strip_pending_pos = position;
+}
+
+static app_daemon_status_t app_daemon_flush_outputs(app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+    app_daemon_assert_invariants(daemon);
+
+    if (daemon->slots_dirty && daemon->slot_sink != NULL) {
+        app_controller_render_slots(
+            &daemon->controller,
+            daemon->slot_sink,
+            daemon->slot_sink_ctx);
+        daemon->slots_dirty = false;
+        daemon->slot_renders++;
+    }
+
+    if (daemon->hid_send == NULL) {
+        daemon->lights_force_flush = false;
+        return APP_DAEMON_OK;
+    }
+
+    bool force = daemon->lights_force_flush;
+    bool btn_dirty = app_lights_build_button_report(
+        &daemon->controller.lights,
+        daemon->tx_button_report,
+        force);
+    if (btn_dirty) {
+        if (!daemon->hid_send(
+                daemon->hid_send_ctx,
+                daemon->tx_button_report,
+                APP_LIGHTS_BUTTON_REPORT_BYTES)) {
+            daemon->lights_force_flush = true;
+            return APP_DAEMON_ERR_IO;
+        }
+        daemon->hid_led_flushes++;
+    }
+
+    if (app_lights_build_key_report(&daemon->controller.lights, daemon->tx_key_report, force)) {
+        if (!daemon->hid_send(
+                daemon->hid_send_ctx,
+                daemon->tx_key_report,
+                APP_LIGHTS_KEY_REPORT_BYTES)) {
+            daemon->lights_force_flush = true;
+            return APP_DAEMON_ERR_IO;
+        }
+        daemon->hid_led_flushes++;
+    }
+
+    daemon->lights_force_flush = false;
+    return APP_DAEMON_OK;
+}
+
+void app_daemon_init(
+    app_daemon_t *daemon,
+    const app_daemon_config_t *config)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(config != NULL);
+    s61_assert(config->transport != NULL);
+
+    (void)memset(daemon, 0, sizeof(*daemon));
+    daemon->transport = config->transport;
+    daemon->slot_sink = config->slot_sink;
+    daemon->slot_sink_ctx = config->slot_sink_ctx;
+    daemon->hid_send = config->hid_send;
+    daemon->hid_send_ctx = config->hid_send_ctx;
+
+    uint8_t key_count = (config->key_count == APP_KEY_COUNT_S49)
+        ? APP_KEY_COUNT_S49
+        : APP_KEY_COUNT_S61;
+    uint8_t base_note = (config->base_midi_note < APP_MIDI_NOTE_COUNT)
+        ? config->base_midi_note
+        : 36u;
+
+    app_controller_init(&daemon->controller, key_count, base_note);
+    app_daemon_reset_hid_state(daemon);
+    daemon->slots_dirty = true;
+    daemon->lights_force_flush = true;
+
+    app_daemon_assert_invariants(daemon);
+}
+
+app_daemon_status_t app_daemon_on_hid_report(
+    app_daemon_t *daemon,
+    const uint8_t *report_bytes,
+    uint16_t report_bytes_len)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(report_bytes != NULL);
+    app_daemon_assert_invariants(daemon);
+
+    if (report_bytes_len == 0u) {
+        daemon->hid_reports_ignored++;
+        return APP_DAEMON_ERR_MALFORMED;
+    }
+
+    uint8_t report_id = report_bytes[0];
+    if (report_id == APP_DAEMON_HID_REPORT_CONTROLS_ID) {
+        if (report_bytes_len < APP_DAEMON_HID_CONTROLS_BYTES_MIN) {
+            daemon->hid_reports_ignored++;
+            return APP_DAEMON_ERR_MALFORMED;
+        }
+        daemon->hid_reports_handled++;
+        app_daemon_status_t status =
+            app_daemon_process_controls_report(daemon, report_bytes, report_bytes_len);
+        app_daemon_assert_invariants(daemon);
+        return status;
+    }
+
+    if (report_id == APP_DAEMON_HID_REPORT_STRIP_ID) {
+        if (report_bytes_len < APP_DAEMON_HID_STRIP_BYTES_MIN) {
+            daemon->hid_reports_ignored++;
+            return APP_DAEMON_ERR_MALFORMED;
+        }
+        daemon->hid_reports_handled++;
+        app_daemon_process_strip_report(daemon, report_bytes, report_bytes_len);
+        app_daemon_assert_invariants(daemon);
+        return APP_DAEMON_OK;
+    }
+
+    daemon->hid_reports_ignored++;
+    return APP_DAEMON_OK;
+}
+
+app_daemon_status_t app_daemon_step(app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+    app_daemon_assert_invariants(daemon);
+
+    for (uint32_t msg_index = 0u; msg_index < APP_DAEMON_RECV_BUDGET_MAX; msg_index++) {
+        transport_message_t rx_msg;
+        transport_status_t rx_status = transport_recv(daemon->transport, &rx_msg);
+
+        if (rx_status == TRANSPORT_STATUS_EMPTY) {
+            break;
+        }
+        if (rx_status == TRANSPORT_STATUS_DISCONNECTED || rx_status == TRANSPORT_STATUS_ERR_IO) {
+            return APP_DAEMON_ERR_TRANSPORT;
+        }
+        if (rx_status != TRANSPORT_STATUS_OK) {
+            daemon->rx_messages_malformed++;
+            continue;
+        }
+
+        app_controller_status_t ctrl_st =
+            app_controller_handle_message(&daemon->controller, &rx_msg, daemon->transport);
+        if (ctrl_st == APP_CONTROLLER_OK) {
+            daemon->rx_messages_handled++;
+            daemon->slots_dirty = true;
+        } else if (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) {
+            return APP_DAEMON_ERR_TRANSPORT;
+        } else {
+            daemon->rx_messages_malformed++;
+        }
+    }
+
+    app_daemon_status_t flush_status = app_daemon_flush_outputs(daemon);
+    app_daemon_assert_invariants(daemon);
+    return flush_status;
+}
+
+app_daemon_status_t app_daemon_on_usb_reconnect(app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+    app_daemon_assert_invariants(daemon);
+
+    app_daemon_reset_hid_state(daemon);
+    daemon->slots_dirty = true;
+    daemon->lights_force_flush = true;
+
+    app_daemon_status_t status = app_daemon_flush_outputs(daemon);
+    app_daemon_assert_invariants(daemon);
+    return status;
+}

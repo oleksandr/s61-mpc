@@ -1,0 +1,554 @@
+#include "app/app_pages_sound.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "s61_assert.h"
+#include "screens.h"
+
+S61_STATIC_ASSERT(APP_FX_SLOT_COUNT == 4u, "FX slot count must match screens.h");
+S61_STATIC_ASSERT(APP_FX_PRESET_LABEL_COUNT == 3u, "FX preset label count must match screens.h");
+S61_STATIC_ASSERT(APP_LIST_LEFT_ROWS == 7u, "Left list rows must match S_FX_LIST");
+S61_STATIC_ASSERT(APP_LIST_RIGHT_ROWS == 6u, "Right list rows must match S_FX_ITEM");
+S61_STATIC_ASSERT(APP_SOUND_KNOB_COUNT == 8u, "Sound knob count must match S_KNOB_NAME");
+S61_STATIC_ASSERT(
+    APP_SOUND_TEXT_BYTES_MAX < SLOT_SIZE,
+    "Sound text buffer must fit inside SLOT_SIZE");
+
+static void app_pages_sound_copy_text(char *target, size_t target_cap, const char *source);
+static void app_pages_sound_update_scrollbar(app_sound_list_t *list);
+static const char *app_pages_sound_list_page_name(app_list_kind_t kind);
+static void app_pages_sound_render_effects(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+static void app_pages_sound_render_list(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+static void app_pages_sound_render_knobs(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+
+void app_pages_sound_init(app_pages_sound_t *state)
+{
+    s61_assert(state != NULL);
+
+    (void)memset(state, 0, sizeof(*state));
+    state->active_page = APP_SOUND_PAGE_EFFECTS;
+    state->selected_slot_index = 0u;
+    state->bypass_all = false;
+    state->list.kind = APP_LIST_KIND_FXLIST;
+    state->list.active_side = APP_LIST_SIDE_LEFT;
+    state->focus_knob_index = APP_SOUND_FOCUS_NONE;
+
+    s61_assert(state->selected_slot_index < APP_FX_SLOT_COUNT);
+    s61_assert(state->focus_knob_index == APP_SOUND_FOCUS_NONE);
+}
+
+app_sound_status_t app_pages_sound_set_page(
+    app_pages_sound_t *state,
+    app_sound_page_kind_t page)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->active_page < APP_SOUND_PAGE_COUNT);
+
+    if (page >= APP_SOUND_PAGE_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    state->active_page = page;
+    s61_assert(state->active_page == page);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_select_slot(
+    app_pages_sound_t *state,
+    uint8_t slot_index)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->selected_slot_index < APP_FX_SLOT_COUNT);
+
+    if (slot_index >= APP_FX_SLOT_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    state->selected_slot_index = slot_index;
+    s61_assert(state->selected_slot_index < APP_FX_SLOT_COUNT);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_set_fx_slot(
+    app_pages_sound_t *state,
+    uint8_t slot_index,
+    const char *effect_name,
+    bool enabled,
+    uint16_t preset_index,
+    uint16_t preset_count)
+{
+    s61_assert(state != NULL);
+    s61_assert(effect_name != NULL);
+
+    if (slot_index >= APP_FX_SLOT_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+    if (preset_count > 0u && preset_index >= preset_count) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    app_fx_slot_t *slot = &state->fx_slots[slot_index];
+    slot->is_used = (effect_name[0] != '\0');
+    slot->is_enabled = enabled;
+    slot->preset_count = preset_count;
+    slot->preset_index = (preset_count > 0u) ? preset_index : 0u;
+    app_pages_sound_copy_text(slot->effect_name, sizeof(slot->effect_name), effect_name);
+
+    s61_assert(slot->preset_count == 0u || slot->preset_index < slot->preset_count);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_set_fx_presets(
+    app_pages_sound_t *state,
+    uint8_t slot_index,
+    const char *prev_label,
+    const char *curr_label,
+    const char *next_label)
+{
+    s61_assert(state != NULL);
+    s61_assert(prev_label != NULL);
+    s61_assert(curr_label != NULL);
+    s61_assert(next_label != NULL);
+
+    if (slot_index >= APP_FX_SLOT_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    app_fx_slot_t *slot = &state->fx_slots[slot_index];
+    app_pages_sound_copy_text(slot->preset_labels[0], sizeof(slot->preset_labels[0]), prev_label);
+    app_pages_sound_copy_text(slot->preset_labels[1], sizeof(slot->preset_labels[1]), curr_label);
+    app_pages_sound_copy_text(slot->preset_labels[2], sizeof(slot->preset_labels[2]), next_label);
+    return APP_SOUND_OK;
+}
+
+void app_pages_sound_set_bypass_all(app_pages_sound_t *state, bool bypass_all)
+{
+    s61_assert(state != NULL);
+
+    state->bypass_all = bypass_all;
+    s61_assert(state->bypass_all == bypass_all);
+}
+
+app_sound_status_t app_pages_sound_set_list_kind(
+    app_pages_sound_t *state,
+    app_list_kind_t kind)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->list.kind < APP_LIST_KIND_COUNT);
+
+    if (kind >= APP_LIST_KIND_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    state->list.kind = kind;
+    s61_assert(state->list.kind < APP_LIST_KIND_COUNT);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_set_list_tab(
+    app_pages_sound_t *state,
+    uint8_t tab_index)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->list.tab_index < APP_LIST_TAB_COUNT);
+
+    if (tab_index >= APP_LIST_TAB_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    state->list.tab_index = tab_index;
+    s61_assert(state->list.tab_index < APP_LIST_TAB_COUNT);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_set_list_rows(
+    app_pages_sound_t *state,
+    app_list_side_t side,
+    const char *const *rows,
+    uint8_t row_count,
+    uint16_t total_item_count,
+    uint16_t scroll_offset)
+{
+    s61_assert(state != NULL);
+    s61_assert(row_count == 0u || rows != NULL);
+
+    if (side >= APP_LIST_SIDE_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    uint8_t row_cap = (side == APP_LIST_SIDE_LEFT) ? APP_LIST_LEFT_ROWS : APP_LIST_RIGHT_ROWS;
+    if (row_count > row_cap) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    app_sound_list_t *list = &state->list;
+    for (uint8_t row = 0u; row < row_cap; row++) {
+        char *dst = (side == APP_LIST_SIDE_LEFT) ? list->left_rows[row] : list->right_rows[row];
+        if (row < row_count && rows[row] != NULL) {
+            app_pages_sound_copy_text(dst, APP_SOUND_TEXT_BYTES_MAX + 1u, rows[row]);
+        } else {
+            dst[0] = '\0';
+        }
+    }
+
+    if (side == APP_LIST_SIDE_LEFT) {
+        list->left_row_count = row_count;
+        if (row_count == 0u) {
+            list->left_cursor_row = 0u;
+        } else if (list->left_cursor_row >= row_count) {
+            list->left_cursor_row = (uint8_t)(row_count - 1u);
+        }
+        list->total_item_count = total_item_count;
+        list->scroll_offset = scroll_offset;
+        app_pages_sound_update_scrollbar(list);
+    } else {
+        list->right_row_count = row_count;
+        if (row_count == 0u) {
+            list->right_cursor_row = 0u;
+        } else if (list->right_cursor_row >= row_count) {
+            list->right_cursor_row = (uint8_t)(row_count - 1u);
+        }
+    }
+
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_scroll_list(
+    app_pages_sound_t *state,
+    int8_t delta)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->list.active_side < APP_LIST_SIDE_COUNT);
+
+    app_sound_list_t *list = &state->list;
+    uint8_t row_count =
+        (list->active_side == APP_LIST_SIDE_LEFT) ? list->left_row_count : list->right_row_count;
+    if (row_count == 0u) {
+        return APP_SOUND_ERR_EMPTY;
+    }
+
+    uint8_t current_row =
+        (list->active_side == APP_LIST_SIDE_LEFT) ? list->left_cursor_row : list->right_cursor_row;
+    int32_t next_row = (int32_t)current_row + (int32_t)delta;
+    if (next_row < 0) {
+        next_row = 0;
+    } else if (next_row >= (int32_t)row_count) {
+        next_row = (int32_t)row_count - 1;
+    }
+
+    if (list->active_side == APP_LIST_SIDE_LEFT) {
+        list->left_cursor_row = (uint8_t)next_row;
+        app_pages_sound_update_scrollbar(list);
+        s61_assert(list->left_cursor_row < list->left_row_count);
+    } else {
+        list->right_cursor_row = (uint8_t)next_row;
+        s61_assert(list->right_cursor_row < list->right_row_count);
+    }
+
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_switch_side(
+    app_pages_sound_t *state,
+    app_list_side_t side)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->list.active_side < APP_LIST_SIDE_COUNT);
+
+    if (side >= APP_LIST_SIDE_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    uint8_t target_rows =
+        (side == APP_LIST_SIDE_LEFT) ? state->list.left_row_count : state->list.right_row_count;
+    if (target_rows == 0u) {
+        return APP_SOUND_ERR_EMPTY;
+    }
+
+    state->list.active_side = side;
+    s61_assert(state->list.active_side == side);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_set_knob(
+    app_pages_sound_t *state,
+    uint8_t knob_index,
+    const char *name,
+    const char *value_text,
+    uint16_t bar_permille,
+    bool is_bipolar)
+{
+    s61_assert(state != NULL);
+    s61_assert(name != NULL);
+    s61_assert(value_text != NULL);
+
+    if (knob_index >= APP_SOUND_KNOB_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+    if (bar_permille > APP_SOUND_KNOB_BAR_MAX) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    app_sound_knob_t *knob = &state->knobs[knob_index];
+    knob->is_used = (name[0] != '\0');
+    knob->is_bipolar = is_bipolar;
+    knob->bar_permille = bar_permille;
+    app_pages_sound_copy_text(knob->name, sizeof(knob->name), name);
+    app_pages_sound_copy_text(knob->value_text, sizeof(knob->value_text), value_text);
+
+    s61_assert(knob->bar_permille <= APP_SOUND_KNOB_BAR_MAX);
+    return APP_SOUND_OK;
+}
+
+app_sound_status_t app_pages_sound_set_knob_focus(
+    app_pages_sound_t *state,
+    uint8_t knob_index)
+{
+    s61_assert(state != NULL);
+
+    if (knob_index != APP_SOUND_FOCUS_NONE && knob_index >= APP_SOUND_KNOB_COUNT) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    state->focus_knob_index = knob_index;
+    s61_assert(
+        state->focus_knob_index == APP_SOUND_FOCUS_NONE
+        || state->focus_knob_index < APP_SOUND_KNOB_COUNT);
+    return APP_SOUND_OK;
+}
+
+void app_pages_sound_render_slots(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(state != NULL);
+    s61_assert(sink != NULL);
+    s61_assert(state->active_page < APP_SOUND_PAGE_COUNT);
+
+    if (state->active_page == APP_SOUND_PAGE_EFFECTS) {
+        app_pages_sound_render_effects(state, sink, sink_ctx);
+    } else if (state->active_page == APP_SOUND_PAGE_LIST) {
+        app_pages_sound_render_list(state, sink, sink_ctx);
+    } else {
+        app_pages_sound_render_knobs(state, sink, sink_ctx);
+    }
+}
+
+static void app_pages_sound_copy_text(char *target, size_t target_cap, const char *source)
+{
+    s61_assert(target != NULL);
+    s61_assert(target_cap > 0u);
+    s61_assert(source != NULL);
+
+    size_t source_len = strlen(source);
+    size_t copy_len = (source_len < target_cap - 1u) ? source_len : (target_cap - 1u);
+    if (copy_len > 0u) {
+        (void)memcpy(target, source, copy_len);
+    }
+    target[copy_len] = '\0';
+
+    s61_assert(target[copy_len] == '\0');
+}
+
+static void app_pages_sound_update_scrollbar(app_sound_list_t *list)
+{
+    s61_assert(list != NULL);
+    s61_assert(list->left_row_count <= APP_LIST_LEFT_ROWS);
+
+    if (list->left_row_count == 0u || list->total_item_count <= APP_LIST_LEFT_ROWS) {
+        list->scroll_offset = 0u;
+        list->scrollbar_top_px = 0u;
+        list->scrollbar_height_px = 0u;
+        return;
+    }
+
+    uint16_t max_offset = (uint16_t)(list->total_item_count - APP_LIST_LEFT_ROWS);
+    if (list->scroll_offset > max_offset) {
+        list->scroll_offset = max_offset;
+    }
+
+    uint32_t height_px =
+        ((uint32_t)APP_LIST_SCROLLBAR_PX_MAX * (uint32_t)APP_LIST_LEFT_ROWS)
+        / (uint32_t)list->total_item_count;
+    if (height_px < APP_LIST_SCROLLBAR_MIN_PX) {
+        height_px = APP_LIST_SCROLLBAR_MIN_PX;
+    } else if (height_px > APP_LIST_SCROLLBAR_PX_MAX) {
+        height_px = APP_LIST_SCROLLBAR_PX_MAX;
+    }
+
+    uint32_t travel_px = (uint32_t)APP_LIST_SCROLLBAR_PX_MAX - height_px;
+    uint32_t top_px = (travel_px * (uint32_t)list->scroll_offset) / (uint32_t)max_offset;
+
+    list->scrollbar_top_px = (uint8_t)top_px;
+    list->scrollbar_height_px = (uint8_t)height_px;
+
+    s61_assert(list->scrollbar_top_px <= APP_LIST_SCROLLBAR_PX_MAX);
+    s61_assert(list->scrollbar_height_px <= APP_LIST_SCROLLBAR_PX_MAX);
+    s61_assert(
+        (uint16_t)list->scrollbar_top_px + (uint16_t)list->scrollbar_height_px
+        <= APP_LIST_SCROLLBAR_PX_MAX);
+}
+
+static const char *app_pages_sound_list_page_name(app_list_kind_t kind)
+{
+    s61_assert(kind < APP_LIST_KIND_COUNT);
+
+    static const char *const names[APP_LIST_KIND_COUNT] = {
+        "fxlist",
+        "plugins",
+        "keygroups",
+        "kits"
+    };
+    const char *name = names[kind];
+    s61_assert(name != NULL);
+    return name;
+}
+
+static void app_pages_sound_render_effects(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(state != NULL);
+    s61_assert(sink != NULL);
+    s61_assert(state->selected_slot_index < APP_FX_SLOT_COUNT);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    sink(sink_ctx, S_PAGE, "effects");
+
+    for (uint8_t slot_idx = 0u; slot_idx < APP_FX_SLOT_COUNT; slot_idx++) {
+        const app_fx_slot_t *slot = &state->fx_slots[slot_idx];
+        sink(sink_ctx, (uint16_t)(S_FX_NAME + slot_idx), slot->is_used ? slot->effect_name : "");
+
+        for (uint8_t preset_pos = 0u; preset_pos < APP_FX_PRESET_LABEL_COUNT; preset_pos++) {
+            uint16_t preset_slot = (uint16_t)(
+                S_FX_PRESET + (slot_idx * APP_FX_PRESET_LABEL_COUNT) + preset_pos);
+            sink(sink_ctx, preset_slot, slot->is_used ? slot->preset_labels[preset_pos] : "");
+        }
+
+        if (slot->is_used && slot->preset_count > 0u) {
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)(slot->preset_index + 1u));
+            sink(sink_ctx, (uint16_t)(S_FX_NUMBER + slot_idx), text_buf);
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)slot->preset_count);
+            sink(sink_ctx, (uint16_t)(S_FX_COUNT + slot_idx), text_buf);
+        } else {
+            sink(sink_ctx, (uint16_t)(S_FX_NUMBER + slot_idx), "");
+            sink(sink_ctx, (uint16_t)(S_FX_COUNT + slot_idx), "");
+        }
+
+        sink(sink_ctx, (uint16_t)(S_FX_ON + slot_idx), slot->is_enabled ? "1" : "0");
+    }
+
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)state->selected_slot_index);
+    sink(sink_ctx, S_FX_SLOT, text_buf);
+    sink(sink_ctx, S_FX_ALL, state->bypass_all ? "0" : "1");
+}
+
+static void app_pages_sound_render_list(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(state != NULL);
+    s61_assert(sink != NULL);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    const app_sound_list_t *list = &state->list;
+
+    sink(sink_ctx, S_PAGE, app_pages_sound_list_page_name(list->kind));
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->tab_index);
+    sink(sink_ctx, S_FX_GROUP, text_buf);
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)(state->selected_slot_index + 1u));
+    sink(sink_ctx, S_FX_LIST_SLOT, text_buf);
+
+    for (uint8_t row = 0u; row < APP_LIST_LEFT_ROWS; row++) {
+        sink(sink_ctx, (uint16_t)(S_FX_LIST + row),
+            (row < list->left_row_count) ? list->left_rows[row] : "");
+    }
+    if (list->left_row_count > 0u) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->left_cursor_row);
+        sink(sink_ctx, S_FX_ROW, text_buf);
+    } else {
+        sink(sink_ctx, S_FX_ROW, "");
+    }
+
+    if (list->scrollbar_height_px > 0u) {
+        (void)snprintf(
+            text_buf,
+            sizeof(text_buf),
+            "%u %u",
+            (unsigned)list->scrollbar_top_px,
+            (unsigned)list->scrollbar_height_px);
+        sink(sink_ctx, S_FX_BAR, text_buf);
+    } else {
+        sink(sink_ctx, S_FX_BAR, "");
+    }
+
+    sink(sink_ctx, S_FX_SIDE, (list->active_side == APP_LIST_SIDE_RIGHT) ? "1" : "0");
+    sink(sink_ctx, S_FX_TITLE, list->title);
+    sink(
+        sink_ctx,
+        S_FX_KIND,
+        (list->right_kind[0] != '\0')
+            ? list->right_kind
+            : ((list->right_row_count > 0u) ? "presets" : "empty"));
+
+    for (uint8_t row = 0u; row < APP_LIST_RIGHT_ROWS; row++) {
+        sink(sink_ctx, (uint16_t)(S_FX_ITEM + row),
+            (row < list->right_row_count) ? list->right_rows[row] : "");
+    }
+    if (list->right_row_count > 0u) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->right_cursor_row);
+        sink(sink_ctx, S_FX_PICK, text_buf);
+    } else {
+        sink(sink_ctx, S_FX_PICK, "-1");
+    }
+}
+
+static void app_pages_sound_render_knobs(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(state != NULL);
+    s61_assert(sink != NULL);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    sink(sink_ctx, S_PAGE, "sound");
+    sink(sink_ctx, S_TITLE, state->sound_title);
+    sink(sink_ctx, S_POPUP, state->sound_popup);
+
+    for (uint8_t knob_idx = 0u; knob_idx < APP_SOUND_KNOB_COUNT; knob_idx++) {
+        const app_sound_knob_t *knob = &state->knobs[knob_idx];
+        sink(sink_ctx, (uint16_t)(S_KNOB_NAME + knob_idx), knob->is_used ? knob->name : "");
+        sink(sink_ctx, (uint16_t)(S_KNOB_VALUE + knob_idx), knob->is_used ? knob->value_text : "");
+        if (knob->is_used) {
+            (void)snprintf(
+                text_buf,
+                sizeof(text_buf),
+                knob->is_bipolar ? "b%u" : "%u",
+                (unsigned)knob->bar_permille);
+            sink(sink_ctx, (uint16_t)(S_KNOB_BAR + knob_idx), text_buf);
+        } else {
+            sink(sink_ctx, (uint16_t)(S_KNOB_BAR + knob_idx), "");
+        }
+    }
+
+    if (state->focus_knob_index < APP_SOUND_KNOB_COUNT) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)state->focus_knob_index);
+        sink(sink_ctx, S_FOCUS, text_buf);
+    } else {
+        sink(sink_ctx, S_FOCUS, "");
+    }
+}

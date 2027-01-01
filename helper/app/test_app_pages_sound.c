@@ -1,0 +1,200 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "app/app_pages_sound.h"
+#include "s61_assert.h"
+#include "screens.h"
+
+typedef struct {
+    char slots[SLOT_COUNT][APP_SLOT_TEXT_BYTES_MAX];
+    bool seen[SLOT_COUNT];
+} test_slot_capture_t;
+
+static test_slot_capture_t g_capture;
+
+static void test_slot_sink(void *ctx, uint16_t slot, const char *text)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(slot < SLOT_COUNT);
+    s61_assert(text != NULL);
+
+    test_slot_capture_t *cap = (test_slot_capture_t *)ctx;
+    size_t len = strlen(text);
+    if (len >= APP_SLOT_TEXT_BYTES_MAX) {
+        len = APP_SLOT_TEXT_BYTES_MAX - 1u;
+    }
+    if (len > 0u) {
+        (void)memcpy(cap->slots[slot], text, len);
+    }
+    cap->slots[slot][len] = '\0';
+    cap->seen[slot] = true;
+}
+
+static void test_capture_reset(test_slot_capture_t *cap)
+{
+    s61_assert(cap != NULL);
+    (void)memset(cap, 0, sizeof(*cap));
+}
+
+static void test_effects_slots_and_bounds(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+
+    /* Negative space: out-of-range slot, page, and preset index. */
+    s61_assert(app_pages_sound_select_slot(&state, APP_FX_SLOT_COUNT) == APP_SOUND_ERR_RANGE);
+    s61_assert(app_pages_sound_set_page(&state, APP_SOUND_PAGE_COUNT) == APP_SOUND_ERR_RANGE);
+    s61_assert(
+        app_pages_sound_set_fx_slot(&state, 4u, "Delay", true, 0u, 10u) == APP_SOUND_ERR_RANGE);
+    s61_assert(
+        app_pages_sound_set_fx_slot(&state, 0u, "Delay", true, 10u, 10u) == APP_SOUND_ERR_RANGE);
+    s61_assert(
+        app_pages_sound_set_fx_presets(&state, 4u, "A", "B", "C") == APP_SOUND_ERR_RANGE);
+
+    /* Positive space: populate slot 1 and select it. */
+    s61_assert(app_pages_sound_select_slot(&state, 1u) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_fx_slot(&state, 1u, "AIR Reverb", true, 2u, 12u) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_fx_presets(&state, 1u, "Small Hall", "Large Hall", "Cathedral")
+        == APP_SOUND_OK);
+    app_pages_sound_set_bypass_all(&state, true);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "effects") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_NAME + 0u], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_NAME + 1u], "AIR Reverb") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_PRESET + 3u], "Small Hall") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_PRESET + 4u], "Large Hall") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_PRESET + 5u], "Cathedral") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_NUMBER + 1u], "3") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_COUNT + 1u], "12") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_ON + 1u], "1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_SLOT], "1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_ALL], "0") == 0);
+}
+
+static void test_browser_list_empty_and_scrolling(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+    s61_assert(app_pages_sound_set_page(&state, APP_SOUND_PAGE_LIST) == APP_SOUND_OK);
+
+    /* Negative space: empty list operations and invalid indices. */
+    s61_assert(app_pages_sound_scroll_list(&state, 1) == APP_SOUND_ERR_EMPTY);
+    s61_assert(app_pages_sound_switch_side(&state, APP_LIST_SIDE_RIGHT) == APP_SOUND_ERR_EMPTY);
+    s61_assert(app_pages_sound_switch_side(&state, APP_LIST_SIDE_COUNT) == APP_SOUND_ERR_RANGE);
+    s61_assert(app_pages_sound_set_list_kind(&state, APP_LIST_KIND_COUNT) == APP_SOUND_ERR_RANGE);
+    s61_assert(app_pages_sound_set_list_tab(&state, APP_LIST_TAB_COUNT) == APP_SOUND_ERR_RANGE);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "fxlist") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_ROW], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_BAR], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_PICK], "-1") == 0);
+
+    /* Populate left (7 rows of 28 total) and right (3 rows). */
+    const char *left_items[APP_LIST_LEFT_ROWS] = {
+        "/Reverb", "AIR Delay", "AIR Flanger", "AIR Chorus",
+        "AIR Phaser", "AIR Filter", "AIR Limiter"
+    };
+    const char *right_items[3] = {"Warm", "Bright", "Dark"};
+
+    s61_assert(app_pages_sound_set_list_kind(&state, APP_LIST_KIND_PLUGINS) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_set_list_tab(&state, 3u) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_list_rows(&state, APP_LIST_SIDE_LEFT, left_items, 8u, 28u, 0u)
+        == APP_SOUND_ERR_RANGE);
+    s61_assert(
+        app_pages_sound_set_list_rows(
+            &state, APP_LIST_SIDE_LEFT, left_items, APP_LIST_LEFT_ROWS, 28u, 10u)
+        == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_list_rows(&state, APP_LIST_SIDE_RIGHT, right_items, 3u, 3u, 0u)
+        == APP_SOUND_OK);
+
+    /* Bounds clamping on left side. */
+    s61_assert(app_pages_sound_scroll_list(&state, -5) == APP_SOUND_OK);
+    s61_assert(state.list.left_cursor_row == 0u);
+    s61_assert(app_pages_sound_scroll_list(&state, 20) == APP_SOUND_OK);
+    s61_assert(state.list.left_cursor_row == APP_LIST_LEFT_ROWS - 1u);
+
+    /* Switch to right side and clamp. */
+    s61_assert(app_pages_sound_switch_side(&state, APP_LIST_SIDE_RIGHT) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_scroll_list(&state, 10) == APP_SOUND_OK);
+    s61_assert(state.list.right_cursor_row == 2u);
+    s61_assert(app_pages_sound_scroll_list(&state, -1) == APP_SOUND_OK);
+    s61_assert(state.list.right_cursor_row == 1u);
+
+    /* Verify scrollbar bounds and rendered slots. */
+    s61_assert(state.list.scrollbar_height_px >= APP_LIST_SCROLLBAR_MIN_PX);
+    s61_assert(
+        (uint16_t)state.list.scrollbar_top_px + (uint16_t)state.list.scrollbar_height_px
+        <= APP_LIST_SCROLLBAR_PX_MAX);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "plugins") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_GROUP], "3") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_SIDE], "1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_ROW], "6") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_PICK], "1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_LIST + 0u], "/Reverb") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FX_ITEM + 1u], "Bright") == 0);
+    s61_assert(g_capture.slots[S_FX_BAR][0] != '\0');
+}
+
+static void test_sound_knobs_and_focus(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+    s61_assert(app_pages_sound_set_page(&state, APP_SOUND_PAGE_SOUND) == APP_SOUND_OK);
+
+    /* Negative space: invalid knob index, bar > 1000, invalid focus. */
+    s61_assert(
+        app_pages_sound_set_knob(&state, APP_SOUND_KNOB_COUNT, "Cut", "50%", 500u, false)
+        == APP_SOUND_ERR_RANGE);
+    s61_assert(
+        app_pages_sound_set_knob(&state, 0u, "Cut", "101%", 1001u, false)
+        == APP_SOUND_ERR_RANGE);
+    s61_assert(
+        app_pages_sound_set_knob_focus(&state, APP_SOUND_KNOB_COUNT) == APP_SOUND_ERR_RANGE);
+
+    /* Positive space: unipolar + bipolar knobs and focus. */
+    s61_assert(
+        app_pages_sound_set_knob(&state, 0u, "Cutoff", "1.2 kHz", 640u, false) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_knob(&state, 1u, "Pan", "R12", 750u, true) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_set_knob_focus(&state, 1u) == APP_SOUND_OK);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "sound") == 0);
+    s61_assert(strcmp(g_capture.slots[S_KNOB_NAME + 0u], "Cutoff") == 0);
+    s61_assert(strcmp(g_capture.slots[S_KNOB_VALUE + 0u], "1.2 kHz") == 0);
+    s61_assert(strcmp(g_capture.slots[S_KNOB_BAR + 0u], "640") == 0);
+    s61_assert(strcmp(g_capture.slots[S_KNOB_BAR + 1u], "b750") == 0);
+    s61_assert(strcmp(g_capture.slots[S_KNOB_NAME + 2u], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_FOCUS], "1") == 0);
+
+    /* Clear focus. */
+    s61_assert(app_pages_sound_set_knob_focus(&state, APP_SOUND_FOCUS_NONE) == APP_SOUND_OK);
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_FOCUS], "") == 0);
+}
+
+int main(void)
+{
+    test_effects_slots_and_bounds();
+    test_browser_list_empty_and_scrolling();
+    test_sound_knobs_and_focus();
+    (void)printf("test_app_pages_sound: all tests passed\n");
+    return 0;
+}

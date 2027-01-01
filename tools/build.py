@@ -170,7 +170,7 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
             "helper/transport_alsa.c",
         ),
         extra_cflags=(),
-        link_flags=("-lasound",),
+        link_flags=("-ldl",),
         uses_screens_obj=False,
         optional=False,
     ),
@@ -212,9 +212,58 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
             "helper/transport_mem.c",
         ),
         extra_cflags=(),
-        link_flags=("-lm",),
-        uses_screens_obj=True,
-        optional=True,
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_app_pages_sound",
+        primary_source="helper/app/test_app_pages_sound.c",
+        extra_sources=("helper/app/app_pages_sound.c",),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_app_pages_arrange",
+        primary_source="helper/app/test_app_pages_arrange.c",
+        extra_sources=("helper/app/app_pages_arrange.c",),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_app_daemon",
+        primary_source="helper/app/test_app_daemon.c",
+        extra_sources=(
+            "helper/app/app_daemon.c",
+            "helper/app/app_controller.c",
+            "helper/app/app_options.c",
+            "helper/app/app_lights.c",
+            "helper/protocol.c",
+            "helper/transport_mem.c",
+        ),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_properties",
+        primary_source="helper/test_properties.c",
+        extra_sources=(
+            "helper/protocol.c",
+            "helper/transport_mem.c",
+            "helper/app/app_options.c",
+            "helper/app/app_lights.c",
+            "helper/app/app_controller.c",
+        ),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
     ),
     TigerCTestSpec(
         name="test_transport_unix",
@@ -223,11 +272,11 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         extra_cflags=("-D_POSIX_C_SOURCE=200809L",),
         link_flags=(),
         uses_screens_obj=False,
-        optional=True,
+        optional=False,
     ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 7, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 11, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,12 +24,19 @@ enum {
     ALSA_SYM_SEQ_EVENT_OUTPUT_DIRECT = 5,
     ALSA_SYM_SEQ_EVENT_INPUT = 6,
     ALSA_SYM_SEQ_POLL_DESCRIPTORS_COUNT = 7,
-    ALSA_SYM_SEQ_POLL_DESCRIPTORS = 8
+    ALSA_SYM_SEQ_POLL_DESCRIPTORS = 8,
+
+    ALSA_DRAIN_EVENT_COUNT_MAX = 32u,
+    ALSA_EINTR_RETRY_COUNT_MAX = 4u,
+    ALSA_STATE_SLOTS_MAX = 4u
 };
 
 S61_STATIC_ASSERT(
     TRANSPORT_ALSA_SYM_COUNT == 9u,
     "ALSA symbol table slot count must match enum");
+S61_STATIC_ASSERT(
+    (unsigned)ALSA_DRAIN_EVENT_COUNT_MAX <= (unsigned)TRANSPORT_ALSA_RECV_EVENTS_MAX,
+    "ALSA drain bound must not exceed header constant");
 
 typedef int (*alsa_seq_open_fn)(snd_seq_t **, const char *, int, int);
 typedef int (*alsa_seq_close_fn)(snd_seq_t *);
@@ -41,6 +48,7 @@ typedef int (*alsa_seq_create_simple_port_fn)(
     unsigned int,
     unsigned int);
 typedef int (*alsa_seq_event_output_direct_fn)(snd_seq_t *, snd_seq_event_t *);
+typedef int (*alsa_seq_drain_output_fn)(snd_seq_t *);
 typedef int (*alsa_seq_event_input_fn)(snd_seq_t *, snd_seq_event_t **);
 typedef int (*alsa_seq_poll_descriptors_count_fn)(snd_seq_t *, short);
 typedef int (*alsa_seq_poll_descriptors_fn)(snd_seq_t *, struct pollfd *, unsigned int, short);
@@ -48,6 +56,24 @@ typedef int (*alsa_seq_poll_descriptors_fn)(snd_seq_t *, struct pollfd *, unsign
 S61_STATIC_ASSERT(
     sizeof(alsa_seq_open_fn) == sizeof(void *),
     "Function pointer size must match void pointer size for dlsym");
+S61_STATIC_ASSERT(
+    sizeof(alsa_seq_drain_output_fn) == sizeof(void *),
+    "Drain function pointer size must match void pointer size for dlsym");
+
+/*
+ * Per-instance runtime state kept file-scoped so transport.h stays unchanged.
+ * Holds multi-chunk SysEx reassembly buffer and snd_seq_drain_output pointer.
+ */
+typedef struct {
+    const transport_alsa_t *owner;
+    void *fn_drain_output_sym;
+    uint8_t sysex_rx_bytes[PROTOCOL_SYSEX_BYTES_MAX];
+    size_t sysex_rx_bytes_len;
+    bool sysex_in_progress;
+    bool sysex_overflowed;
+} transport_alsa_state_t;
+
+static transport_alsa_state_t g_alsa_states[ALSA_STATE_SLOTS_MAX];
 
 static const char *const transport_alsa_sym_names[TRANSPORT_ALSA_SYM_COUNT] = {
     "snd_seq_open",
@@ -61,9 +87,66 @@ static const char *const transport_alsa_sym_names[TRANSPORT_ALSA_SYM_COUNT] = {
     "snd_seq_poll_descriptors"
 };
 
-static bool transport_alsa_load_symbols(transport_alsa_t *alsa)
+static transport_alsa_state_t *transport_alsa_state_find(const transport_alsa_t *alsa)
 {
     s61_assert(alsa != NULL);
+
+    for (size_t index = 0u; index < ALSA_STATE_SLOTS_MAX; index++) {
+        if (g_alsa_states[index].owner == alsa) {
+            return &g_alsa_states[index];
+        }
+    }
+    return NULL;
+}
+
+static transport_alsa_state_t *transport_alsa_state_acquire(const transport_alsa_t *alsa)
+{
+    s61_assert(alsa != NULL);
+
+    transport_alsa_state_t *existing = transport_alsa_state_find(alsa);
+    if (existing != NULL) {
+        memset(existing, 0, sizeof(*existing));
+        existing->owner = alsa;
+        return existing;
+    }
+
+    for (size_t index = 0u; index < ALSA_STATE_SLOTS_MAX; index++) {
+        if (g_alsa_states[index].owner == NULL) {
+            memset(&g_alsa_states[index], 0, sizeof(g_alsa_states[index]));
+            g_alsa_states[index].owner = alsa;
+            return &g_alsa_states[index];
+        }
+    }
+    return NULL;
+}
+
+static void transport_alsa_state_release(const transport_alsa_t *alsa)
+{
+    s61_assert(alsa != NULL);
+
+    transport_alsa_state_t *state = transport_alsa_state_find(alsa);
+    if (state != NULL) {
+        memset(state, 0, sizeof(*state));
+        s61_assert(state->owner == NULL);
+    }
+}
+
+static void transport_alsa_sysex_reset(transport_alsa_state_t *state)
+{
+    s61_assert(state != NULL);
+
+    state->sysex_rx_bytes_len = 0u;
+    state->sysex_in_progress = false;
+    state->sysex_overflowed = false;
+    s61_assert(state->sysex_rx_bytes_len == 0u);
+}
+
+static bool transport_alsa_load_symbols(
+    transport_alsa_t *alsa,
+    transport_alsa_state_t *state)
+{
+    s61_assert(alsa != NULL);
+    s61_assert(state != NULL);
     s61_assert(alsa->dl_handle == NULL);
 
     void *handle = dlopen(TRANSPORT_ALSA_LIB_NAME, RTLD_NOW | RTLD_LOCAL);
@@ -81,8 +164,17 @@ static bool transport_alsa_load_symbols(transport_alsa_t *alsa)
         alsa->api_symbols[sym_index] = symbol;
     }
 
+    void *drain_sym = dlsym(handle, "snd_seq_drain_output");
+    if (drain_sym == NULL) {
+        (void)dlclose(handle);
+        memset(alsa->api_symbols, 0, sizeof(alsa->api_symbols));
+        return false;
+    }
+
+    state->fn_drain_output_sym = drain_sym;
     alsa->dl_handle = handle;
     s61_assert(alsa->dl_handle != NULL);
+    s61_assert(state->fn_drain_output_sym != NULL);
     return true;
 }
 
@@ -103,10 +195,12 @@ static void transport_alsa_release(transport_alsa_t *alsa)
         alsa->dl_handle = NULL;
     }
 
+    transport_alsa_state_release(alsa);
     memset(alsa->api_symbols, 0, sizeof(alsa->api_symbols));
     alsa->port_id = -1;
     alsa->poll_fd_cached = -1;
     alsa->is_open = false;
+    s61_assert(!alsa->is_open);
 }
 
 static int transport_alsa_query_poll_fd(transport_alsa_t *alsa, snd_seq_t *seq)
@@ -188,7 +282,13 @@ static transport_status_t transport_alsa_init(void *context, const void *config)
         ? cfg->device_name
         : TRANSPORT_ALSA_DEFAULT_DEVICE_NAME;
 
-    if (!transport_alsa_load_symbols(alsa)) {
+    transport_alsa_state_t *state = transport_alsa_state_acquire(alsa);
+    if (state == NULL) {
+        return TRANSPORT_STATUS_ERR_OVERFLOW;
+    }
+
+    if (!transport_alsa_load_symbols(alsa, state)) {
+        transport_alsa_state_release(alsa);
         return TRANSPORT_STATUS_ERR_IO;
     }
 
@@ -218,6 +318,56 @@ static int transport_alsa_poll_fd(void *context)
     return alsa->is_open ? alsa->poll_fd_cached : -1;
 }
 
+static transport_status_t transport_alsa_map_errno(int rc)
+{
+    s61_assert(rc < 0);
+
+    if (rc == -EAGAIN || rc == -EWOULDBLOCK) {
+        return TRANSPORT_STATUS_ERR_OVERFLOW;
+    }
+    return TRANSPORT_STATUS_ERR_IO;
+}
+
+static transport_status_t transport_alsa_send_event(
+    transport_alsa_t *alsa,
+    const transport_alsa_state_t *state,
+    snd_seq_event_t *ev)
+{
+    s61_assert(alsa != NULL);
+    s61_assert(state != NULL);
+    s61_assert(ev != NULL);
+
+    alsa_seq_event_output_direct_fn fn_out = NULL;
+    alsa_seq_drain_output_fn fn_drain = NULL;
+    memcpy(&fn_out, &alsa->api_symbols[ALSA_SYM_SEQ_EVENT_OUTPUT_DIRECT], sizeof(fn_out));
+    memcpy(&fn_drain, &state->fn_drain_output_sym, sizeof(fn_drain));
+    s61_assert(fn_out != NULL);
+    s61_assert(fn_drain != NULL);
+
+    int rc = -EINTR;
+    for (uint32_t retry = 0u; retry < ALSA_EINTR_RETRY_COUNT_MAX; retry++) {
+        rc = fn_out((snd_seq_t *)alsa->seq_handle, ev);
+        if (rc != -EINTR) {
+            break;
+        }
+    }
+    if (rc < 0) {
+        return transport_alsa_map_errno(rc);
+    }
+
+    int drain_rc = -EINTR;
+    for (uint32_t retry = 0u; retry < ALSA_EINTR_RETRY_COUNT_MAX; retry++) {
+        drain_rc = fn_drain((snd_seq_t *)alsa->seq_handle);
+        if (drain_rc != -EINTR) {
+            break;
+        }
+    }
+    if (drain_rc < 0) {
+        return transport_alsa_map_errno(drain_rc);
+    }
+    return TRANSPORT_STATUS_OK;
+}
+
 static transport_status_t transport_alsa_send(
     void *context,
     const transport_message_t *message)
@@ -231,6 +381,9 @@ static transport_status_t transport_alsa_send(
     }
     s61_assert(alsa->seq_handle != NULL);
     s61_assert(alsa->port_id >= 0);
+
+    transport_alsa_state_t *state = transport_alsa_state_find(alsa);
+    s61_assert(state != NULL);
 
     size_t frame_bytes_len = 0u;
     protocol_status_t proto_status = protocol_sysex_encode(
@@ -254,18 +407,88 @@ static transport_status_t transport_alsa_send(
     snd_seq_ev_set_direct(&ev);
     snd_seq_ev_set_sysex(&ev, (unsigned int)frame_bytes_len, alsa->tx_frame_bytes);
 
-    alsa_seq_event_output_direct_fn fn_out = NULL;
-    memcpy(&fn_out, &alsa->api_symbols[ALSA_SYM_SEQ_EVENT_OUTPUT_DIRECT], sizeof(fn_out));
-    s61_assert(fn_out != NULL);
+    return transport_alsa_send_event(alsa, state, &ev);
+}
 
-    int rc = fn_out((snd_seq_t *)alsa->seq_handle, &ev);
-    if (rc == -EAGAIN) {
-        return TRANSPORT_STATUS_ERR_OVERFLOW;
+static transport_status_t transport_alsa_decode_accumulated(
+    transport_alsa_state_t *state,
+    transport_message_t *message_out)
+{
+    s61_assert(state != NULL);
+    s61_assert(message_out != NULL);
+    s61_assert(state->sysex_rx_bytes_len <= PROTOCOL_SYSEX_BYTES_MAX);
+
+    uint8_t message_type = 0u;
+    size_t payload_bytes_len = 0u;
+    protocol_status_t proto_status = protocol_sysex_decode(
+        state->sysex_rx_bytes,
+        state->sysex_rx_bytes_len,
+        &message_type,
+        message_out->payload_bytes,
+        sizeof(message_out->payload_bytes),
+        &payload_bytes_len);
+
+    transport_alsa_sysex_reset(state);
+
+    if (proto_status != PROTOCOL_STATUS_OK) {
+        return TRANSPORT_STATUS_ERR_MALFORMED;
     }
-    if (rc < 0) {
-        return TRANSPORT_STATUS_ERR_IO;
-    }
+
+    s61_assert(payload_bytes_len <= PROTOCOL_PAYLOAD_BYTES_MAX);
+    message_out->message_type = message_type;
+    message_out->payload_bytes_len = (uint16_t)payload_bytes_len;
     return TRANSPORT_STATUS_OK;
+}
+
+static transport_status_t transport_alsa_consume_sysex_chunk(
+    transport_alsa_state_t *state,
+    const uint8_t *chunk_bytes,
+    size_t chunk_bytes_len,
+    transport_message_t *message_out)
+{
+    s61_assert(state != NULL);
+    s61_assert(message_out != NULL);
+
+    if (chunk_bytes == NULL || chunk_bytes_len == 0u) {
+        return TRANSPORT_STATUS_EMPTY;
+    }
+
+    for (size_t byte_index = 0u; byte_index < chunk_bytes_len; byte_index++) {
+        uint8_t byte_val = chunk_bytes[byte_index];
+
+        if (byte_val == PROTOCOL_SYSEX_START) {
+            state->sysex_rx_bytes[0] = byte_val;
+            state->sysex_rx_bytes_len = 1u;
+            state->sysex_in_progress = true;
+            state->sysex_overflowed = false;
+            continue;
+        }
+
+        if (!state->sysex_in_progress) {
+            continue;
+        }
+
+        if (byte_val == PROTOCOL_SYSEX_END) {
+            if (state->sysex_overflowed || state->sysex_rx_bytes_len >= PROTOCOL_SYSEX_BYTES_MAX) {
+                transport_alsa_sysex_reset(state);
+                return TRANSPORT_STATUS_ERR_OVERFLOW;
+            }
+            state->sysex_rx_bytes[state->sysex_rx_bytes_len] = byte_val;
+            state->sysex_rx_bytes_len++;
+            return transport_alsa_decode_accumulated(state, message_out);
+        }
+
+        if (!state->sysex_overflowed) {
+            if (state->sysex_rx_bytes_len < PROTOCOL_SYSEX_BYTES_MAX) {
+                state->sysex_rx_bytes[state->sysex_rx_bytes_len] = byte_val;
+                state->sysex_rx_bytes_len++;
+            } else {
+                state->sysex_overflowed = true;
+            }
+        }
+    }
+
+    return TRANSPORT_STATUS_EMPTY;
 }
 
 static transport_status_t transport_alsa_recv(
@@ -281,14 +504,20 @@ static transport_status_t transport_alsa_recv(
     }
     s61_assert(alsa->seq_handle != NULL);
 
+    transport_alsa_state_t *state = transport_alsa_state_find(alsa);
+    s61_assert(state != NULL);
+
     alsa_seq_event_input_fn fn_in = NULL;
     memcpy(&fn_in, &alsa->api_symbols[ALSA_SYM_SEQ_EVENT_INPUT], sizeof(fn_in));
     s61_assert(fn_in != NULL);
 
-    for (size_t event_index = 0u; event_index < TRANSPORT_ALSA_RECV_EVENTS_MAX; event_index++) {
+    for (size_t event_index = 0u; event_index < ALSA_DRAIN_EVENT_COUNT_MAX; event_index++) {
         snd_seq_event_t *ev = NULL;
         int rc = fn_in((snd_seq_t *)alsa->seq_handle, &ev);
-        if (rc == -EAGAIN || ev == NULL) {
+        if (rc == -EINTR) {
+            continue;
+        }
+        if (rc == -EAGAIN || rc == -EWOULDBLOCK || ev == NULL) {
             return TRANSPORT_STATUS_EMPTY;
         }
         if (rc < 0) {
@@ -298,23 +527,14 @@ static transport_status_t transport_alsa_recv(
             continue;
         }
 
-        uint8_t message_type = 0u;
-        size_t payload_bytes_len = 0u;
-        protocol_status_t proto_status = protocol_sysex_decode(
+        transport_status_t chunk_status = transport_alsa_consume_sysex_chunk(
+            state,
             (const uint8_t *)ev->data.ext.ptr,
             ev->data.ext.len,
-            &message_type,
-            message_out->payload_bytes,
-            sizeof(message_out->payload_bytes),
-            &payload_bytes_len);
-        if (proto_status != PROTOCOL_STATUS_OK) {
-            return TRANSPORT_STATUS_ERR_MALFORMED;
+            message_out);
+        if (chunk_status != TRANSPORT_STATUS_EMPTY) {
+            return chunk_status;
         }
-
-        s61_assert(payload_bytes_len <= PROTOCOL_PAYLOAD_BYTES_MAX);
-        message_out->message_type = message_type;
-        message_out->payload_bytes_len = (uint16_t)payload_bytes_len;
-        return TRANSPORT_STATUS_OK;
     }
 
     return TRANSPORT_STATUS_EMPTY;
