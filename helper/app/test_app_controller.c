@@ -737,9 +737,9 @@ static void test_project_selector_and_browser_instance_nav(void)
 
     test_capture_reset(&g_capture);
     app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
-    s61_assert(strcmp(g_capture.slots[S_PAGE], "plugins") == 0);
-    s61_assert(strcmp(g_capture.slots[S_FX_LIST_SLOT], "PROJECTS") == 0);
-    s61_assert(strcmp(g_capture.slots[S_FX_LIST + 0u], "Empty project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "tools") == 0);
+    s61_assert(strcmp(g_capture.slots[S_NAME], "Project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "Empty project") == 0);
 
     /* Encoder push on Empty project emits MSG_CMD_EFFECTS_RPC (op=1). */
     s61_assert(app_controller_on_encoder(&ctrl, 0, true, &ctrl_side) == APP_CONTROLLER_OK);

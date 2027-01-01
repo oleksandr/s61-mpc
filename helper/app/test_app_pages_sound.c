@@ -204,11 +204,12 @@ static void test_projects_selector_and_encoder(void)
 
     test_capture_reset(&g_capture);
     app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
-    s61_assert(strcmp(g_capture.slots[S_PAGE], "plugins") == 0);
-    s61_assert(strcmp(g_capture.slots[S_FX_LIST_SLOT], "PROJECTS") == 0);
-    s61_assert(strcmp(g_capture.slots[S_FX_TITLE], "PROJECTS") == 0);
-    s61_assert(strcmp(g_capture.slots[S_FX_LIST + 0u], "Empty project") == 0);
-    s61_assert(strcmp(g_capture.slots[S_FX_ROW], "0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "tools") == 0);
+    s61_assert(strcmp(g_capture.slots[S_NAME], "Project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_TITLE], "Open") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "Empty project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE_PICK], "0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_BUTTON], "OPEN") == 0);
 
     /* Push on row 0 -> op=1 (Empty Project). */
     uint8_t op = 0u;

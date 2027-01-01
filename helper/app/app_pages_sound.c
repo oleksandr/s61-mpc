@@ -571,7 +571,7 @@ static const char *app_pages_sound_list_page_name(app_list_kind_t kind)
         "plugins",
         "keygroups",
         "kits",
-        "plugins"
+        "tools"
     };
     const char *name = names[kind];
     s61_assert(name != NULL);
@@ -618,7 +618,7 @@ static void app_pages_sound_render_effects(
     sink(sink_ctx, S_FX_ALL, state->bypass_all ? "0" : "1");
 }
 
-static void app_pages_sound_render_list(
+static void app_pages_sound_render_projects(
     const app_pages_sound_t *state,
     app_slot_sink_fn sink,
     void *sink_ctx)
@@ -629,19 +629,74 @@ static void app_pages_sound_render_list(
     char text_buf[APP_SLOT_TEXT_BYTES_MAX];
     const app_sound_list_t *list = &state->list;
 
-    sink(sink_ctx, S_PAGE, app_pages_sound_list_page_name(list->kind));
-    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->tab_index);
-    sink(sink_ctx, S_FX_GROUP, text_buf);
-    if (list->kind == APP_LIST_KIND_PROJECTS) {
-        sink(sink_ctx, S_FX_LIST_SLOT, (list->title[0] != '\0') ? list->title : "PROJECTS");
-    } else {
+    sink(sink_ctx, S_PAGE, "tools");
+    sink(sink_ctx, S_NAME, "Project");
+    if (list->total_item_count > APP_LIST_LEFT_ROWS) {
+        uint32_t pick_one = (uint32_t)list->scroll_offset + (uint32_t)list->left_cursor_row + 1u;
         (void)snprintf(
             text_buf,
             sizeof(text_buf),
-            "%u",
-            (unsigned)(state->selected_slot_index + 1u));
-        sink(sink_ctx, S_FX_LIST_SLOT, text_buf);
+            "Open, %u of %u",
+            (unsigned)pick_one,
+            (unsigned)list->total_item_count);
+        sink(sink_ctx, S_TITLE, text_buf);
+    } else {
+        sink(sink_ctx, S_TITLE, "Open");
     }
+
+    for (uint8_t row = 0u; row < 12u; row++) {
+        sink(
+            sink_ctx,
+            (uint16_t)(S_CHOICE + row),
+            (row < list->left_row_count) ? list->left_rows[row] : "");
+    }
+    sink(sink_ctx, S_CHOICE_NOW, "");
+    if (list->left_row_count > 0u) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->left_cursor_row);
+        sink(sink_ctx, S_CHOICE_PICK, text_buf);
+        sink(sink_ctx, S_POPUP, list->left_rows[list->left_cursor_row]);
+    } else {
+        sink(sink_ctx, S_CHOICE_PICK, "");
+        sink(sink_ctx, S_POPUP, "");
+    }
+    for (uint8_t i = 0u; i < 2u; i++) {
+        sink(sink_ctx, (uint16_t)(S_OPTION + i), "");
+        sink(sink_ctx, (uint16_t)(S_OPTION_VALUE + i), "");
+    }
+    bool is_empty_row = (list->scroll_offset == 0u && list->left_cursor_row == 0u);
+    sink(
+        sink_ctx,
+        S_HINT,
+        is_empty_row ? "One drum track, no sounds." : "Push encoder to open project.");
+    sink(sink_ctx, (uint16_t)(S_HINT + 1u), "");
+    sink(sink_ctx, S_BUTTON, "OPEN");
+}
+
+static void app_pages_sound_render_list(
+    const app_pages_sound_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(state != NULL);
+    s61_assert(sink != NULL);
+
+    if (state->list.kind == APP_LIST_KIND_PROJECTS) {
+        app_pages_sound_render_projects(state, sink, sink_ctx);
+        return;
+    }
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    const app_sound_list_t *list = &state->list;
+
+    sink(sink_ctx, S_PAGE, app_pages_sound_list_page_name(list->kind));
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)list->tab_index);
+    sink(sink_ctx, S_FX_GROUP, text_buf);
+    (void)snprintf(
+        text_buf,
+        sizeof(text_buf),
+        "%u",
+        (unsigned)(state->selected_slot_index + 1u));
+    sink(sink_ctx, S_FX_LIST_SLOT, text_buf);
 
     for (uint8_t row = 0u; row < APP_LIST_LEFT_ROWS; row++) {
         sink(sink_ctx, (uint16_t)(S_FX_LIST + row),
