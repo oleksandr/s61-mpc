@@ -19,10 +19,10 @@ We moved the controller state machine, LED engine, options storage, and protocol
 
 | Component | Before | After |
 | --- | --- | --- |
-| Lua controller script | 17,500+ lines of UI state and rendering logic | Thin 82 KB Lua bundle (`lua/*.lua`) |
+| Lua controller script | 17,500+ lines of UI state and rendering logic | Thin 90 KB Lua bundle (`lua/*.lua`) |
 | State machine and pages | Lua inside MPC process | Native C11 (`helper/app/*.c`) in a separate process |
 | Wire protocol | Ad-hoc MIDI CC and file exchange | Shared 28-message `protocol/layouts.toml` (`0x10..0x2E`) generating C and Lua |
-| Transport framing | One-way SysEx and raw Note/CC | MPC to Helper SysEx, and Helper to MPC `CC 114/115/116` with XOR checksum |
+| Transport framing | One-way SysEx and raw Note/CC | MPC to Helper 7-bit SysEx (`F0 7D S61 ... F7`), and Helper to MPC `CC 114/115/116` with XOR checksum |
 | Memory model | Dynamic libc heap allocations | Static bounded buffers (zero-`malloc` ELF gate) |
 | Hardware I/O | Direct globals (`usb.c`, `display.c`, `levels.c`) | Injectable interfaces (`usb_io_ops_t`, `display_usb_ops_t`, `levels_sink_t`) |
 | Verification | Manual hardware tests plus 6 legacy tests | 17 ASan/UBSan C suites, 92.1% core line coverage across 13 modules, Lua 5.4 and 46 Python tests |
@@ -47,27 +47,35 @@ We moved the controller state machine, LED engine, options storage, and protocol
 ### 1. Startup and Process Isolation
 
 1. MPC loads `kompleteKontrolS61.lua` when you connect an S49 MK2 or S61 MK2.
-2. The script loads `libs61launch.so` (Gen 1 `arm32`) or `libs61launch64.so` (Gen 2 `arm64`) with `package.loadlib`.
-3. The library constructor marks the helper executable, strips `LD_PRELOAD`, and spawns `s61helper` or `s61helper64` with `--detach`.
+2. The script loads `libs61launch.so` (Gen 1 `arm32`) or `libs61launch64.so` (Gen 2 `aarch64`) with `package.loadlib`.
+3. The library constructor marks the helper executable, removes `LD_PRELOAD`, and starts `s61helper` or `s61helper64` with `--detach`.
 4. The helper acquires `/tmp/s61helper.lock`, starts a supervisor process, and isolates all crashes from the MPC audio process.
 
 ### 2. Transport and Shared Protocol
 
 1. `helper/transport_alsa.c` loads `libasound.so.2` at runtime with `dlopen` and opens the `S61 Controls` sequencer port.
-2. `protocol/layouts.toml` defines 28 binary payloads (`0x10..0x2E`) once. `tools/gen_protocol.py` generates `helper/protocol_layouts.h` and `lua/layouts.lua`.
-3. `lua/mpc_adapter.lua` polls `mpc.*` state deltas (transport, track, metadata, mixer bank, Q-Links, 6x8 clips, key lights, timeline, sequence) and sends 7-bit SysEx frames to the helper.
-4. `helper/transport_alsa.c` sends commands back to MPC with MIDI CC framing (`CC 114` start, `CC 115` 7-bit data, `CC 116` XOR checksum) because MPC OS 3.11 drops inbound SysEx to `HandleMIDISysex`.
-5. `app_controller.c` and `app_feed.c` check every payload before changing state. `lua/transport_midi.lua` reassembles `CC 114/115/116` frames and dispatches commands to `mpc.controlSurface.*` and `mpc.tracks.*`.
+2. `transport_alsa.c` also runs an ALSA key listener and exposes the `S61 Fixed Velocity` virtual MIDI port.
+3. `protocol/layouts.toml` defines 28 binary payloads (`0x10..0x2E`) once. `tools/gen_protocol.py` generates `helper/protocol_layouts.h` and `lua/layouts.lua`.
+4. `lua/mpc_adapter.lua` polls `mpc.*` state deltas and sends 7-bit SysEx frames (`F0 7D S61 ... F7`) to the helper.
+5. `lua/mpc_adapter.lua` guards C++ `userdata` objects on MPC OS 3.11 with `is_obj`, `is_callable`, and `safe_field`.
+6. `lua/mpc_adapter.lua` defers project loading to `HandleTimer` so MPC OS 3.11 completes popup teardown safely.
+7. `helper/transport_alsa.c` sends commands back to MPC with 7-bit CC framing (`CC 114` start, `CC 115` data, `CC 116` XOR checksum).
+8. `kompleteKontrolS61Controls.lua` registers `CC 114/115/116` through `mappings.script.AddCCToScript(0, cc)` in `OnLoad()` so MPC OS 3.11 delivers inbound frames.
+9. `app_controller.c` and `app_feed.c` check every payload before changing state. `lua/transport_midi.lua` reassembles `CC 114/115/116` frames and runs `mpc.*` commands.
 
-### 3. Hardware I/O and Rendering
+### 3. Native C11 Pages and Hardware I/O
 
-1. `helper/usb.c` opens the keyboard through `/dev/bus/usb` on both Gen 1 and Gen 2 MPCs (Gen 2 has no `/dev/hidraw`).
-2. `usb.c` identifies S61 MK2 (`0x1620`, 61 keys) and S49 MK2 (`0x1610`, 49 keys) from USB product IDs.
-3. `app_lights.c` tracks dirty button, encoder, touch-strip, and key-light states and flushes only changed HID reports.
-4. `screens.c` (compiled at `-O3`) renders explicit `screens_state_t` slots to RGB565 frames. `display.c` sends only changed rectangles to USB bulk endpoint `0x03`.
-5. `levels.c` reads optional MPC framebuffer `dmabuf` data through a typed `levels_sink_t` boundary and exposes health counters via `levels_get_stats()`.
-6. `effects.c`, `instruments.c`, and `library.c` scan both Gen 2 (`/nvme`) and Gen 1 (`/media`) storage roots.
-7. `app_backend.c` bridges startup project scanning (`instruments.c` to the Project Selector on Select Project view) and `effects.c` operations.
+1. `app_controller.c` implements Track, Mixer (with 9-channel live stereo meters), Q-Links, Clips (8x6 `clipMatrixAperture`), and Setup.
+2. `app_pages_sound.c` implements Effects, dual-pane Browser, 7-row `tools` Project Selector, `settings`, `matrix`, and `letters`.
+3. `app_pages_arrange.c` implements Arrange, Notes, Sequences, Song, and the Step Sequencer (`steps`).
+4. `helper/usb.c` opens the keyboard through `/dev/bus/usb` on Gen 1 and Gen 2 MPCs (Gen 2 has no `/dev/hidraw`).
+5. `usb.c` identifies S61 MK2 (`0x1620`, 61 keys) and S49 MK2 (`0x1610`, 49 keys) from USB product IDs.
+6. `app_lights.c` tracks dirty button, encoder, touch-strip, and key-light states and flushes only changed HID reports.
+7. `screens.c` (compiled at `-O3`) draws `screens_state_t` slots to RGB565 frames. `display.c` sends changed rectangles to USB endpoint `0x03`.
+8. `levels.c` reads 3-buffer `/dmabuf` frames through `levels_sink_t` for live metering and exposes counters through `levels_get_stats()`.
+9. `effects.c`, `instruments.c`, and `library.c` scan Gen 1 (`/media`) and Gen 2 (`/nvme/MPC Documents`, `/synths`) storage paths.
+10. On Gen 2 MPC Live III, scanners index `/synths/Demos/Demos`, `/synths/Demos/Templates`, `/synths/Expansions`, and `/synths/Synths`.
+11. `app_backend.c` connects startup project scanning (`instruments.c`) and `effects.c` actions to `app_controller.c`.
 
 ## Safety and Testability Rules
 

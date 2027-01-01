@@ -4,6 +4,16 @@ The newest changes come first. Each heading links to its commit.
 
 ## January 1, 2027
 
+### Full-Parity Wave 1 & Wave 2 (MPC Live III & Complete C11 Pages)
+
+**Added**
+- Mandatory `mappings.script.AddCCToScript(0, cc)` registration for `CC 114/115/116` and 8×6 `clipMatrixAperture` configuration in `OnLoad()` (`kompleteKontrolS61Controls.lua`).
+- MPC OS 3.11 C++ `userdata` compatibility helpers (`is_obj`, `is_callable`, `safe_field`) and `HandleTimer`-deferred project loading in `lua/mpc_adapter.lua`.
+- Gen 2 MPC Live III `/synths` factory NVMe partition scanning (`/synths/Demos/Demos`, `/synths/Demos/Templates`, `/synths/Expansions`, `/synths/Synths`) across `instruments.c` and `library.c` (`find_plugins_in`), alongside `/nvme/MPC Documents`.
+- 9-channel live stereo meters in `app_controller.c` (`APP_METER_CHANNEL_COUNT = 9`, `S_LEVEL + 0..8`) fed from 3-buffer `/dmabuf` capture via `levels_sink_t`.
+- Full-parity C11 sound and arrange pages: `settings`, `matrix` (mod matrix), `letters` (on-screen keyboard), 7-row `tools` Project Selector (with Demos, Templates, Confirm New, and Memory Warning views) in `app_pages_sound.c`, and Step Sequencer (`steps`) plus piano roll slots in `app_pages_arrange.c`.
+- ALSA key listener (`transport_alsa_poll_key_event`, `transport_alsa_try_subscribe_keys`) and `S61 Fixed Velocity` virtual MIDI port (`transport_alsa_set_fixed_velocity`) in `helper/transport_alsa.c`.
+
 ### Full-Parity New Architecture (Milestones 1–4)
 
 **Added**

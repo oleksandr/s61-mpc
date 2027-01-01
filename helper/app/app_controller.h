@@ -29,6 +29,9 @@ enum {
     APP_KNOB_STEP_FINE = 1u,
     APP_TICKS_PER_BEAT = 960u,
     APP_BEATS_PER_BAR = 4u,
+    APP_METER_CHANNEL_COUNT = 9u,
+    APP_METER_LEVEL_MAX = 96u,
+    APP_IDLE_TIMEOUT_TICKS_DEFAULT = 6000u,
 
     /* Transport state flag bits (MSG_STATE_TRANSPORT byte 0). */
     APP_TRANSPORT_FLAG_PLAYING = LAYOUT_TRANSPORT_FLAG_PLAYING,
@@ -57,10 +60,13 @@ enum {
     APP_MPC_BTN_SCALE = LAYOUT_MPC_BUTTON_SCALE,
     APP_MPC_BTN_ARP = LAYOUT_MPC_BUTTON_ARP,
     APP_MPC_BTN_FIXED_VEL = LAYOUT_MPC_BUTTON_FIXED_VEL,
+    APP_MPC_BTN_SHIFT = LAYOUT_MPC_BUTTON_SHIFT,
     APP_MPC_BTN_BROWSER = LAYOUT_MPC_BUTTON_BROWSER,
     APP_MPC_BTN_ERASE = LAYOUT_MPC_BUTTON_ERASE,
     APP_MPC_BTN_INSTANCE = LAYOUT_MPC_BUTTON_INSTANCE,
     APP_MPC_BTN_MIDI = LAYOUT_MPC_BUTTON_MIDI,
+    APP_MPC_BTN_PLAY_START = 26u,
+    APP_MPC_BTN_COUNT_IN = 27u,
 
     /* Track parameter IDs (MSG_CMD_TRACK_PARAM byte 1). */
     APP_TRACK_PARAM_VOLUME = LAYOUT_TRACK_PARAM_VOLUME,
@@ -81,6 +87,18 @@ typedef enum {
     APP_CONTROLLER_ERR_UNSUPPORTED = 3,
     APP_CONTROLLER_ERR_TRANSPORT = 4
 } app_controller_status_t;
+
+typedef enum {
+    APP_MPC_MODE_UNKNOWN = 0u,
+    APP_MPC_MODE_MAIN = 1u,
+    APP_MPC_MODE_TRACK_MIXER = 2u,
+    APP_MPC_MODE_GRID = 3u,
+    APP_MPC_MODE_ARRANGE = 4u,
+    APP_MPC_MODE_SONG = 5u,
+    APP_MPC_MODE_CLIPS = 6u,
+    APP_MPC_MODE_PROGRAM_EDIT = 7u,
+    APP_MPC_MODE_BROWSER = 8u
+} app_mpc_mode_t;
 
 typedef enum {
     APP_PAGE_TRACK = 0u,
@@ -145,7 +163,9 @@ typedef enum {
     APP_BTN_CLEAR = 31u,
     APP_BTN_INSTANCE = 32u,
     APP_BTN_MIDI = 33u,
-    APP_BTN_COUNT = 34u
+    APP_BTN_MUTE = 34u,
+    APP_BTN_SOLO = 35u,
+    APP_BTN_COUNT = 36u
 } app_button_id_t;
 
 /* Button LED indices in app_lights_t (indices 0..43). */
@@ -156,6 +176,9 @@ enum {
     APP_LED_RECORD = 3u,
     APP_LED_LOOP = 4u,
     APP_LED_METRO = 5u,
+    APP_LED_TEMPO = 6u,
+    APP_LED_MUTE = 7u,
+    APP_LED_SOLO = 8u,
     APP_LED_PAGE_TRACK = 20u,
     APP_LED_PAGE_MIXER = 21u,
     APP_LED_PAGE_QLINKS = 22u,
@@ -201,9 +224,21 @@ typedef struct {
     uint8_t clip_row_index;
 
     bool shift_held;
+    bool mute_held;
+    bool solo_held;
+    bool blink_phase;
     bool encoder_mpc_mode;
     bool handshake_done;
     uint8_t peer_api_version;
+    uint8_t mpc_mode;
+
+    bool screen_idle;
+    uint32_t idle_ticks;
+    uint32_t idle_timeout_ticks;
+
+    uint8_t meter_left[APP_METER_CHANNEL_COUNT];
+    uint8_t meter_right[APP_METER_CHANNEL_COUNT];
+    bool meter_used[APP_METER_CHANNEL_COUNT];
 
     bool transport_playing;
     bool transport_recording;
@@ -270,6 +305,20 @@ app_controller_status_t app_controller_select_track(
     app_controller_t *controller,
     uint8_t track_index,
     transport_t *transport);
+
+void app_controller_set_meters(
+    app_controller_t *controller,
+    const int meter_levels[9][2]);
+
+void app_controller_on_mpc_mode(
+    app_controller_t *controller,
+    uint8_t mode_id);
+
+void app_controller_note_activity(app_controller_t *controller);
+
+bool app_controller_tick_idle(app_controller_t *controller);
+
+void app_controller_set_blink(app_controller_t *controller, bool phase);
 
 void app_controller_render_slots(
     const app_controller_t *controller,

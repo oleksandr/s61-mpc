@@ -972,6 +972,17 @@ mpc_adapter.BTN_INSTANCE = layouts.mpc_button.INSTANCE
 mpc_adapter.BTN_MIDI = layouts.mpc_button.MIDI
 mpc_adapter.BTN_MIXER = layouts.mpc_button.MIXER
 mpc_adapter.BTN_SETUP = layouts.mpc_button.SETUP
+mpc_adapter.BTN_PLAY_START = 26
+mpc_adapter.BTN_COUNT_IN = 27
+
+-- Effects / project RPC op codes (MSG_CMD_EFFECTS_RPC byte 0).
+mpc_adapter.RPC_OP_EMPTY_PROJECT = 1
+mpc_adapter.RPC_OP_OPEN_PROJECT = 2
+mpc_adapter.RPC_OP_SELECT_ITEM = 3
+mpc_adapter.RPC_OP_SAVE_VERSION = 4
+mpc_adapter.RPC_OP_BROWSE_DRIVES = 5
+mpc_adapter.RPC_OP_FX_BYPASS = 6
+mpc_adapter.RPC_OP_FX_PRESET = 7
 
 -- Touch strip modes (MSG_CMD_STRIP_ACTION byte 0).
 mpc_adapter.STRIP_MODE_OFF = layouts.strip_mode.OFF
@@ -1217,6 +1228,7 @@ local SURFACE_BUTTON_MAP = {
     [mpc_adapter.BTN_MIDI] = "midi",
     [mpc_adapter.BTN_MIXER] = "mixer",
     [mpc_adapter.BTN_SETUP] = "menu",
+    [mpc_adapter.BTN_PLAY_START] = "playStart",
 }
 
 local WINDOW_ACTION_MODES = {
@@ -1242,11 +1254,55 @@ local function press_surface_button(surface, name, is_pressed)
     end
     local hold_fn = safe_field(btn, "Hold")
     local rel_fn = safe_field(btn, "Release")
+    local press_fn = safe_field(btn, "Press")
     if is_pressed and is_callable(hold_fn) then
-        hold_fn()
+        pcall(hold_fn)
         return true
     elseif not is_pressed and is_callable(rel_fn) then
-        rel_fn()
+        pcall(rel_fn)
+        return true
+    elseif is_pressed and is_callable(press_fn) then
+        pcall(press_fn)
+        return true
+    end
+    return false
+end
+
+local function dispatch_count_in(mpc_api, surface, is_pressed)
+    if not is_pressed then
+        return true
+    end
+    local seq = safe_field(mpc_api, "sequencer")
+    local get_ci = safe_field(seq, "GetCountInEnable")
+    local set_ci = safe_field(seq, "SetCountInEnable")
+    if is_callable(get_ci) and is_callable(set_ci) then
+        local ok, cur = pcall(get_ci)
+        if ok then
+            pcall(set_ci, not cur)
+            return true
+        end
+    end
+    local count_in = safe_field(seq, "CountIn")
+    if is_obj(count_in) then
+        count_in.value = not read_value(count_in, false)
+        return true
+    end
+    local shift_btn = safe_field(surface, "shift")
+    local metro_btn = safe_field(surface, "metronome")
+    if not is_obj(metro_btn) then
+        metro_btn = safe_field(surface, "metro")
+    end
+    local sh_h = safe_field(shift_btn, "Hold")
+    local sh_r = safe_field(shift_btn, "Release")
+    local mt_h = safe_field(metro_btn, "Hold")
+    local mt_r = safe_field(metro_btn, "Release")
+    if is_callable(sh_h) and is_callable(sh_r)
+        and is_callable(mt_h) and is_callable(mt_r)
+    then
+        pcall(sh_h)
+        pcall(mt_h)
+        pcall(mt_r)
+        pcall(sh_r)
         return true
     end
     return false
@@ -1289,6 +1345,9 @@ local function dispatch_press_button(mpc_api, payload_bytes)
     if button_id == mpc_adapter.BTN_REDO and press_surface_redo(surface, is_pressed) then
         return true
     end
+    if button_id == mpc_adapter.BTN_COUNT_IN then
+        return dispatch_count_in(mpc_api, surface, is_pressed)
+    end
     if not is_pressed then
         return true
     end
@@ -1298,6 +1357,11 @@ local function dispatch_press_button(mpc_api, payload_bytes)
 
     if button_id == mpc_adapter.BTN_PLAY and is_callable(safe_field(seq, "Play")) then
         seq.Play()
+        return true
+    elseif button_id == mpc_adapter.BTN_PLAY_START
+        and is_callable(safe_field(seq, "PlayFromStart"))
+    then
+        pcall(seq.PlayFromStart)
         return true
     elseif button_id == mpc_adapter.BTN_STOP and is_callable(safe_field(seq, "Stop")) then
         seq.Stop()
@@ -1674,9 +1738,45 @@ local function dispatch_window_action(mpc_api, payload_bytes)
     return false
 end
 
+local function resolve_save_version_path(arg_a)
+    local ok, projects = pcall(dofile, "/tmp/s61fx/projects.lua")
+    if not ok or type(projects) ~= "table" then
+        return nil
+    end
+    if type(projects.next_version) == "string" and #projects.next_version > 0 then
+        return projects.next_version
+    end
+    if type(projects.save_path) == "string" and #projects.save_path > 0 then
+        return projects.save_path
+    end
+    if type(arg_a) == "number" and arg_a >= 1 and arg_a <= #projects then
+        local entry = projects[arg_a]
+        if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+            return entry[2]
+        end
+    end
+    return nil
+end
+
+local function resolve_current_track_name(mpc_api)
+    local tracks = safe_field(mpc_api, "tracks")
+    local cur = safe_field(tracks, "currentTrack")
+    local name, has_name = read_string_field(cur, { "Name" }, 128)
+    if has_name and #name > 0 then
+        return name
+    end
+    local idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
+    local resolved = resolve_track(mpc_api, idx)
+    name, has_name = read_string_field(resolved, { "Name" }, 128)
+    if has_name and #name > 0 then
+        return name
+    end
+    return nil
+end
+
 local function dispatch_project_rpc(mpc_api, op, arg_a)
     local project = safe_field(mpc_api, "project")
-    if op == 1 then
+    if op == mpc_adapter.RPC_OP_EMPTY_PROJECT then
         local new_fn = safe_field(project, "New")
         if is_callable(new_fn) then
             pcall(new_fn, true)
@@ -1699,7 +1799,7 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
             pcall(rel_fn)
             return true
         end
-    elseif op == 2 then
+    elseif op == mpc_adapter.RPC_OP_OPEN_PROJECT then
         local load_fn = safe_field(project, "Load")
         if is_callable(load_fn) then
             local path = resolve_project_path(arg_a)
@@ -1715,10 +1815,54 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
             finish_project_open(mpc_api)
             return true
         end
-    elseif op == 3 then
+    elseif op == mpc_adapter.RPC_OP_SELECT_ITEM then
         local save_fn = safe_field(project, "Save")
         if is_callable(save_fn) then
             pcall(save_fn)
+            return true
+        end
+    elseif op == mpc_adapter.RPC_OP_SAVE_VERSION then
+        local save_fn = safe_field(project, "Save")
+        if is_callable(save_fn) then
+            local next_path = resolve_save_version_path(arg_a)
+            if next_path ~= nil then
+                pcall(save_fn, next_path)
+            else
+                pcall(save_fn)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+local function dispatch_fx_rpc(mpc_api, op, arg_a, arg_b)
+    if op == mpc_adapter.RPC_OP_FX_BYPASS then
+        local tracks = safe_field(mpc_api, "tracks")
+        local track_name = resolve_current_track_name(mpc_api)
+        if track_name == nil then
+            return false
+        end
+        local enabled = (arg_b ~= 0)
+        if arg_a == 4 then
+            local set_global = safe_field(tracks, "SetGlobalInsertEnabled")
+            if is_callable(set_global) then
+                pcall(set_global, track_name, enabled)
+                return true
+            end
+        elseif arg_a >= 0 and arg_a < 4 then
+            local set_ins = safe_field(tracks, "SetInsertEnabled")
+            if is_callable(set_ins) then
+                pcall(set_ins, track_name, arg_a, enabled)
+                return true
+            end
+        end
+    elseif op == mpc_adapter.RPC_OP_FX_PRESET then
+        local project = safe_field(mpc_api, "project")
+        local save_rack = safe_field(project, "SaveTrackFXRack")
+        local track_name = resolve_current_track_name(mpc_api)
+        if is_callable(save_rack) and track_name ~= nil then
+            pcall(save_rack, track_name, "/tmp/s61fx/rack.xtx")
             return true
         end
     end
@@ -1727,6 +1871,9 @@ end
 
 local function execute_effects_rpc(mpc_api, op, arg_a, arg_b)
     local handled = dispatch_project_rpc(mpc_api, op, arg_a)
+    if not handled then
+        handled = dispatch_fx_rpc(mpc_api, op, arg_a, arg_b)
+    end
     if not handled then
         local effects = safe_field(mpc_api, "effects")
         local dispatch_fn = safe_field(effects, "Dispatch")
@@ -1748,7 +1895,7 @@ local function dispatch_effects_rpc(self, payload_bytes)
     if op < mpc_adapter.EFFECTS_RPC_OP_MIN or op > mpc_adapter.EFFECTS_RPC_OP_MAX then
         return false
     end
-    if self.defer_project_rpc and (op == 1 or op == 2 or op == 3) then
+    if self.defer_project_rpc and op >= 1 and op <= 4 then
         self.pending_project_job = { op = op, arg_a = arg_a, arg_b = arg_b }
     else
         execute_effects_rpc(self.mpc, op, arg_a, arg_b)
@@ -2749,8 +2896,14 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
     local hooks = {
         on_load = create_on_load_handler(globals, state),
         on_unload = function()
-            local _, _, timer = resolve_mpc_context(globals)
+            local _, _, timer, aperture = resolve_mpc_context(globals)
             stop_timer_if_present(timer)
+            if is_obj(aperture) then
+                local hide_fn = safe_field(aperture, "Hide")
+                if is_callable(hide_fn) then
+                    pcall(hide_fn)
+                end
+            end
             state.adapter = nil
             state.transport = nil
             state.loaded = false

@@ -30,6 +30,9 @@ enum {
     APP_DAEMON_STRIP_TREMBLE_PLAY = 6u,
     APP_DAEMON_STRIP_VALUE_MAX = 127u,
 
+    APP_DAEMON_FIXED_VEL_HALF = 64u,
+    APP_DAEMON_FIXED_VEL_FULL = 127u,
+
     /* S61 MK2 HID report 0x01 flag bit numbers. */
     APP_DAEMON_FLAG_BIT_F5 = 0u,
     APP_DAEMON_FLAG_BIT_F6 = 1u,
@@ -53,6 +56,8 @@ enum {
     APP_DAEMON_FLAG_BIT_METRO = 19u,
     APP_DAEMON_FLAG_BIT_BANK_NEXT = 21u,
     APP_DAEMON_FLAG_BIT_BANK_PREV = 23u,
+    APP_DAEMON_FLAG_BIT_MUTE = 24u,
+    APP_DAEMON_FLAG_BIT_SOLO = 25u,
     APP_DAEMON_FLAG_BIT_PAGE_CLIPS = 26u,
     APP_DAEMON_FLAG_BIT_QLINK_PAGE = 27u,
     APP_DAEMON_FLAG_BIT_PAGE_TRACK = 28u,
@@ -63,7 +68,14 @@ enum {
     APP_DAEMON_FLAG_BIT_PAGE_SETUP = 35u,
     APP_DAEMON_FLAG_BIT_ENCODER_MODE = 36u,
     APP_DAEMON_FLAG_BIT_MIDI = 37u,
+    APP_DAEMON_FLAG_BIT_ENCODER_TOUCH = 42u,
     APP_DAEMON_FLAG_BIT_ENCODER_PUSH = 43u,
+    APP_DAEMON_FLAG_BIT_CURSOR_LEFT = 44u,
+    APP_DAEMON_FLAG_BIT_CURSOR_UP = 45u,
+    APP_DAEMON_FLAG_BIT_CURSOR_DOWN = 46u,
+    APP_DAEMON_FLAG_BIT_CURSOR_RIGHT = 47u,
+    APP_DAEMON_FLAG_BIT_KNOB_TOUCH_FIRST = 48u,
+    APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST = 55u,
     APP_DAEMON_FLAG_BIT_FIXED_VEL = 58u
 };
 
@@ -106,6 +118,7 @@ typedef struct {
     uint16_t strip_last_sent_pos;
     uint16_t strip_pending_pos;
     uint8_t strip_last_value;
+    uint8_t fixed_velocity;
 
     bool slots_dirty;
     bool lights_force_flush;

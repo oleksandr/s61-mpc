@@ -10,7 +10,8 @@
 enum {
     TRANSPORT_QUEUE_COUNT_MAX = 64u,
     TRANSPORT_ALSA_SYM_COUNT = 9u,
-    TRANSPORT_ALSA_RECV_EVENTS_MAX = 64u
+    TRANSPORT_ALSA_RECV_EVENTS_MAX = 64u,
+    TRANSPORT_ALSA_KEY_EVENTS_MAX = 32u
 };
 
 typedef enum {
@@ -143,5 +144,16 @@ extern const transport_ops_t transport_alsa_ops;
 void transport_alsa_bind(
     transport_alsa_t *alsa,
     transport_t *transport_out);
+
+bool transport_alsa_poll_key_event(
+    transport_t *transport,
+    uint8_t *note_out,
+    bool *is_on_out);
+
+void transport_alsa_try_subscribe_keys(transport_t *transport);
+
+void transport_alsa_set_fixed_velocity(
+    transport_t *transport,
+    uint8_t velocity);
 
 #endif /* S61_TRANSPORT_H */

@@ -812,6 +812,252 @@ static void test_project_selector_and_browser_instance_nav(void)
     s61_assert(ctrl.arrange.notes.selected_pitch == 63u);
 }
 
+static void test_meters_clamping_and_rendering(void)
+{
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    static const int levels[9][2] = {
+        {24, 48},
+        {-1, -1},
+        {-1, -1},
+        {150, 1000},
+        {-1, -1},
+        {-1, -1},
+        {-1, -1},
+        {-1, -1},
+        {64, 96}
+    };
+
+    app_controller_set_meters(&ctrl, levels);
+    s61_assert(ctrl.meter_used[0]);
+    s61_assert(ctrl.meter_left[0] == 24u && ctrl.meter_right[0] == 48u);
+    s61_assert(!ctrl.meter_used[1]);
+    s61_assert(ctrl.meter_left[1] == 0u && ctrl.meter_right[1] == 0u);
+    s61_assert(ctrl.meter_used[3]);
+    s61_assert(ctrl.meter_left[3] == APP_METER_LEVEL_MAX);
+    s61_assert(ctrl.meter_right[3] == APP_METER_LEVEL_MAX);
+    s61_assert(ctrl.meter_used[8]);
+    s61_assert(ctrl.meter_left[8] == 64u && ctrl.meter_right[8] == 96u);
+
+    /* Render on Track page: S_LEVEL + 0..7 and S_OUT_LEVEL (S_LEVEL + 8). */
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_LEVEL + 0u], "24 48") == 0);
+    s61_assert(strcmp(g_capture.slots[S_LEVEL + 1u], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_LEVEL + 3u], "96 96") == 0);
+    s61_assert(strcmp(g_capture.slots[S_OUT_LEVEL], "64 96") == 0);
+
+    /* Render on Mixer page as well. */
+    ctrl.active_page = APP_PAGE_MIXER;
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_LEVEL + 0u], "24 48") == 0);
+    s61_assert(strcmp(g_capture.slots[S_OUT_LEVEL], "64 96") == 0);
+}
+
+static void test_mpc_mode_following(void)
+{
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_TRACK_MIXER);
+    s61_assert(ctrl.active_page == APP_PAGE_MIXER);
+
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_MAIN);
+    s61_assert(ctrl.active_page == APP_PAGE_TRACK);
+
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_GRID);
+    s61_assert(ctrl.active_page == APP_PAGE_ARRANGE);
+    s61_assert(ctrl.arrange.active_page == APP_ARRANGE_PAGE_NOTES);
+
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_ARRANGE);
+    s61_assert(ctrl.active_page == APP_PAGE_ARRANGE);
+    s61_assert(ctrl.arrange.active_page == APP_ARRANGE_PAGE_ARRANGE);
+
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_SONG);
+    s61_assert(ctrl.active_page == APP_PAGE_ARRANGE);
+    s61_assert(ctrl.arrange.active_page == APP_ARRANGE_PAGE_SONG);
+
+    /* User-opened Setup page is respected and not overridden. */
+    ctrl.active_page = APP_PAGE_SETUP;
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_TRACK_MIXER);
+    s61_assert(ctrl.active_page == APP_PAGE_SETUP);
+
+    /* Projects selector is respected and not overridden. */
+    ctrl.active_page = APP_PAGE_SOUND;
+    app_pages_sound_open_projects(&ctrl.sound);
+    app_controller_on_mpc_mode(&ctrl, APP_MPC_MODE_MAIN);
+    s61_assert(ctrl.active_page == APP_PAGE_SOUND);
+    s61_assert(ctrl.sound.list.kind == APP_LIST_KIND_PROJECTS);
+}
+
+static void test_hardware_chords_mute_solo_transport(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+    ctrl.first_track_index = 8u;
+
+    /* M + F2 toggles Mute for track 9 (8 + 1). */
+    test_press_ok(&ctrl, APP_BTN_MUTE, true, &ctrl_side);
+    s61_assert(ctrl.mute_held);
+    test_press_ok(&ctrl, APP_BTN_F2, true, &ctrl_side);
+    transport_message_t rx;
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[0] == 9u);
+    s61_assert(rx.payload_bytes[1] == APP_TRACK_PARAM_MUTE);
+    s61_assert(rx.payload_bytes[2] == 1u);
+    s61_assert((ctrl.track_bank[1].flags & APP_TRACK_FLAG_MUTE) != 0u);
+    test_press_ok(&ctrl, APP_BTN_MUTE, false, &ctrl_side);
+    s61_assert(!ctrl.mute_held);
+
+    /* S + F4 toggles Solo for track 11 (8 + 3). */
+    test_press_ok(&ctrl, APP_BTN_SOLO, true, &ctrl_side);
+    s61_assert(ctrl.solo_held);
+    test_press_ok(&ctrl, APP_BTN_F4, true, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[0] == 11u);
+    s61_assert(rx.payload_bytes[1] == APP_TRACK_PARAM_SOLO);
+    s61_assert(rx.payload_bytes[2] == 1u);
+    s61_assert((ctrl.track_bank[3].flags & APP_TRACK_FLAG_SOLO) != 0u);
+    test_press_ok(&ctrl, APP_BTN_SOLO, false, &ctrl_side);
+    s61_assert(!ctrl.solo_held);
+
+    /* Shift + M unmutes all muted tracks in bank. */
+    ctrl.track_bank[5].flags |= APP_TRACK_FLAG_MUTE;
+    test_press_ok(&ctrl, APP_BTN_SHIFT, true, &ctrl_side);
+    test_press_ok(&ctrl, APP_BTN_MUTE, true, &ctrl_side);
+    s61_assert((ctrl.track_bank[1].flags & APP_TRACK_FLAG_MUTE) == 0u);
+    s61_assert((ctrl.track_bank[5].flags & APP_TRACK_FLAG_MUTE) == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == 9u && rx.payload_bytes[1] == APP_TRACK_PARAM_MUTE);
+    s61_assert(rx.payload_bytes[2] == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == 13u && rx.payload_bytes[1] == APP_TRACK_PARAM_MUTE);
+    s61_assert(rx.payload_bytes[2] == 0u);
+    test_press_ok(&ctrl, APP_BTN_MUTE, false, &ctrl_side);
+
+    /* Shift + S unsolos all soloed tracks in bank. */
+    test_press_ok(&ctrl, APP_BTN_SOLO, true, &ctrl_side);
+    s61_assert((ctrl.track_bank[3].flags & APP_TRACK_FLAG_SOLO) == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == 11u && rx.payload_bytes[1] == APP_TRACK_PARAM_SOLO);
+    s61_assert(rx.payload_bytes[2] == 0u);
+    test_press_ok(&ctrl, APP_BTN_SOLO, false, &ctrl_side);
+
+    /* Shift + Play emits play-from-start; Shift + Metro emits count-in toggle. */
+    test_press_ok(&ctrl, APP_BTN_PLAY, true, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_PLAY_START);
+
+    test_press_ok(&ctrl, APP_BTN_METRO, true, &ctrl_side);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_COUNT_IN);
+}
+
+static void test_idle_timeout_and_wake(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    /* Timeout 0 disables idle. */
+    ctrl.idle_timeout_ticks = 0u;
+    s61_assert(!app_controller_tick_idle(&ctrl));
+    s61_assert(!ctrl.screen_idle);
+
+    /* Timeout after 3 ticks. */
+    ctrl.idle_timeout_ticks = 3u;
+    s61_assert(!app_controller_tick_idle(&ctrl));
+    s61_assert(!app_controller_tick_idle(&ctrl));
+    s61_assert(!ctrl.screen_idle);
+    s61_assert(app_controller_tick_idle(&ctrl));
+    s61_assert(ctrl.screen_idle);
+    s61_assert(!app_controller_tick_idle(&ctrl));
+
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "idle") == 0);
+
+    /* Activity wakes from idle and resets idle_ticks. */
+    app_controller_note_activity(&ctrl);
+    s61_assert(!ctrl.screen_idle);
+    s61_assert(ctrl.idle_ticks == 0u);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "track") == 0);
+
+    /* Entering idle again and waking via button press. */
+    s61_assert(!app_controller_tick_idle(&ctrl));
+    s61_assert(!app_controller_tick_idle(&ctrl));
+    s61_assert(app_controller_tick_idle(&ctrl));
+    s61_assert(ctrl.screen_idle);
+    test_press_ok(&ctrl, APP_BTN_PAGE_MIXER, true, &ctrl_side);
+    s61_assert(!ctrl.screen_idle);
+    s61_assert(ctrl.idle_ticks == 0u);
+}
+
+static void test_blink_and_encoder_halo_leds(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S49, 36u);
+
+    uint8_t rep[APP_LIGHTS_BUTTON_REPORT_BYTES];
+    uint8_t white_bright = APP_LIGHTS_COLOR_WHITE_BRIGHT;
+    uint8_t white_dim = (uint8_t)(APP_LIGHTS_COLOR_WHITE_HUE * 4u + 1u);
+    uint8_t red_bright = (uint8_t)(APP_LIGHTS_COLOR_RED_HUE * 4u + 3u);
+    uint8_t red_dim = (uint8_t)(APP_LIGHTS_COLOR_RED_HUE * 4u + 1u);
+
+    /* Default S49 page: halo is white. */
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LIGHTS_ENCODER_UP_INDEX] == white_bright);
+
+    /* Shift held turns halo red; releasing restores white. */
+    test_press_ok(&ctrl, APP_BTN_SHIFT, true, &ctrl_side);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LIGHTS_ENCODER_UP_INDEX] == red_bright);
+    test_press_ok(&ctrl, APP_BTN_SHIFT, false, &ctrl_side);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LIGHTS_ENCODER_UP_INDEX] == white_bright);
+
+    /* Overdub blinks Rec LED; Playing blinks Tempo LED. */
+    ctrl.transport_overdub = true;
+    ctrl.transport_playing = true;
+    app_controller_set_blink(&ctrl, true);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_RECORD] == red_bright);
+    s61_assert(rep[1u + APP_LED_TEMPO] == white_bright);
+
+    app_controller_set_blink(&ctrl, false);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_RECORD] == red_dim);
+    s61_assert(rep[1u + APP_LED_TEMPO] == white_dim);
+
+    /* Solid Recording keeps Rec bright regardless of blink_phase. */
+    ctrl.transport_recording = true;
+    app_controller_set_blink(&ctrl, false);
+    s61_assert(app_lights_build_button_report(&ctrl.lights, rep, true));
+    s61_assert(rep[1u + APP_LED_RECORD] == red_bright);
+}
+
 int main(void)
 {
     test_handshake_and_ping_pong();
@@ -826,7 +1072,12 @@ int main(void)
     test_state_track_meta_clip_and_key_lights();
     test_strip_select_track_and_global_buttons();
     test_project_selector_and_browser_instance_nav();
+    test_meters_clamping_and_rendering();
+    test_mpc_mode_following();
+    test_hardware_chords_mute_solo_transport();
+    test_idle_timeout_and_wake();
+    test_blink_and_encoder_halo_leds();
 
-    (void)printf("test_app_controller: all 12 test suites passed\n");
+    (void)printf("test_app_controller: all 17 test suites passed\n");
     return 0;
 }

@@ -472,6 +472,182 @@ static void test_hid_global_buttons_and_strip_cmd(void)
     s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_PRESSED_OFFSET] == 0u);
 }
 
+static void test_hid_mute_solo_and_fixed_vel(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t rep[32];
+    transport_message_t rx;
+
+    /* Hold Mute (bit 24) + F1 -> toggles mute on track 0. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_MUTE);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.mute_held);
+
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_F1);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_TRACK_PARAM_PARAM_ID_OFFSET] == APP_TRACK_PARAM_MUTE);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_TRACK_PARAM_VALUE_OFFSET] == 1u);
+
+    /* Release Mute, hold Solo (bit 25) + F2 -> toggles solo on track 1. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_SOLO);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(!daemon.controller.mute_held);
+    s61_assert(daemon.controller.solo_held);
+
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_F2);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_TRACK_PARAM);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_TRACK_PARAM_TRACK_INDEX_OFFSET] == 1u);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_TRACK_PARAM_PARAM_ID_OFFSET] == APP_TRACK_PARAM_SOLO);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_TRACK_PARAM_VALUE_OFFSET] == 1u);
+
+    /* Fixed Velocity toggle: press -> 127, Shift+press -> 64, Shift+press -> 0. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.fixed_velocity == APP_DAEMON_FIXED_VEL_FULL);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_SHIFT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.fixed_velocity == APP_DAEMON_FIXED_VEL_HALF);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_SHIFT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.fixed_velocity == 0u);
+}
+
+static void test_hid_cursor_projects_letters_and_matrix(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t rep[32];
+    daemon.controller.active_page = APP_PAGE_SOUND;
+
+    /* Projects: 16 entries -> Down scrolls +7, Up scrolls -7, Left goes back from Demos. */
+    static const char names[16][APP_SOUND_TEXT_BYTES_MAX] = {
+        "Proj 0", "Proj 1", "Proj 2", "Proj 3", "Proj 4", "Proj 5", "Proj 6", "Proj 7",
+        "Proj 8", "Proj 9", "Proj 10", "Proj 11", "Proj 12", "Proj 13", "Proj 14", "Proj 15"
+    };
+    app_pages_sound_set_projects(&daemon.controller.sound, names, 16u);
+    app_pages_sound_open_projects(&daemon.controller.sound);
+    s61_assert(daemon.controller.sound.list.scroll_offset == 0u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.sound.list.scroll_offset > 0u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_UP);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.sound.list.scroll_offset == 0u);
+
+    s61_assert(app_pages_sound_set_project_view(
+        &daemon.controller.sound, APP_PROJECT_VIEW_DEMOS) == APP_SOUND_OK);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_LEFT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.sound.project_view == APP_PROJECT_VIEW_MAIN);
+
+    /* Letters: Down moves row, Right adds space, Left backspaces. */
+    app_pages_sound_letters_open(&daemon.controller.sound, "Name", "AB");
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.sound.letters.row_index == 1u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(strcmp(daemon.controller.sound.letters.text, "AB ") == 0);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_LEFT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(strcmp(daemon.controller.sound.letters.text, "AB") == 0);
+
+    /* Matrix: Left exits field editing via app_pages_sound_matrix_back(). */
+    s61_assert(app_pages_sound_set_page(
+        &daemon.controller.sound, APP_SOUND_PAGE_MATRIX) == APP_SOUND_OK);
+    daemon.controller.sound.matrix.in_fields = true;
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_LEFT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(!daemon.controller.sound.matrix.in_fields);
+}
+
+static void test_hid_knob_touch_and_idle_wake(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    /* Force controller into idle after 2 ticks. */
+    daemon.controller.idle_timeout_ticks = 2u;
+    s61_assert(!app_controller_tick_idle(&daemon.controller));
+    s61_assert(app_controller_tick_idle(&daemon.controller));
+    s61_assert(daemon.controller.screen_idle);
+    daemon.slots_dirty = false;
+
+    /* Capacitive knob 1 touch (bit 55 -> index 0) wakes idle and sets focus. */
+    uint8_t rep[32];
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(!daemon.controller.screen_idle);
+    s61_assert(daemon.controller.idle_ticks == 0u);
+    s61_assert(daemon.controller.sound.focus_knob_index == 0u);
+    s61_assert(daemon.slots_dirty);
+
+    /* Release clears focus to APP_SOUND_FOCUS_NONE. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.sound.focus_knob_index == APP_SOUND_FOCUS_NONE);
+
+    /* Capacitive knob 8 touch (bit 48 -> index 7). */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_KNOB_TOUCH_FIRST);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.sound.focus_knob_index == 7u);
+
+    /* Return to idle and wake via encoder touch (bit 42). */
+    s61_assert(!app_controller_tick_idle(&daemon.controller));
+    s61_assert(app_controller_tick_idle(&daemon.controller));
+    s61_assert(daemon.controller.screen_idle);
+    daemon.slots_dirty = false;
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_ENCODER_TOUCH);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(!daemon.controller.screen_idle);
+    s61_assert(daemon.slots_dirty);
+}
+
 int main(void)
 {
     test_hid_buttons_and_malformed();
@@ -481,6 +657,9 @@ int main(void)
     test_incoming_state_and_usb_reconnect();
     test_bounded_drain_under_queue_flood();
     test_hid_global_buttons_and_strip_cmd();
-    (void)printf("PASS  test_app_daemon (all 7 suites)\n");
+    test_hid_mute_solo_and_fixed_vel();
+    test_hid_cursor_projects_letters_and_matrix();
+    test_hid_knob_touch_and_idle_wake();
+    (void)printf("PASS  test_app_daemon (all 10 suites)\n");
     return 0;
 }

@@ -34,20 +34,20 @@ To minimize Lua overhead inside the MPC audio host and make all UI/protocol logi
 
 | Module | Role |
 | --- | --- |
-| `lua/protocol.lua`, `lua/transport_midi.lua`, `lua/mpc_adapter.lua` | Thin Lua 5.4 bridge (`82 KB` bundled as `kompleteKontrolS61Controls.lua`) encapsulating 7-bit SysEx uplink, `CC 114/115/116` downlink framing, and `mpc.*` API calls; bundled by `tools/bundle_lua.py`. |
+| `lua/protocol.lua`, `lua/transport_midi.lua`, `lua/mpc_adapter.lua` | Thin Lua 5.4 bridge (`90 KB` bundled as `kompleteKontrolS61Controls.lua`) using 7-bit SysEx uplink (`F0 7D S61 ... F7`), `CC 114/115/116` XOR-checksum downlink registered via `mappings.script.AddCCToScript(0, cc)` in `OnLoad()`, MPC OS 3.11 C++ `userdata` guards (`is_obj`, `is_callable`, `safe_field`), `HandleTimer`-deferred project loading, and 8×6 `clipMatrixAperture`; bundled by `tools/bundle_lua.py`. |
 | `helper/s61_assert.h` | Always-on `s61_assert()` invariants (never stripped by `NDEBUG`) and compile-time `S61_STATIC_ASSERT`. |
 | `helper/protocol.h` / `.c` | Shared v1 binary message IDs and 7-bit MIDI SysEx codec (byte-for-byte matched with `lua/protocol.lua`). |
 | `helper/transport.h` | Transport-agnostic message-framed interface (`init`, `close`, `poll_fd`, `recv`, `send`). |
-| `helper/transport_alsa.c` | Hardened ALSA Sequencer backend with multi-chunk SysEx uplink reassembly, `CC 114/115/116` XOR-checksum downlink framing, and runtime `dlopen("libasound.so.2")` (zero link-time ALSA `.so` dependency). |
+| `helper/transport_alsa.c` | Hardened ALSA Sequencer backend with multi-chunk SysEx uplink reassembly, `CC 114/115/116` XOR-checksum downlink framing, ALSA key listener, `S61 Fixed Velocity` virtual MIDI port, and runtime `dlopen("libasound.so.2")` (zero link-time ALSA `.so` dependency). |
 | `helper/transport_mem.c` | Static bounded in-memory ring-buffer backend for host simulation and property-based testing. |
 | `helper/app/app_options.h` / `.c` | Setup tabs/options model, atomic `options.txt` persistence, and binary sync codec. |
 | `helper/app/app_lights.h` / `.c` | Dirty-checked button, encoder ring, touch-strip, and S49/S61 key-light engine. |
 | `protocol/layouts.toml`, `tools/gen_protocol.py` | Single source of truth for all 28 message payload layouts (`0x10..0x2E`); generates `helper/protocol_layouts.h` and `lua/layouts.lua`. |
 | `helper/app/app_feed.h` / `.c` | Validating decoders wiring sound/arrange page state messages (`0x20..0x27`) into `app_controller_t`. |
-| `helper/app/app_controller.h` / `.c` | Core Track, Mixer, Q-Links, Clips, Setup, Sound, and Arrange state machine with decoupled slot rendering. |
-| `helper/app/app_pages_sound.h` / `.c` | Effects slots, dual-pane browser (`fxlist`/`plugins`/`keygroups`/`kits`), and 8-knob parameter page. |
-| `helper/app/app_pages_arrange.h` / `.c` | Arrange timeline, Notes piano roll, Sequences, and Song steps. |
-| `helper/app/app_backend.h` / `.c` | Bridges startup project scanning (`instruments.c` -> Project Selector on Select Project view) and `effects.c` actions into `app_controller_t`. |
+| `helper/app/app_controller.h` / `.c` | Core Track, Mixer (with 9-channel live stereo meters from 3-buffer `/dmabuf` capture), Q-Links, Clips (8×6 `clipMatrixAperture`), Setup, Sound, and Arrange state machine with decoupled slot rendering. |
+| `helper/app/app_pages_sound.h` / `.c` | Effects slots, dual-pane browser (`fxlist`/`plugins`/`keygroups`/`kits`), 7-row `tools` Project Selector (with Demos, Templates, Confirm New, and Memory Warning views), 8-knob Sound page, `settings`, `matrix`, and `letters`. |
+| `helper/app/app_pages_arrange.h` / `.c` | Arrange timeline, Notes piano roll, Sequences, Song steps, and Step Sequencer (`steps`). |
+| `helper/app/app_backend.h` / `.c` | Bridges startup project scanning (`instruments.c` across Gen 1 `/media` and Gen 2 `/nvme/MPC Documents` + `/synths/{Demos/Demos,Demos/Templates,Expansions,Synths}`) and `effects.c` / `library.c` actions into `app_controller_t`. |
 | `helper/app/app_daemon.h` / `.c` | Transport-agnostic daemon runtime tying HID `0x01`/`0x02` parsing, bounded receive draining, slot rendering, and LED flushing together. |
 | `helper/app/app_runtime.h` / `.c` | Testable USB/event-loop runtime, exponential backoff, and supervisor restart policy used by `s61helper.c`. |
 

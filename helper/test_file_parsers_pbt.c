@@ -19,6 +19,8 @@
 #include "s61_assert.h"
 #include "screens.h"
 
+void find_plugins_in(const char *root);
+
 enum {
     JSON_FUZZ_CASES = 2500,
     XML_FUZZ_CASES = 1000,
@@ -666,6 +668,161 @@ static void test_notes_play_fuzz(prng_t *rng) {
     (void)unlink(PLAY_FILE);
 }
 
+static void make_dirs(const pbt_ctx_t *ctx, const char *root, const char *rel) {
+    s61_assert(ctx != NULL);
+    s61_assert(root != NULL);
+    s61_assert(rel != NULL);
+    char path[PATH_MAX];
+    int len = snprintf(path, sizeof(path), "%s/%s", root, rel);
+    PBT_CHECK(ctx, len > 0 && (size_t)len < sizeof(path));
+    size_t root_len = strlen(root);
+    for (size_t i = root_len + 1U; path[i] != '\0'; i++) {
+        if (path[i] == '/') {
+            path[i] = '\0';
+            (void)mkdir(path, 0700);
+            path[i] = '/';
+        }
+    }
+    (void)mkdir(path, 0700);
+}
+
+static void write_synth_preset(
+    const pbt_ctx_t *ctx,
+    const char *root,
+    const char *rel_dir,
+    const char *plugin_name,
+    const char *uid_hex,
+    int is_instrument)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(root != NULL);
+    s61_assert(rel_dir != NULL);
+    s61_assert(plugin_name != NULL);
+    s61_assert(uid_hex != NULL);
+    make_dirs(ctx, root, rel_dir);
+    char path[PATH_MAX];
+    int len = snprintf(path, sizeof(path), "%s/%s/01-Init.xpl", root, rel_dir);
+    PBT_CHECK(ctx, len > 0 && (size_t)len < sizeof(path));
+    FILE *f = fopen(path, "wb");
+    PBT_CHECK(ctx, f != NULL);
+    int n = fprintf(
+        f,
+        "<PRESET><PLUGIN name=\"%s\" uid=\"%s\" file=\"%s\" format=\"MPC\" "
+        "manufacturer=\"Akai Professional\" isInstrument=\"%d\"/></PRESET>\n",
+        plugin_name,
+        uid_hex,
+        plugin_name,
+        is_instrument ? 1 : 0);
+    PBT_CHECK(ctx, n > 0);
+    PBT_CHECK(ctx, fclose(f) == 0);
+}
+
+static int count_plugin_name(const Effect *list, int count, const char *name) {
+    s61_assert(count >= 0);
+    s61_assert(name != NULL);
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(list[i].name, name) == 0) {
+            found++;
+        }
+    }
+    return found;
+}
+
+static void cleanup_synth_tree(const char *root) {
+    static const char *const files[] = {
+        "usr/share/Akai/Content/Synths/FactorySynthA/Presets/01-Init.xpl",
+        "usr/share/Akai/Content/Synths/SharedSynth/Presets/01-Init.xpl",
+        "synths/Synths/Gen2SynthB/Presets/01-Init.xpl",
+        "synths/Synths/SharedSynth/Presets/01-Init.xpl",
+        "synths/Synths/Gen2Effect/Presets/01-Init.xpl",
+        "nvme/Synths/NvmeSynthC/Presets/01-Init.xpl",
+        "nvme/Synths/Gen2SynthB/Presets/01-Init.xpl"
+    };
+    static const char *const dirs[] = {
+        "usr/share/Akai/Content/Synths/FactorySynthA/Presets",
+        "usr/share/Akai/Content/Synths/FactorySynthA",
+        "usr/share/Akai/Content/Synths/SharedSynth/Presets",
+        "usr/share/Akai/Content/Synths/SharedSynth",
+        "usr/share/Akai/Content/Synths",
+        "usr/share/Akai/Content",
+        "usr/share/Akai",
+        "usr/share",
+        "usr",
+        "synths/Synths/Gen2SynthB/Presets",
+        "synths/Synths/Gen2SynthB",
+        "synths/Synths/SharedSynth/Presets",
+        "synths/Synths/SharedSynth",
+        "synths/Synths/Gen2Effect/Presets",
+        "synths/Synths/Gen2Effect",
+        "synths/Synths",
+        "synths",
+        "nvme/Synths/NvmeSynthC/Presets",
+        "nvme/Synths/NvmeSynthC",
+        "nvme/Synths/Gen2SynthB/Presets",
+        "nvme/Synths/Gen2SynthB",
+        "nvme/Synths",
+        "nvme"
+    };
+    char path[PATH_MAX];
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        int len = snprintf(path, sizeof(path), "%s/%s", root, files[i]);
+        if (len > 0 && (size_t)len < sizeof(path)) {
+            (void)unlink(path);
+        }
+    }
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        int len = snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+        if (len > 0 && (size_t)len < sizeof(path)) {
+            (void)rmdir(path);
+        }
+    }
+    (void)rmdir(root);
+}
+
+static void test_find_plugins_gen2_synths(void) {
+    pbt_ctx_t ctx = {"gen2_synths", PBT_SEED, 0};
+    PBT_CHECK(&ctx, load_zlib() != 0);
+
+    char tmpl[] = "/tmp/s61_gen2_synths_XXXXXX";
+    char *root = mkdtemp(tmpl);
+    PBT_CHECK(&ctx, root != NULL);
+
+    write_synth_preset(
+        &ctx, root, "usr/share/Akai/Content/Synths/FactorySynthA/Presets",
+        "FactorySynthA", "41437331", 1);
+    write_synth_preset(
+        &ctx, root, "usr/share/Akai/Content/Synths/SharedSynth/Presets",
+        "SharedSynth", "41437332", 1);
+    write_synth_preset(
+        &ctx, root, "synths/Synths/Gen2SynthB/Presets",
+        "Gen2SynthB", "41437333", 1);
+    write_synth_preset(
+        &ctx, root, "synths/Synths/SharedSynth/Presets",
+        "SharedSynth", "41437332", 1);
+    write_synth_preset(
+        &ctx, root, "synths/Synths/Gen2Effect/Presets",
+        "AIR Reverb", "41436531", 0);
+    write_synth_preset(
+        &ctx, root, "nvme/Synths/NvmeSynthC/Presets",
+        "NvmeSynthC", "41437334", 1);
+    write_synth_preset(
+        &ctx, root, "nvme/Synths/Gen2SynthB/Presets",
+        "Gen2SynthB", "41437333", 1);
+
+    find_plugins_in(root);
+
+    PBT_CHECK(&ctx, instrument_count == 4);
+    PBT_CHECK(&ctx, count_plugin_name(instruments, instrument_count, "FactorySynthA") == 1);
+    PBT_CHECK(&ctx, count_plugin_name(instruments, instrument_count, "Gen2SynthB") == 1);
+    PBT_CHECK(&ctx, count_plugin_name(instruments, instrument_count, "NvmeSynthC") == 1);
+    PBT_CHECK(&ctx, count_plugin_name(instruments, instrument_count, "SharedSynth") == 1);
+    PBT_CHECK(&ctx, effect_count == 5);
+    PBT_CHECK(&ctx, count_plugin_name(effects, effect_count, "AIR Reverb") == 1);
+
+    cleanup_synth_tree(root);
+}
+
 int main(void) {
     struct timespec t0;
     struct timespec t1;
@@ -683,6 +840,7 @@ int main(void) {
     test_arena_fuzz(&rng);
     test_notes_play_edge_cases();
     test_notes_play_fuzz(&rng);
+    test_find_plugins_gen2_synths();
 
     (void)clock_gettime(CLOCK_MONOTONIC, &t1);
     double elapsed = (double)(t1.tv_sec - t0.tv_sec) +

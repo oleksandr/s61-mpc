@@ -57,12 +57,16 @@ enum {
     S61_BASE_MIDI_NOTE_DEFAULT = 36u,
     S61_LOG_BYTES_MAX = 256u * 1024u,
     S61_EFFECTS_DRAIN_MAX = 16u,
-    S61_PROBE_PATH_BYTES = 128u
+    S61_PROBE_PATH_BYTES = 128u,
+    S61_KEYS_SUBSCRIBE_MS = 2000,
+    S61_BLINK_PERIOD_MS = 250
 };
 
 S61_STATIC_ASSERT(S61_POLL_TIMEOUT_MS > 0, "Poll timeout must be strictly positive");
 S61_STATIC_ASSERT(S61_LOG_BYTES_MAX >= 4096u, "Log size cap must be at least 4 KB");
 S61_STATIC_ASSERT(S61_EFFECTS_DRAIN_MAX > 0u, "Effects drain bound must be positive");
+S61_STATIC_ASSERT(S61_KEYS_SUBSCRIBE_MS > 0, "Keys subscribe interval must be positive");
+S61_STATIC_ASSERT(S61_BLINK_PERIOD_MS > 0, "Blink period must be positive");
 
 static const uint8_t s61_giveback_report[APP_RUNTIME_MODE_REPORT_BYTES] = {
     APP_RUNTIME_MODE_REPORT_ID, 0x93u, 0x00u
@@ -80,6 +84,10 @@ typedef struct {
     bool log_file_owned;
     bool usb_first_report_logged;
     bool projects_loaded;
+    int64_t next_keys_subscribe_ms;
+    int64_t next_blink_ms;
+    bool blink_phase;
+    uint8_t fixed_vel_applied;
 } s61_host_t;
 
 static s61_host_t g_host;
@@ -310,8 +318,10 @@ static void s61_levels_on_levels(
     s61_assert(ctx != NULL);
     s61_assert(view != NULL);
     s61_assert(meter_levels != NULL);
-    (void)ctx;
+    s61_host_t *host = (s61_host_t *)ctx;
     display_levels(view, meter_levels);
+    app_controller_set_meters(&host->daemon.controller, meter_levels);
+    host->daemon.slots_dirty = true;
 }
 
 static void s61_levels_on_parts(
@@ -653,6 +663,13 @@ static bool s61_host_init(s61_host_t *host)
     s61_resolve_sidecar_paths(host);
     levels_set_sink(&g_levels_sink, host);
 
+    int64_t now_ms = s61_monotonic_ms();
+    transport_alsa_try_subscribe_keys(&host->transport);
+    transport_alsa_set_fixed_velocity(&host->transport, host->daemon.fixed_velocity);
+    host->fixed_vel_applied = host->daemon.fixed_velocity;
+    host->next_keys_subscribe_ms = now_ms + S61_KEYS_SUBSCRIBE_MS;
+    host->next_blink_ms = now_ms + S61_BLINK_PERIOD_MS;
+
     if (!display_start()) {
         logf_("the screens stay off: display_start failed");
     } else if (!levels_start()) {
@@ -677,9 +694,67 @@ static void s61_load_projects_into_selector(s61_host_t *host)
         S61_PROJECTS_LUA_PATH, names, APP_BACKEND_PROJECTS_MAX);
     s61_assert(total_count >= 1u && total_count <= APP_BACKEND_PROJECTS_MAX);
 
-    app_pages_sound_set_projects(&host->daemon.controller.sound, names, total_count);
+    app_pages_sound_set_projects(
+        &host->daemon.controller.sound,
+        (const char (*)[APP_SOUND_TEXT_BYTES_MAX])names,
+        total_count);
     host->daemon.slots_dirty = true;
     logf_("projects loaded into selector: %u entries", (unsigned)total_count);
+}
+
+static void s61_drain_key_events(s61_host_t *host)
+{
+    s61_assert(host != NULL);
+    bool any_key = false;
+
+    for (uint32_t idx = 0u; idx < TRANSPORT_ALSA_KEY_EVENTS_MAX; idx++) {
+        uint8_t note = 0u;
+        bool is_on = false;
+        if (!transport_alsa_poll_key_event(&host->transport, &note, &is_on)) {
+            break;
+        }
+        if (note < APP_MIDI_NOTE_COUNT) {
+            app_lights_set_note_held(&host->daemon.controller.lights, note, is_on);
+        }
+        any_key = true;
+    }
+
+    if (any_key) {
+        bool was_idle = host->daemon.controller.screen_idle;
+        app_controller_note_activity(&host->daemon.controller);
+        if (was_idle) {
+            host->daemon.slots_dirty = true;
+        }
+        host->daemon.lights_force_flush = true;
+    }
+}
+
+static void s61_sync_fixed_velocity(s61_host_t *host)
+{
+    s61_assert(host != NULL);
+    uint8_t desired = host->daemon.fixed_velocity;
+    if (desired != host->fixed_vel_applied) {
+        transport_alsa_set_fixed_velocity(&host->transport, desired);
+        host->fixed_vel_applied = desired;
+    }
+}
+
+static void s61_tick_timers(s61_host_t *host, int64_t now_ms)
+{
+    s61_assert(host != NULL);
+    if (now_ms >= host->next_keys_subscribe_ms) {
+        transport_alsa_try_subscribe_keys(&host->transport);
+        host->next_keys_subscribe_ms = now_ms + S61_KEYS_SUBSCRIBE_MS;
+    }
+    if (app_controller_tick_idle(&host->daemon.controller)) {
+        host->daemon.slots_dirty = true;
+        host->daemon.lights_force_flush = true;
+    }
+    if (now_ms >= host->next_blink_ms) {
+        host->blink_phase = !host->blink_phase;
+        app_controller_set_blink(&host->daemon.controller, host->blink_phase);
+        host->next_blink_ms = now_ms + S61_BLINK_PERIOD_MS;
+    }
 }
 
 static void s61_poll_and_tick(s61_host_t *host)
@@ -734,7 +809,11 @@ static void s61_poll_and_tick(s61_host_t *host)
         usb_hung_up = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
         usb_readable = !usb_hung_up && ((rev & KEYBOARD_READY) != 0);
     }
-    app_runtime_tick(&host->runtime, s61_monotonic_ms(), usb_readable, usb_hung_up);
+    int64_t now_ms = s61_monotonic_ms();
+    s61_tick_timers(host, now_ms);
+    app_runtime_tick(&host->runtime, now_ms, usb_readable, usb_hung_up);
+    s61_drain_key_events(host);
+    s61_sync_fixed_velocity(host);
 }
 
 static const char *s61_arch_name(void)

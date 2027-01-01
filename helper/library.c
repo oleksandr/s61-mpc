@@ -270,8 +270,12 @@ size_t lib_arena_used_bytes(void) {
     return g_lib_arena_used;
 }
 
-#define SYNTHS EFFECTS_ROOT "/usr/share/Akai/Content/Synths"
-#define DRIVES EFFECTS_ROOT "/media"
+#define SYNTHS_FACTORY_PATH "/usr/share/Akai/Content/Synths"
+#define SYNTHS_GEN2_PATH "/synths/Synths"
+#define DRIVES_PATH "/media"
+#define SYNTHS EFFECTS_ROOT SYNTHS_FACTORY_PATH
+#define SYNTHS_GEN2 EFFECTS_ROOT SYNTHS_GEN2_PATH
+#define DRIVES EFFECTS_ROOT DRIVES_PATH
 
 #define LIBRARY_FILE_BYTES_MAX ((size_t)32 << 20)
 #define LIBRARY_TEXT_BYTES_MAX ((size_t)32 << 20)
@@ -958,10 +962,31 @@ static void forget_all(Effect **all, int *count) {
     *count = 0;
 }
 
-void find_plugins(void) {
+static void scan_subpath(const char *root, const char *subpath, void (*fn)(const char *)) {
+    s61_assert(root != NULL);
+    s61_assert(subpath != NULL);
+    s61_assert(fn != NULL);
+    char path[PATH_MAX];
+    int len = snprintf(path, sizeof path, "%s%s", root, subpath);
+    if (len >= 0 && (size_t)len < sizeof path) fn(path);
+}
+
+static void look_in_synths(const char *folder) {
+    s61_assert(folder != NULL);
+    look_in(folder, look_at_synth);
+}
+
+static void look_in_drives(const char *folder) {
+    s61_assert(folder != NULL);
+    look_in(folder, look_at_drive);
+}
+
+void find_plugins_in(const char *root) {
+    s61_assert(root != NULL);
     forget_all(&effects, &effect_count);
     forget_all(&instruments, &instrument_count);
-    look_in(SYNTHS, look_at_synth);
+    scan_subpath(root, SYNTHS_FACTORY_PATH, look_in_synths);
+    scan_subpath(root, SYNTHS_GEN2_PATH, look_in_synths);
     for (int i = 0; i < KNOWN; i++) {
         if (!known[i].id) continue;
         Effect e = {
@@ -975,14 +1000,18 @@ void find_plugins(void) {
         copy(e.file, sizeof e.file, known[i].name, strlen(known[i].name));
         add_to(&effects, &effect_count, &e);
     }
-    look_in(DRIVES, look_at_drive);
-    look_at_drive(EFFECTS_ROOT "/storage");
-    look_at_drive(EFFECTS_ROOT "/nvme");
-    look_at_drive(EFFECTS_ROOT "/sdcard");
+    scan_subpath(root, DRIVES_PATH, look_in_drives);
+    scan_subpath(root, "/storage", look_at_drive);
+    scan_subpath(root, "/nvme", look_at_drive);
+    scan_subpath(root, "/sdcard", look_at_drive);
     if (effect_count > 1) qsort(effects, (size_t)effect_count, sizeof *effects, by_group);
     if (instrument_count > 1) {
         qsort(instruments, (size_t)instrument_count, sizeof *instruments, by_group);
     }
+}
+
+void find_plugins(void) {
+    find_plugins_in(EFFECTS_ROOT);
 }
 
 // The first of `shown` rows, with the marked one near the middle.

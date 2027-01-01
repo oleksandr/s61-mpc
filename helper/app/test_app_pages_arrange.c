@@ -183,11 +183,171 @@ static void test_sequences_and_song_steps(void)
     s61_assert(strcmp(g_capture.slots[S_SEQ_SAY], "Steps 16") == 0);
 }
 
+static void test_steps_sequencer_and_slots(void)
+{
+    app_pages_arrange_t state;
+    app_pages_arrange_init(&state);
+    s61_assert(app_pages_arrange_set_page(&state, APP_ARRANGE_PAGE_STEPS) == APP_ARRANGE_OK);
+
+    /* Negative space: invalid page, f_key, step index, velocity, playhead. */
+    s61_assert(app_pages_arrange_set_step_page(&state, 2u) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(app_pages_arrange_toggle_step(&state, 8u, NULL, NULL) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(app_pages_arrange_set_step_velocity(&state, 16u, 100u) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(app_pages_arrange_set_step_velocity(&state, 0u, 128u) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(app_pages_arrange_set_step_playhead(&state, 16u) == APP_ARRANGE_ERR_RANGE);
+
+    /* Toggle steps on page 0 (steps 0..7) and page 1 (steps 8..15). */
+    uint8_t step_idx = 0xFFu;
+    bool enabled = false;
+    s61_assert(app_pages_arrange_toggle_step(&state, 0u, &step_idx, &enabled) == APP_ARRANGE_OK);
+    s61_assert(step_idx == 0u && enabled);
+    s61_assert(app_pages_arrange_set_step_velocity(&state, 3u, 127u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_step_velocity(&state, 4u, 64u) == APP_ARRANGE_OK);
+
+    s61_assert(app_pages_arrange_set_step_page(&state, 1u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_toggle_step(&state, 2u, &step_idx, &enabled) == APP_ARRANGE_OK);
+    s61_assert(step_idx == 10u && enabled);
+    s61_assert(app_pages_arrange_toggle_step(&state, 2u, &step_idx, &enabled) == APP_ARRANGE_OK);
+    s61_assert(step_idx == 10u && !enabled);
+    s61_assert(app_pages_arrange_toggle_step(&state, 7u, &step_idx, &enabled) == APP_ARRANGE_OK);
+    s61_assert(step_idx == 15u && enabled);
+
+    /* Zero velocity clears the step mask; re-toggling restores default velocity. */
+    s61_assert(app_pages_arrange_set_step_velocity(&state, 15u, 0u) == APP_ARRANGE_OK);
+    s61_assert((state.steps.step_mask & (uint16_t)(1u << 15u)) == 0u);
+    s61_assert(app_pages_arrange_toggle_step(&state, 7u, &step_idx, &enabled) == APP_ARRANGE_OK);
+    s61_assert(enabled && state.steps.step_vel[15] == APP_STEPS_VELOCITY_DEFAULT);
+
+    /* Pad and bar navigation + clamping. */
+    s61_assert(app_pages_arrange_step_pad(&state, -5) == APP_ARRANGE_OK);
+    s61_assert(state.steps.selected_pad == 0u);
+    s61_assert(app_pages_arrange_step_pad(&state, 127) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_step_pad(&state, 10) == APP_ARRANGE_OK);
+    s61_assert(state.steps.selected_pad == APP_STEPS_PAD_MAX);
+    s61_assert(app_pages_arrange_step_pad(&state, -108) == APP_ARRANGE_OK);
+    s61_assert(state.steps.selected_pad == 19u); /* B04 */
+
+    s61_assert(app_pages_arrange_step_bar(&state, -10) == APP_ARRANGE_OK);
+    s61_assert(state.steps.bar_index == 0u);
+    s61_assert(app_pages_arrange_step_bar(&state, 100) == APP_ARRANGE_OK);
+    s61_assert(state.steps.bar_index == 15u);
+    s61_assert(app_pages_arrange_set_timeline(&state, 8u, 1u) == APP_ARRANGE_OK);
+    s61_assert(state.steps.bar_index == 7u);
+
+    s61_assert(app_pages_arrange_set_step_playhead(&state, 3u) == APP_ARRANGE_OK);
+
+    test_capture_reset(&g_capture);
+    app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "steps") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP_PAGE], "2") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP + 0u], "79") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP + 1u], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP + 3u], "100") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP + 4u], "50") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP + 15u], "79") == 0);
+    s61_assert(strcmp(g_capture.slots[S_STEP_NOW], "3") == 0);
+    s61_assert(strcmp(g_capture.slots[S_PAD], "B04") == 0);
+    s61_assert(strcmp(g_capture.slots[S_PARAMETER], "Bar 8") == 0);
+
+    s61_assert(
+        app_pages_arrange_set_step_playhead(&state, APP_STEPS_PLAYHEAD_NONE) == APP_ARRANGE_OK);
+    test_capture_reset(&g_capture);
+    app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_STEP_NOW], "") == 0);
+}
+
+static void test_notes_roll_slots_and_view(void)
+{
+    app_pages_arrange_t state;
+    app_pages_arrange_init(&state);
+    s61_assert(app_pages_arrange_set_page(&state, APP_ARRANGE_PAGE_NOTES) == APP_ARRANGE_OK);
+
+    /* Negative space: invalid roll view and slot index. */
+    s61_assert(app_pages_arrange_set_roll_view(&state, 128u, 16u, false) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(app_pages_arrange_set_roll_view(&state, 36u, 0u, false) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(app_pages_arrange_set_roll_view(&state, 36u, 44u, false) == APP_ARRANGE_ERR_RANGE);
+    s61_assert(
+        app_pages_arrange_set_roll_slot(&state, APP_NOTES_ROLL_SLOT_COUNT, "00040P")
+        == APP_ARRANGE_ERR_RANGE);
+
+    /* Configure pad-mode roll view and populate encoded 6-char items. */
+    s61_assert(app_pages_arrange_set_roll_view(&state, 36u, 16u, true) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_roll_slot(&state, 0u, "00040P08042P") == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_roll_slot(&state, 23u, "10021O") == APP_ARRANGE_OK);
+
+    test_capture_reset(&g_capture);
+    app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "notes") == 0);
+    s61_assert(strcmp(g_capture.slots[S_ROLL_VIEW], "36 16 4 2 1 896 1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_ROLL_ITEM + 0u], "00040P08042P") == 0);
+    s61_assert(strcmp(g_capture.slots[S_ROLL_ITEM + 1u], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_ROLL_ITEM + 23u], "10021O") == 0);
+    s61_assert(strcmp(g_capture.slots[S_HINT], "") == 0);
+
+    /* Clearing roll slots with note_count == 0 returns to empty hint. */
+    app_pages_arrange_clear_roll_slots(&state);
+    test_capture_reset(&g_capture);
+    app_pages_arrange_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_ROLL_VIEW], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_ROLL_ITEM + 0u], "") == 0);
+    s61_assert(strcmp(g_capture.slots[S_HINT], "No notes") == 0);
+}
+
+static void test_confirm_and_arrange_toggles(void)
+{
+    app_pages_arrange_t state;
+    app_pages_arrange_init(&state);
+
+    /* Toggle loop and punch on Arrange page. */
+    s61_assert(app_pages_arrange_toggle_loop(&state));
+    s61_assert(state.timeline.loop_enabled);
+    s61_assert(app_pages_arrange_toggle_punch(&state));
+    s61_assert(state.timeline.punch_enabled);
+    s61_assert(!app_pages_arrange_toggle_punch(&state));
+    s61_assert(!state.timeline.punch_enabled);
+
+    app_arrange_op_t op = APP_ARRANGE_OP_NONE;
+    uint8_t arg = 99u;
+    s61_assert(app_pages_arrange_confirm(&state, &op, &arg));
+    s61_assert(op == APP_ARRANGE_OP_TOGGLE_LOOP && arg == 0u && !state.timeline.loop_enabled);
+
+    /* Sequences confirm: unused focus returns false, used focus selects it. */
+    s61_assert(app_pages_arrange_set_page(&state, APP_ARRANGE_PAGE_SEQUENCES) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_set_sequence(&state, 2u, "Chorus", 8u) == APP_ARRANGE_OK);
+    s61_assert(!app_pages_arrange_confirm(&state, &op, &arg));
+    s61_assert(op == APP_ARRANGE_OP_NONE && arg == 0u);
+
+    s61_assert(app_pages_arrange_move_sequence_cursor(&state, 2) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_confirm(&state, &op, &arg));
+    s61_assert(op == APP_ARRANGE_OP_SELECT_SEQUENCE && arg == 2u);
+    s61_assert(state.active_sequence_index == 2u);
+
+    /* Song confirm: empty returns false, populated returns selected step. */
+    s61_assert(app_pages_arrange_set_page(&state, APP_ARRANGE_PAGE_SONG) == APP_ARRANGE_OK);
+    s61_assert(!app_pages_arrange_confirm(&state, &op, &arg));
+    s61_assert(op == APP_ARRANGE_OP_NONE);
+
+    s61_assert(app_pages_arrange_add_song_step(&state, 2u, 4u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_add_song_step(&state, 0u, 2u) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_move_song_step(&state, 1) == APP_ARRANGE_OK);
+    s61_assert(app_pages_arrange_confirm(&state, &op, &arg));
+    s61_assert(op == APP_ARRANGE_OP_SELECT_SONG_STEP && arg == 1u);
+
+    /* Notes and Steps confirm return false. */
+    s61_assert(app_pages_arrange_set_page(&state, APP_ARRANGE_PAGE_NOTES) == APP_ARRANGE_OK);
+    s61_assert(!app_pages_arrange_confirm(&state, &op, &arg));
+    s61_assert(app_pages_arrange_set_page(&state, APP_ARRANGE_PAGE_STEPS) == APP_ARRANGE_OK);
+    s61_assert(!app_pages_arrange_confirm(&state, &op, &arg));
+}
+
 int main(void)
 {
     test_arrange_timeline_and_clamping();
     test_notes_empty_and_editing();
     test_sequences_and_song_steps();
+    test_steps_sequencer_and_slots();
+    test_notes_roll_slots_and_view();
+    test_confirm_and_arrange_toggles();
     (void)printf("test_app_pages_arrange: all tests passed\n");
     return 0;
 }

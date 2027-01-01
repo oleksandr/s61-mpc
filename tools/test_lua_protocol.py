@@ -1128,11 +1128,13 @@ assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, 
 assert(proj_adapter.last_effects_rpc.op == 2 and proj_adapter.last_effects_rpc.arg_a == 5)
 assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(3, 0, 0)))
 assert(proj_adapter.last_effects_rpc.op == 3, "op 3 last_effects_rpc")
-assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 1, 2)))
+assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 0, 0)))
+assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(8, 1, 2)))
 assert(proj_events[1] == "project.New", "expected project.New")
 assert(proj_events[2] == "project.Open:5", "expected project.Open:5")
 assert(proj_events[3] == "project.Save", "expected project.Save")
-assert(proj_events[4] == "fx:4", "expected effects.Dispatch fallback for op 4")
+assert(proj_events[4] == "project.Save", "expected project.Save for op 4")
+assert(proj_events[5] == "fx:8", "expected effects.Dispatch fallback for op 8")
 
 -- op 1 fallback chain: ui.OpenEmptyProject() then controlSurface.emptyProject.Hold/Release().
 local ui_events = {}
@@ -1271,6 +1273,7 @@ local ok_ud, ud_err = pcall(function()
                 { "Song1", "/media/Song1.xpj" },
                 demos = { { "Demo1", "/media/Demo1.xpj" } },
                 templates = { { "Tpl1", "/media/Tpl1.xpj" } },
+                next_version = "/media/Song1_v2.xpj",
             }
         end
         return real_dofile(path)
@@ -1278,7 +1281,10 @@ local ok_ud, ud_err = pcall(function()
 
     local ud_events = {}
     local ud_sent = {}
+    local ud_cc_regs = {}
+    local ud_aperture_calls = {}
     local ud_timer_ms = nil
+    local ud_count_in_enabled = false
     local ud_track0 = ud_obj({
         Index = ud_obj({ value = 0 }),
         Name = ud_obj({ value = "UD Track" }),
@@ -1289,6 +1295,12 @@ local ok_ud, ud_err = pcall(function()
         Armed = ud_obj({ value = true }),
     })
     local ud_mpc = ud_obj({
+        controlSurface = ud_obj({
+            playStart = ud_obj({
+                Hold = ud_fn(function() ud_events[#ud_events + 1] = "playStart.Hold" end),
+                Release = ud_fn(function() ud_events[#ud_events + 1] = "playStart.Release" end),
+            }),
+        }),
         sequencer = ud_obj({
             Playing = ud_obj({ value = false }),
             RecordState = ud_obj({ value = 0 }),
@@ -1297,11 +1309,26 @@ local ok_ud, ud_err = pcall(function()
             MetronomeEnabled = ud_obj({ value = false }),
             GetBPM = ud_fn(function() return 128.0 end),
             PlayheadPosition = ud_fn(function() return 480 end),
+            GetCountInEnable = ud_fn(function() return ud_count_in_enabled end),
+            SetCountInEnable = ud_fn(function(en)
+                ud_count_in_enabled = en
+                ud_events[#ud_events + 1] = "CountIn:" .. tostring(en)
+            end),
         }),
         tracks = ud_obj({
             currentTrack = ud_track0,
             normalTracks = ud_obj({ Count = ud_obj({ value = 1 }), [0] = ud_track0 }),
             masterTracks = ud_obj({ Count = ud_obj({ value = 0 }) }),
+            SetInsertEnabled = ud_fn(function(tname, slot, en)
+                ud_events[#ud_events + 1] = string.format(
+                    "SetInsertEnabled:%s:%d:%s", tname, slot, tostring(en)
+                )
+            end),
+            SetGlobalInsertEnabled = ud_fn(function(tname, en)
+                ud_events[#ud_events + 1] = string.format(
+                    "SetGlobalInsertEnabled:%s:%s", tname, tostring(en)
+                )
+            end),
         }),
         engineMode = ud_obj({
             CurrentPopup = ud_obj({ value = "New Project" }),
@@ -1323,8 +1350,11 @@ local ok_ud, ud_err = pcall(function()
             Load = ud_fn(function(path)
                 ud_events[#ud_events + 1] = "Load:" .. tostring(path)
             end),
-            Save = ud_fn(function()
-                ud_events[#ud_events + 1] = "Save"
+            Save = ud_fn(function(path)
+                ud_events[#ud_events + 1] = "Save:" .. tostring(path)
+            end),
+            SaveTrackFXRack = ud_fn(function(tname, path)
+                ud_events[#ud_events + 1] = "SaveRack:" .. tostring(tname) .. ":" .. tostring(path)
             end),
         }),
     })
@@ -1337,17 +1367,58 @@ local ok_ud, ud_err = pcall(function()
         Start = ud_fn(function(ms) ud_timer_ms = ms end),
         Stop = ud_fn(function() ud_events[#ud_events + 1] = "timer.Stop" end),
     })
+    local ud_aperture = ud_obj({
+        SetFollowsTUI = ud_fn(function(v)
+            ud_aperture_calls[#ud_aperture_calls + 1] = "SetFollowsTUI:" .. tostring(v)
+        end),
+        SetFollowsTUIActiveMatrix = ud_fn(function(v)
+            ud_aperture_calls[#ud_aperture_calls + 1] = "SetFollowsTUIActiveMatrix:" .. tostring(v)
+        end),
+        SetColumns = ud_fn(function(v)
+            ud_aperture_calls[#ud_aperture_calls + 1] = "SetColumns:" .. tostring(v)
+        end),
+        SetRows = ud_fn(function(v)
+            ud_aperture_calls[#ud_aperture_calls + 1] = "SetRows:" .. tostring(v)
+        end),
+        SetLabel = ud_fn(function(v)
+            ud_aperture_calls[#ud_aperture_calls + 1] = "SetLabel:" .. tostring(v)
+        end),
+        Hide = ud_fn(function()
+            ud_events[#ud_events + 1] = "aperture.Hide"
+        end),
+    })
+    local ud_ctrl = {
+        midiOut = ud_midi_out,
+        timer = ud_timer,
+        clipMatrixAperture = ud_aperture,
+        mappings = ud_obj({
+            script = ud_obj({
+                AddCCToScript = ud_fn(function(ch, cc)
+                    ud_cc_regs[#ud_cc_regs + 1] = string.format("%d:%d", ch, cc)
+                end),
+            }),
+        }),
+    }
 
     -- Verify transport.mpc_sysex_sender accepts userdata midi_out & SendMIDISysex.
     local ud_sender = transport.mpc_sysex_sender(ud_midi_out, 0)
     ud_sender(assert(protocol.sysex_encode(protocol.MSG_HELLO, "")))
     assert(#ud_sent == 1, "userdata mpc_sysex_sender failed")
 
-    local ud_globals = { mpc = ud_mpc, midiOut = ud_midi_out, timer = ud_timer }
+    local ud_globals = { mpc = ud_mpc, kompleteKontrolS61Controls = ud_ctrl }
     mpc_adapter.attach_mpc_hooks(ud_globals, "0.9.3")
     local ok_l, err_l = ud_globals.OnLoad()
     assert(ok_l and err_l == nil, "userdata OnLoad failed: " .. tostring(err_l))
     assert(ud_timer_ms == 40, "userdata timer.Start not called")
+    -- Verify AddCCToScript(0, 114/115/116) registration.
+    assert(#ud_cc_regs == 3, "expected 3 AddCCToScript calls")
+    assert(ud_cc_regs[1] == "0:114" and ud_cc_regs[2] == "0:115" and ud_cc_regs[3] == "0:116")
+    -- Verify clipMatrixAperture configuration in OnLoad.
+    assert(ud_aperture_calls[1] == "SetFollowsTUI:false", "SetFollowsTUI mismatch")
+    assert(ud_aperture_calls[2] == "SetFollowsTUIActiveMatrix:false", "SetFollowsTUIActiveMatrix")
+    assert(ud_aperture_calls[3] == "SetColumns:6", "SetColumns mismatch")
+    assert(ud_aperture_calls[4] == "SetRows:8", "SetRows mismatch")
+    assert(ud_aperture_calls[5] == "SetLabel:S61", "SetLabel mismatch")
     assert(ud_globals.HandleTimer() == 3, "userdata initial HandleTimer poll mismatch")
 
     local function send_ud_cc(msg_type, payload)
@@ -1388,8 +1459,73 @@ local ok_ud, ud_err = pcall(function()
         assert(ud_events[before + 3] == "mode:Main Mode", "expected Main Mode after Load")
     end
 
+    -- op 4 (SAVE_VERSION): deferred until HandleTimer, uses next_version path.
+    local before_sv = #ud_events
+    send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 0, 0))
+    assert(#ud_events == before_sv, "SAVE_VERSION must be deferred until HandleTimer")
+    ud_globals.HandleTimer()
+    assert(
+        ud_events[before_sv + 1] == "Save:/media/Song1_v2.xpj",
+        "expected Save:/media/Song1_v2.xpj, got " .. tostring(ud_events[before_sv + 1])
+    )
+
+    -- op 6 (FX_BYPASS): slot 2 off and global (arg_a == 4) on.
+    local before_fx = #ud_events
+    send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(6, 2, 0))
+    assert(
+        ud_events[before_fx + 1] == "SetInsertEnabled:UD Track:2:false",
+        "expected SetInsertEnabled:UD Track:2:false"
+    )
+    send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(6, 4, 1))
+    assert(
+        ud_events[before_fx + 2] == "SetGlobalInsertEnabled:UD Track:true",
+        "expected SetGlobalInsertEnabled:UD Track:true"
+    )
+
+    -- op 7 (FX_PRESET): calls SaveTrackFXRack safely on userdata.
+    local before_pr = #ud_events
+    send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(7, 0, 0))
+    assert(
+        ud_events[before_pr + 1] == "SaveRack:UD Track:/tmp/s61fx/rack.xtx",
+        "expected SaveTrackFXRack call"
+    )
+
+    -- PLAY_START (26): controlSurface.playStart.Hold()/Release()
+    local before_ps = #ud_events
+    send_ud_cc(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_PLAY_START, 1))
+    send_ud_cc(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_PLAY_START, 0))
+    assert(ud_events[before_ps + 1] == "playStart.Hold", "expected playStart.Hold")
+    assert(ud_events[before_ps + 2] == "playStart.Release", "expected playStart.Release")
+
+    -- COUNT_IN (27): toggles GetCountInEnable/SetCountInEnable
+    local before_ci = #ud_events
+    send_ud_cc(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_COUNT_IN, 1))
+    assert(ud_events[before_ci + 1] == "CountIn:true", "expected CountIn:true")
+    send_ud_cc(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_COUNT_IN, 1))
+    assert(ud_events[before_ci + 2] == "CountIn:false", "expected CountIn:false")
+
+    -- Fallbacks on userdata: PlayFromStart and sequencer.CountIn.value toggle.
+    local fb_events = {}
+    local fb_mpc = ud_obj({
+        sequencer = ud_obj({
+            PlayFromStart = ud_fn(function() fb_events[#fb_events + 1] = "PlayFromStart" end),
+            CountIn = ud_obj({ value = false }),
+        }),
+    })
+    local fb_tr = transport.new(function() end)
+    local fb_adp = mpc_adapter.new(fb_tr, fb_mpc, nil)
+    assert(fb_adp:handle_message(
+        protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_PLAY_START, 1)
+    ))
+    assert(fb_events[1] == "PlayFromStart", "expected sequencer.PlayFromStart fallback")
+    assert(fb_adp:handle_message(
+        protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_COUNT_IN, 1)
+    ))
+    assert(fb_mpc.sequencer.CountIn.value == true, "expected sequencer.CountIn.value toggle")
+
     ud_globals.OnUnload()
-    assert(ud_events[#ud_events] == "timer.Stop", "expected userdata timer.Stop on OnUnload")
+    assert(ud_events[#ud_events - 1] == "timer.Stop", "expected userdata timer.Stop on OnUnload")
+    assert(ud_events[#ud_events] == "aperture.Hide", "expected aperture.Hide on OnUnload")
 end)
 _G.type = real_type
 _G.dofile = real_dofile

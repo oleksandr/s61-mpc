@@ -9,12 +9,25 @@
 S61_STATIC_ASSERT(APP_SEQUENCE_VISIBLE_MAX == 16u, "Visible sequence count must be 16");
 S61_STATIC_ASSERT(APP_SEQUENCE_BANK_HALF == 8u, "Sequence bank half must match S_SEQ_CARD");
 S61_STATIC_ASSERT(APP_SONG_STEP_MAX == 16u, "Song step count must match S_SEQ_STEP");
+S61_STATIC_ASSERT(APP_STEPS_COUNT == 16u, "Step count must match S_STEP");
+S61_STATIC_ASSERT(APP_STEPS_PAGE_SIZE == 8u, "Steps per page must match F1-F8");
+S61_STATIC_ASSERT(APP_NOTES_ROLL_SLOT_COUNT == 24u, "Roll slot count must match S_ROLL_ITEM");
 S61_STATIC_ASSERT(
     APP_ARRANGE_NAME_BYTES_MAX < SLOT_SIZE,
     "Arrange name buffer must fit inside SLOT_SIZE");
+S61_STATIC_ASSERT(
+    APP_NOTES_ROLL_ITEM_BYTES_MAX < SLOT_SIZE,
+    "Roll item buffer must fit inside SLOT_SIZE");
+S61_STATIC_ASSERT(
+    S_ROLL_ITEM + APP_NOTES_ROLL_SLOT_COUNT <= SLOT_COUNT,
+    "Roll item slots must stay within SLOT_COUNT");
+S61_STATIC_ASSERT(
+    S_STEP + APP_STEPS_COUNT <= SLOT_COUNT,
+    "Step slots must stay within SLOT_COUNT");
 
 static void app_pages_arrange_copy_text(char *target, size_t target_cap, const char *source);
 static uint16_t app_pages_arrange_bar_to_px(uint16_t bar, uint16_t song_length_bars);
+static bool app_pages_arrange_has_roll_items(const app_arrange_notes_t *notes);
 static void app_pages_arrange_render_timeline(
     const app_pages_arrange_t *state,
     app_slot_sink_fn sink,
@@ -28,6 +41,10 @@ static void app_pages_arrange_render_sequences(
     app_slot_sink_fn sink,
     void *sink_ctx);
 static void app_pages_arrange_render_song(
+    const app_pages_arrange_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+static void app_pages_arrange_render_steps(
     const app_pages_arrange_t *state,
     app_slot_sink_fn sink,
     void *sink_ctx);
@@ -52,9 +69,24 @@ void app_pages_arrange_init(app_pages_arrange_t *state)
     state->notes.length_ticks = 480u;
     state->notes.velocity = 100u;
     state->notes.note_count = 0u;
+    state->notes.roll_low_note = 52u;
+    state->notes.roll_rows = APP_NOTES_ROLL_ROWS_DEFAULT;
+    state->notes.roll_is_pads = false;
+    state->notes.roll_view_custom = false;
+
+    for (uint8_t step_idx = 0u; step_idx < APP_STEPS_COUNT; step_idx++) {
+        state->steps.step_vel[step_idx] = APP_STEPS_VELOCITY_DEFAULT;
+    }
+    state->steps.step_mask = 0u;
+    state->steps.step_page = 0u;
+    state->steps.selected_pad = 0u;
+    state->steps.bar_index = 0u;
+    state->steps.playhead_step = APP_STEPS_PLAYHEAD_NONE;
 
     s61_assert(state->timeline.song_length_bars >= APP_ARRANGE_BARS_MIN);
     s61_assert(state->notes.velocity >= APP_NOTES_VELOCITY_MIN);
+    s61_assert(state->notes.roll_rows >= APP_NOTES_ROLL_ROWS_MIN);
+    s61_assert(state->steps.step_page < APP_STEPS_PAGE_COUNT);
 }
 
 app_arrange_status_t app_pages_arrange_set_page(
@@ -103,9 +135,13 @@ app_arrange_status_t app_pages_arrange_set_timeline(
     if (tl->punch_in_bar > tl->punch_out_bar) {
         tl->punch_in_bar = tl->punch_out_bar;
     }
+    if (state->steps.bar_index >= song_length_bars) {
+        state->steps.bar_index = (uint16_t)(song_length_bars - 1u);
+    }
 
     s61_assert(tl->playhead_bar <= tl->song_length_bars);
     s61_assert(tl->loop_start_bar <= tl->loop_end_bar);
+    s61_assert(state->steps.bar_index < tl->song_length_bars);
     return APP_ARRANGE_OK;
 }
 
@@ -155,6 +191,24 @@ app_arrange_status_t app_pages_arrange_set_punch(
 
     s61_assert(state->timeline.punch_in_bar <= state->timeline.punch_out_bar);
     return APP_ARRANGE_OK;
+}
+
+bool app_pages_arrange_toggle_loop(app_pages_arrange_t *state)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->timeline.loop_start_bar <= state->timeline.loop_end_bar);
+
+    state->timeline.loop_enabled = !state->timeline.loop_enabled;
+    return state->timeline.loop_enabled;
+}
+
+bool app_pages_arrange_toggle_punch(app_pages_arrange_t *state)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->timeline.punch_in_bar <= state->timeline.punch_out_bar);
+
+    state->timeline.punch_enabled = !state->timeline.punch_enabled;
+    return state->timeline.punch_enabled;
 }
 
 void app_pages_arrange_move_playhead(
@@ -211,6 +265,58 @@ app_arrange_status_t app_pages_arrange_set_note(
     s61_assert(state->notes.selected_pitch <= APP_NOTES_PITCH_MAX);
     s61_assert(state->notes.velocity >= APP_NOTES_VELOCITY_MIN);
     return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_set_roll_view(
+    app_pages_arrange_t *state,
+    uint8_t low_note,
+    uint8_t rows,
+    bool is_pads)
+{
+    s61_assert(state != NULL);
+
+    if (low_note > APP_NOTES_PITCH_MAX) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+    if (rows < APP_NOTES_ROLL_ROWS_MIN || rows > APP_NOTES_ROLL_ROWS_MAX) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+
+    state->notes.roll_low_note = low_note;
+    state->notes.roll_rows = rows;
+    state->notes.roll_is_pads = is_pads;
+    state->notes.roll_view_custom = true;
+
+    s61_assert(state->notes.roll_low_note <= APP_NOTES_PITCH_MAX);
+    s61_assert(state->notes.roll_rows >= APP_NOTES_ROLL_ROWS_MIN);
+    return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_set_roll_slot(
+    app_pages_arrange_t *state,
+    uint8_t slot_idx,
+    const char *encoded_items)
+{
+    s61_assert(state != NULL);
+    s61_assert(encoded_items != NULL);
+
+    if (slot_idx >= APP_NOTES_ROLL_SLOT_COUNT) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+
+    app_pages_arrange_copy_text(
+        state->notes.roll_items[slot_idx],
+        sizeof(state->notes.roll_items[slot_idx]),
+        encoded_items);
+    return APP_ARRANGE_OK;
+}
+
+void app_pages_arrange_clear_roll_slots(app_pages_arrange_t *state)
+{
+    s61_assert(state != NULL);
+
+    (void)memset(state->notes.roll_items, 0, sizeof(state->notes.roll_items));
+    s61_assert(state->notes.roll_items[0][0] == '\0');
 }
 
 app_arrange_status_t app_pages_arrange_transpose_note(
@@ -427,6 +533,179 @@ app_arrange_status_t app_pages_arrange_move_song_step(
     return APP_ARRANGE_OK;
 }
 
+app_arrange_status_t app_pages_arrange_set_step_page(
+    app_pages_arrange_t *state,
+    uint8_t step_page)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->steps.step_page < APP_STEPS_PAGE_COUNT);
+
+    if (step_page >= APP_STEPS_PAGE_COUNT) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+
+    state->steps.step_page = step_page;
+    s61_assert(state->steps.step_page < APP_STEPS_PAGE_COUNT);
+    return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_toggle_step(
+    app_pages_arrange_t *state,
+    uint8_t f_key,
+    uint8_t *step_index_out,
+    bool *enabled_out)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->steps.step_page < APP_STEPS_PAGE_COUNT);
+
+    if (f_key >= APP_STEPS_PAGE_SIZE) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+
+    uint8_t step_idx = (uint8_t)((state->steps.step_page * APP_STEPS_PAGE_SIZE) + f_key);
+    uint16_t bit = (uint16_t)(1u << step_idx);
+    state->steps.step_mask ^= bit;
+    bool enabled = (state->steps.step_mask & bit) != 0u;
+    if (enabled && state->steps.step_vel[step_idx] == 0u) {
+        state->steps.step_vel[step_idx] = APP_STEPS_VELOCITY_DEFAULT;
+    }
+
+    if (step_index_out != NULL) {
+        *step_index_out = step_idx;
+    }
+    if (enabled_out != NULL) {
+        *enabled_out = enabled;
+    }
+
+    s61_assert(step_idx < APP_STEPS_COUNT);
+    return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_set_step_velocity(
+    app_pages_arrange_t *state,
+    uint8_t step_index,
+    uint8_t velocity)
+{
+    s61_assert(state != NULL);
+
+    if (step_index >= APP_STEPS_COUNT || velocity > APP_NOTES_VELOCITY_MAX) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+
+    uint16_t bit = (uint16_t)(1u << step_index);
+    state->steps.step_vel[step_index] = velocity;
+    if (velocity == 0u) {
+        state->steps.step_mask &= (uint16_t)(~bit);
+    } else {
+        state->steps.step_mask |= bit;
+    }
+
+    s61_assert(state->steps.step_vel[step_index] <= APP_NOTES_VELOCITY_MAX);
+    return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_set_step_playhead(
+    app_pages_arrange_t *state,
+    uint8_t step_index)
+{
+    s61_assert(state != NULL);
+
+    if (step_index >= APP_STEPS_COUNT && step_index != APP_STEPS_PLAYHEAD_NONE) {
+        return APP_ARRANGE_ERR_RANGE;
+    }
+
+    state->steps.playhead_step = step_index;
+    return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_step_pad(
+    app_pages_arrange_t *state,
+    int8_t delta)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->steps.selected_pad <= APP_STEPS_PAD_MAX);
+
+    int32_t next_pad = (int32_t)state->steps.selected_pad + (int32_t)delta;
+    if (next_pad < 0) {
+        next_pad = 0;
+    } else if (next_pad > (int32_t)APP_STEPS_PAD_MAX) {
+        next_pad = (int32_t)APP_STEPS_PAD_MAX;
+    }
+
+    state->steps.selected_pad = (uint8_t)next_pad;
+    s61_assert(state->steps.selected_pad <= APP_STEPS_PAD_MAX);
+    return APP_ARRANGE_OK;
+}
+
+app_arrange_status_t app_pages_arrange_step_bar(
+    app_pages_arrange_t *state,
+    int16_t delta)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->timeline.song_length_bars >= APP_ARRANGE_BARS_MIN);
+
+    int32_t max_bar_idx = (int32_t)state->timeline.song_length_bars - 1;
+    int32_t next_bar = (int32_t)state->steps.bar_index + (int32_t)delta;
+    if (next_bar < 0) {
+        next_bar = 0;
+    } else if (next_bar > max_bar_idx) {
+        next_bar = max_bar_idx;
+    }
+
+    state->steps.bar_index = (uint16_t)next_bar;
+    s61_assert(state->steps.bar_index < state->timeline.song_length_bars);
+    return APP_ARRANGE_OK;
+}
+
+bool app_pages_arrange_confirm(
+    app_pages_arrange_t *state,
+    app_arrange_op_t *op_out,
+    uint8_t *arg_out)
+{
+    s61_assert(state != NULL);
+    s61_assert(op_out != NULL);
+    s61_assert(arg_out != NULL);
+    s61_assert(state->active_page < APP_ARRANGE_PAGE_COUNT);
+
+    *op_out = APP_ARRANGE_OP_NONE;
+    *arg_out = 0u;
+
+    if (state->active_page == APP_ARRANGE_PAGE_SEQUENCES) {
+        uint8_t focus = state->focus_sequence_index;
+        s61_assert(focus < APP_SEQUENCE_VISIBLE_MAX);
+        if (!state->sequences[focus].is_used) {
+            return false;
+        }
+        state->active_sequence_index = focus;
+        *op_out = APP_ARRANGE_OP_SELECT_SEQUENCE;
+        *arg_out = focus;
+        return true;
+    }
+
+    if (state->active_page == APP_ARRANGE_PAGE_SONG) {
+        if (state->song_step_count == 0u) {
+            return false;
+        }
+        uint8_t step_idx = state->selected_song_step_index;
+        s61_assert(step_idx < state->song_step_count);
+        if (!state->song_steps[step_idx].is_used) {
+            return false;
+        }
+        *op_out = APP_ARRANGE_OP_SELECT_SONG_STEP;
+        *arg_out = step_idx;
+        return true;
+    }
+
+    if (state->active_page == APP_ARRANGE_PAGE_ARRANGE) {
+        bool enabled = app_pages_arrange_toggle_loop(state);
+        *op_out = APP_ARRANGE_OP_TOGGLE_LOOP;
+        *arg_out = enabled ? 1u : 0u;
+        return true;
+    }
+
+    return false;
+}
+
 void app_pages_arrange_render_slots(
     const app_pages_arrange_t *state,
     app_slot_sink_fn sink,
@@ -442,8 +721,10 @@ void app_pages_arrange_render_slots(
         app_pages_arrange_render_notes(state, sink, sink_ctx);
     } else if (state->active_page == APP_ARRANGE_PAGE_SEQUENCES) {
         app_pages_arrange_render_sequences(state, sink, sink_ctx);
-    } else {
+    } else if (state->active_page == APP_ARRANGE_PAGE_SONG) {
         app_pages_arrange_render_song(state, sink, sink_ctx);
+    } else {
+        app_pages_arrange_render_steps(state, sink, sink_ctx);
     }
 }
 
@@ -532,6 +813,18 @@ static void app_pages_arrange_render_timeline(
     sink(sink_ctx, S_SONG_AWAY, "0");
 }
 
+static bool app_pages_arrange_has_roll_items(const app_arrange_notes_t *notes)
+{
+    s61_assert(notes != NULL);
+
+    for (uint8_t slot_idx = 0u; slot_idx < APP_NOTES_ROLL_SLOT_COUNT; slot_idx++) {
+        if (notes->roll_items[slot_idx][0] != '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void app_pages_arrange_render_notes(
     const app_pages_arrange_t *state,
     app_slot_sink_fn sink,
@@ -542,24 +835,36 @@ static void app_pages_arrange_render_notes(
 
     char text_buf[APP_SLOT_TEXT_BYTES_MAX];
     const app_arrange_notes_t *notes = &state->notes;
+    bool has_items = app_pages_arrange_has_roll_items(notes);
 
     sink(sink_ctx, S_PAGE, "notes");
     sink(sink_ctx, S_ROLL_CLIP, "Arrangement");
 
-    if (notes->note_count == 0u) {
+    if (notes->note_count == 0u && !has_items) {
         sink(sink_ctx, S_ROLL_VIEW, "");
         sink(sink_ctx, S_ROLL_HEAD, "");
         sink(sink_ctx, S_ROLL_INFO, "");
+        for (uint8_t slot_idx = 0u; slot_idx < APP_NOTES_ROLL_SLOT_COUNT; slot_idx++) {
+            sink(sink_ctx, (uint16_t)(S_ROLL_ITEM + slot_idx), "");
+        }
         sink(sink_ctx, S_HINT, "No notes");
         return;
     }
 
-    uint8_t low_note = (notes->selected_pitch >= 8u) ? (uint8_t)(notes->selected_pitch - 8u) : 0u;
+    uint8_t low_note = notes->roll_view_custom
+        ? notes->roll_low_note
+        : ((notes->selected_pitch >= 8u) ? (uint8_t)(notes->selected_pitch - 8u) : 0u);
+    uint8_t rows = (notes->roll_rows >= APP_NOTES_ROLL_ROWS_MIN)
+        ? notes->roll_rows
+        : APP_NOTES_ROLL_ROWS_DEFAULT;
+    uint8_t kind = notes->roll_is_pads ? 1u : 0u;
     (void)snprintf(
         text_buf,
         sizeof(text_buf),
-        "%u 16 4 2 1 896 0",
-        (unsigned)low_note);
+        "%u %u 4 2 1 896 %u",
+        (unsigned)low_note,
+        (unsigned)rows,
+        (unsigned)kind);
     sink(sink_ctx, S_ROLL_VIEW, text_buf);
 
     uint16_t head_px = (uint16_t)(notes->position_ticks % (APP_NOTES_ROLL_PX_MAX + 1u));
@@ -575,6 +880,10 @@ static void app_pages_arrange_render_notes(
         (unsigned)notes->length_ticks,
         (unsigned)notes->velocity);
     sink(sink_ctx, S_ROLL_INFO, text_buf);
+
+    for (uint8_t slot_idx = 0u; slot_idx < APP_NOTES_ROLL_SLOT_COUNT; slot_idx++) {
+        sink(sink_ctx, (uint16_t)(S_ROLL_ITEM + slot_idx), notes->roll_items[slot_idx]);
+    }
     sink(sink_ctx, S_HINT, "");
 }
 
@@ -667,4 +976,48 @@ static void app_pages_arrange_render_song(
         sink(sink_ctx, S_SEQ_SAY, "Empty");
     }
     sink(sink_ctx, S_SEQ_PROGRESS, "0");
+}
+
+static void app_pages_arrange_render_steps(
+    const app_pages_arrange_t *state,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(state != NULL);
+    s61_assert(sink != NULL);
+    s61_assert(state->steps.step_page < APP_STEPS_PAGE_COUNT);
+    s61_assert(state->steps.selected_pad <= APP_STEPS_PAD_MAX);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    const app_arrange_steps_t *steps = &state->steps;
+
+    sink(sink_ctx, S_PAGE, "steps");
+    sink(sink_ctx, S_STEP_PAGE, (steps->step_page == 0u) ? "1" : "2");
+
+    for (uint8_t step_idx = 0u; step_idx < APP_STEPS_COUNT; step_idx++) {
+        uint16_t slot = (uint16_t)(S_STEP + step_idx);
+        if ((steps->step_mask & (uint16_t)(1u << step_idx)) != 0u) {
+            uint8_t vel = steps->step_vel[step_idx];
+            uint8_t pct = (uint8_t)((((uint16_t)vel * 100u) + 63u) / 127u);
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)pct);
+            sink(sink_ctx, slot, text_buf);
+        } else {
+            sink(sink_ctx, slot, "");
+        }
+    }
+
+    if (steps->playhead_step < APP_STEPS_COUNT) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)steps->playhead_step);
+        sink(sink_ctx, S_STEP_NOW, text_buf);
+    } else {
+        sink(sink_ctx, S_STEP_NOW, "");
+    }
+
+    char bank = (char)('A' + (steps->selected_pad / 16u));
+    uint8_t pad_num = (uint8_t)((steps->selected_pad % 16u) + 1u);
+    (void)snprintf(text_buf, sizeof(text_buf), "%c%02u", bank, (unsigned)pad_num);
+    sink(sink_ctx, S_PAD, text_buf);
+
+    (void)snprintf(text_buf, sizeof(text_buf), "Bar %u", (unsigned)(steps->bar_index + 1u));
+    sink(sink_ctx, S_PARAMETER, text_buf);
 }

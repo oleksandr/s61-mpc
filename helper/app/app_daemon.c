@@ -19,6 +19,10 @@ S61_STATIC_ASSERT(
 S61_STATIC_ASSERT(
     APP_DAEMON_RECV_BUDGET_MAX > 0u,
     "Receive budget must be positive");
+S61_STATIC_ASSERT(
+    (APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST - APP_DAEMON_FLAG_BIT_KNOB_TOUCH_FIRST + 1u) ==
+        APP_SOUND_KNOB_COUNT,
+    "Knob touch flag range must match 8 capacitive knobs");
 
 static void app_daemon_assert_invariants(const app_daemon_t *daemon)
 {
@@ -26,6 +30,7 @@ static void app_daemon_assert_invariants(const app_daemon_t *daemon)
     s61_assert(daemon->transport != NULL);
     s61_assert(daemon->prev_encoder_raw <= APP_DAEMON_ENCODER_MASK);
     s61_assert(daemon->strip_last_value <= APP_DAEMON_STRIP_VALUE_MAX);
+    s61_assert(daemon->fixed_velocity <= APP_DAEMON_FIXED_VEL_FULL);
     s61_assert(daemon->strip_last_sent_pos <= APP_DAEMON_STRIP_RANGE);
     s61_assert(daemon->strip_pending_pos <= APP_DAEMON_STRIP_RANGE);
 
@@ -81,6 +86,8 @@ static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
     case APP_DAEMON_FLAG_BIT_METRO: return APP_BTN_METRO;
     case APP_DAEMON_FLAG_BIT_BANK_NEXT: return APP_BTN_BANK_NEXT;
     case APP_DAEMON_FLAG_BIT_BANK_PREV: return APP_BTN_BANK_PREV;
+    case APP_DAEMON_FLAG_BIT_MUTE: return APP_BTN_MUTE;
+    case APP_DAEMON_FLAG_BIT_SOLO: return APP_BTN_SOLO;
     case APP_DAEMON_FLAG_BIT_PAGE_CLIPS: return APP_BTN_PAGE_CLIPS;
     case APP_DAEMON_FLAG_BIT_QLINK_PAGE: return APP_BTN_QLINK_PAGE;
     case APP_DAEMON_FLAG_BIT_PAGE_TRACK: return APP_BTN_PAGE_TRACK;
@@ -133,6 +140,134 @@ static int8_t app_daemon_knob_clicks(uint16_t prev_pos, uint16_t curr_pos)
     return (int8_t)clicks;
 }
 
+static void app_daemon_note_hid_activity(app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+    bool was_idle = daemon->controller.screen_idle;
+    app_controller_note_activity(&daemon->controller);
+    if (was_idle) {
+        daemon->slots_dirty = true;
+    }
+}
+
+static void app_daemon_handle_cursor_edge(app_daemon_t *daemon, uint8_t bit)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(
+        bit >= APP_DAEMON_FLAG_BIT_CURSOR_LEFT &&
+        bit <= APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
+
+    if (daemon->controller.active_page != APP_PAGE_SOUND) {
+        return;
+    }
+    app_pages_sound_t *sound = &daemon->controller.sound;
+    bool handled = false;
+
+    if (sound->active_page == APP_SOUND_PAGE_LIST &&
+        sound->list.kind == APP_LIST_KIND_PROJECTS) {
+        if (bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
+            handled = app_pages_sound_project_back(sound);
+        } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP) {
+            handled = app_pages_sound_scroll_list(
+                sound, -(int8_t)APP_PROJECT_VISIBLE_ROWS) == APP_SOUND_OK;
+        } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN) {
+            handled = app_pages_sound_scroll_list(
+                sound, (int8_t)APP_PROJECT_VISIBLE_ROWS) == APP_SOUND_OK;
+        }
+    } else if (sound->active_page == APP_SOUND_PAGE_LETTERS) {
+        if (bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
+            handled = app_pages_sound_letters_backspace(sound);
+        } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) {
+            handled = app_pages_sound_letters_space(sound);
+        } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP) {
+            handled = app_pages_sound_letters_move_row(sound, -1) == APP_SOUND_OK;
+        } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN) {
+            handled = app_pages_sound_letters_move_row(sound, 1) == APP_SOUND_OK;
+        }
+    } else if (sound->active_page == APP_SOUND_PAGE_MATRIX &&
+               bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
+        handled = app_pages_sound_matrix_back(sound);
+    }
+
+    if (handled) {
+        daemon->slots_dirty = true;
+    }
+}
+
+static void app_daemon_handle_knob_touch(
+    app_daemon_t *daemon,
+    uint8_t bit,
+    bool is_set)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(
+        bit >= APP_DAEMON_FLAG_BIT_KNOB_TOUCH_FIRST &&
+        bit <= APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST);
+
+    uint8_t knob_index = (uint8_t)(APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST - bit);
+    s61_assert(knob_index < APP_SOUND_KNOB_COUNT);
+
+    uint8_t focus = is_set ? knob_index : APP_SOUND_FOCUS_NONE;
+    (void)app_pages_sound_set_knob_focus(&daemon->controller.sound, focus);
+    daemon->slots_dirty = true;
+}
+
+static app_daemon_status_t app_daemon_dispatch_flag_edge(
+    app_daemon_t *daemon,
+    uint8_t bit,
+    bool is_set,
+    bool *encoder_pushed_edge_out)
+{
+    s61_assert(daemon != NULL);
+    s61_assert(bit < APP_DAEMON_HID_FLAG_BITS);
+    s61_assert(encoder_pushed_edge_out != NULL);
+
+    app_daemon_note_hid_activity(daemon);
+
+    if (bit == APP_DAEMON_FLAG_BIT_ENCODER_PUSH) {
+        if (is_set) {
+            *encoder_pushed_edge_out = true;
+        }
+        return APP_DAEMON_OK;
+    }
+    if (bit == APP_DAEMON_FLAG_BIT_ENCODER_TOUCH) {
+        return APP_DAEMON_OK;
+    }
+    if (bit >= APP_DAEMON_FLAG_BIT_CURSOR_LEFT &&
+        bit <= APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) {
+        if (is_set) {
+            app_daemon_handle_cursor_edge(daemon, bit);
+        }
+        return APP_DAEMON_OK;
+    }
+    if (bit >= APP_DAEMON_FLAG_BIT_KNOB_TOUCH_FIRST &&
+        bit <= APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST) {
+        app_daemon_handle_knob_touch(daemon, bit, is_set);
+        return APP_DAEMON_OK;
+    }
+
+    uint8_t button_id = app_daemon_map_flag_bit(bit);
+    if (button_id >= APP_BTN_COUNT) {
+        return APP_DAEMON_OK;
+    }
+    if (button_id == APP_BTN_FIXED_VEL && is_set) {
+        uint8_t target = daemon->controller.shift_held
+            ? APP_DAEMON_FIXED_VEL_HALF
+            : APP_DAEMON_FIXED_VEL_FULL;
+        daemon->fixed_velocity = (daemon->fixed_velocity == target) ? 0u : target;
+    }
+
+    app_controller_status_t ctrl_st = app_controller_on_button(
+        &daemon->controller,
+        button_id,
+        is_set,
+        daemon->transport);
+    daemon->slots_dirty = true;
+    return (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT)
+        ? APP_DAEMON_ERR_TRANSPORT
+        : APP_DAEMON_OK;
+}
+
 static app_daemon_status_t app_daemon_process_buttons(
     app_daemon_t *daemon,
     const uint8_t new_flags[APP_DAEMON_HID_FLAG_BYTES],
@@ -151,27 +286,10 @@ static app_daemon_status_t app_daemon_process_buttons(
         if (was_set == is_set) {
             continue;
         }
-
-        if (bit == APP_DAEMON_FLAG_BIT_ENCODER_PUSH) {
-            if (is_set) {
-                *encoder_pushed_edge_out = true;
-            }
-            continue;
-        }
-
-        uint8_t button_id = app_daemon_map_flag_bit(bit);
-        if (button_id >= APP_BTN_COUNT) {
-            continue;
-        }
-
-        app_controller_status_t ctrl_st = app_controller_on_button(
-            &daemon->controller,
-            button_id,
-            is_set,
-            daemon->transport);
-        daemon->slots_dirty = true;
-        if (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) {
-            status = APP_DAEMON_ERR_TRANSPORT;
+        app_daemon_status_t edge_st = app_daemon_dispatch_flag_edge(
+            daemon, bit, is_set, encoder_pushed_edge_out);
+        if (edge_st != APP_DAEMON_OK) {
+            status = edge_st;
         }
     }
 
@@ -195,6 +313,7 @@ static app_daemon_status_t app_daemon_process_knobs(
         if (clicks == 0) {
             continue;
         }
+        app_daemon_note_hid_activity(daemon);
 
         int32_t advanced = (int32_t)daemon->prev_knob_positions[knob_index] +
             ((int32_t)clicks * (int32_t)APP_DAEMON_KNOB_COUNTS_PER_CLICK) +
@@ -261,6 +380,7 @@ static app_daemon_status_t app_daemon_process_controls_report(
 
     app_daemon_status_t enc_status = APP_DAEMON_OK;
     if (enc_delta != 0 || enc_pushed) {
+        app_daemon_note_hid_activity(daemon);
         app_controller_status_t ctrl_st = app_controller_on_encoder(
             &daemon->controller,
             (int8_t)enc_delta,
@@ -299,6 +419,7 @@ static void app_daemon_apply_strip_position(app_daemon_t *daemon, uint16_t posit
         return;
     }
 
+    app_daemon_note_hid_activity(daemon);
     daemon->strip_last_value = strip_value;
     if (strip_value == 0u) {
         for (uint8_t idx = 0u; idx < APP_LIGHTS_STRIP_COUNT; idx++) {

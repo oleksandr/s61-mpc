@@ -13,6 +13,7 @@ enum {
     APP_LIST_RIGHT_ROWS = 6u,
     APP_PROJECT_VISIBLE_ROWS = 7u,
     APP_PROJECTS_MAX = 64u,
+    APP_PROJECT_SUBCATALOG_MAX = 32u,
     APP_LIST_TAB_COUNT = 8u,
     APP_LIST_SCROLLBAR_PX_MAX = 194u,
     APP_LIST_SCROLLBAR_MIN_PX = 8u,
@@ -20,10 +21,19 @@ enum {
     APP_SOUND_KNOB_BAR_MAX = 1000u,
     APP_SOUND_FOCUS_NONE = 0xFFu,
     APP_SOUND_TEXT_BYTES_MAX = 47u,
+    APP_SETTINGS_PAGE_COUNT = 7u,
+    APP_MATRIX_VISIBLE_ROWS = 5u,
+    APP_MATRIX_FIELD_COUNT = 6u,
+    APP_MATRIX_OPTION_SLOTS = 5u,
+    APP_LETTERS_ROW_COUNT = 3u,
 
     APP_SOUND_RPC_OP_EMPTY_PROJECT = 1u,
     APP_SOUND_RPC_OP_OPEN_PROJECT = 2u,
-    APP_SOUND_RPC_OP_SELECT_ITEM = 3u
+    APP_SOUND_RPC_OP_SELECT_ITEM = 3u,
+    APP_SOUND_RPC_OP_SAVE_VERSION = 4u,
+    APP_SOUND_RPC_OP_BROWSE_DRIVES = 5u,
+    APP_SOUND_RPC_OP_FX_BYPASS = 6u,
+    APP_SOUND_RPC_OP_FX_PRESET = 7u
 };
 
 typedef enum {
@@ -36,8 +46,20 @@ typedef enum {
     APP_SOUND_PAGE_EFFECTS = 0u,
     APP_SOUND_PAGE_LIST = 1u,
     APP_SOUND_PAGE_SOUND = 2u,
-    APP_SOUND_PAGE_COUNT = 3u
+    APP_SOUND_PAGE_SETTINGS = 3u,
+    APP_SOUND_PAGE_MATRIX = 4u,
+    APP_SOUND_PAGE_LETTERS = 5u,
+    APP_SOUND_PAGE_COUNT = 6u
 } app_sound_page_kind_t;
+
+typedef enum {
+    APP_PROJECT_VIEW_MAIN = 0u,
+    APP_PROJECT_VIEW_DEMOS = 1u,
+    APP_PROJECT_VIEW_TEMPLATES = 2u,
+    APP_PROJECT_VIEW_CONFIRM_NEW = 3u,
+    APP_PROJECT_VIEW_MEMORY_WARN = 4u,
+    APP_PROJECT_VIEW_COUNT = 5u
+} app_project_view_t;
 
 typedef enum {
     APP_LIST_KIND_FXLIST = 0u,
@@ -93,21 +115,76 @@ typedef struct {
 } app_sound_knob_t;
 
 typedef struct {
+    uint8_t page_index;
+    uint8_t page_count;
+    uint8_t encoder_knob;
+    char tab_labels[APP_SETTINGS_PAGE_COUNT][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char title[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char popup[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char hint[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char shape[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    app_sound_knob_t knobs[APP_SOUND_KNOB_COUNT];
+} app_sound_settings_t;
+
+typedef struct {
+    bool is_used;
+    uint8_t point_number;
+    char amount[12];
+    char source[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char destination[APP_SOUND_TEXT_BYTES_MAX + 1u];
+} app_matrix_row_t;
+
+typedef struct {
+    bool in_fields;
+    bool choosing;
+    uint8_t row_count;
+    uint8_t cursor_row;
+    uint8_t active_row;
+    uint16_t first_index;
+    uint16_t total_count;
+    uint8_t field_index;
+    char title[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char popup[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    app_matrix_row_t rows[APP_MATRIX_VISIBLE_ROWS];
+    char field_names[APP_MATRIX_FIELD_COUNT][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char field_values[APP_MATRIX_FIELD_COUNT][APP_SOUND_TEXT_BYTES_MAX + 1u];
+} app_sound_matrix_t;
+
+typedef struct {
+    uint8_t row_index;
+    uint8_t col_index;
+    uint8_t text_len;
+    char text[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char title[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char target_name[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char popup[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    char hint[APP_SOUND_TEXT_BYTES_MAX + 1u];
+} app_sound_letters_t;
+
+typedef struct {
     app_sound_page_kind_t active_page;
     app_fx_slot_t fx_slots[APP_FX_SLOT_COUNT];
     uint8_t selected_slot_index;
     bool bypass_all;
     app_sound_list_t list;
+    app_project_view_t project_view;
     uint8_t project_row_count;
     uint16_t project_total_count;
     uint16_t project_scroll_offset;
     char project_rows[APP_LIST_LEFT_ROWS][APP_SOUND_TEXT_BYTES_MAX + 1u];
     uint8_t project_catalog_count;
     char project_catalog[APP_PROJECTS_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    uint8_t demo_count;
+    char project_demos[APP_PROJECT_SUBCATALOG_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    uint8_t template_count;
+    char project_templates[APP_PROJECT_SUBCATALOG_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
     app_sound_knob_t knobs[APP_SOUND_KNOB_COUNT];
     uint8_t focus_knob_index;
     char sound_title[APP_SOUND_TEXT_BYTES_MAX + 1u];
     char sound_popup[APP_SOUND_TEXT_BYTES_MAX + 1u];
+    app_sound_settings_t settings;
+    app_sound_matrix_t matrix;
+    app_sound_letters_t letters;
 } app_pages_sound_t;
 
 void app_pages_sound_init(app_pages_sound_t *state);
@@ -167,6 +244,88 @@ void app_pages_sound_set_projects(
     app_pages_sound_t *state,
     const char names[][APP_SOUND_TEXT_BYTES_MAX],
     uint8_t count);
+
+void app_pages_sound_set_project_demos(
+    app_pages_sound_t *state,
+    const char names[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t count);
+
+void app_pages_sound_set_project_templates(
+    app_pages_sound_t *state,
+    const char names[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t count);
+
+app_sound_status_t app_pages_sound_set_project_view(
+    app_pages_sound_t *state,
+    app_project_view_t view);
+
+bool app_pages_sound_project_back(app_pages_sound_t *state);
+
+app_sound_status_t app_pages_sound_set_settings_header(
+    app_pages_sound_t *state,
+    const char *title,
+    const char *popup,
+    const char *hint);
+
+app_sound_status_t app_pages_sound_set_settings_tabs(
+    app_pages_sound_t *state,
+    const char *const *labels,
+    uint8_t count,
+    uint8_t active_page);
+
+app_sound_status_t app_pages_sound_set_settings_page(
+    app_pages_sound_t *state,
+    uint8_t page_index);
+
+app_sound_status_t app_pages_sound_set_settings_knob(
+    app_pages_sound_t *state,
+    uint8_t knob_index,
+    const char *name,
+    const char *value_text,
+    uint16_t bar_permille,
+    bool is_bipolar);
+
+app_sound_status_t app_pages_sound_set_settings_focus(
+    app_pages_sound_t *state,
+    uint8_t knob_index);
+
+app_sound_status_t app_pages_sound_set_matrix_header(
+    app_pages_sound_t *state,
+    const char *title,
+    const char *popup,
+    uint16_t first_index,
+    uint16_t total_count);
+
+app_sound_status_t app_pages_sound_set_matrix_row(
+    app_pages_sound_t *state,
+    uint8_t row_index,
+    uint8_t point_number,
+    const char *amount,
+    const char *source,
+    const char *destination);
+
+app_sound_status_t app_pages_sound_set_matrix_field(
+    app_pages_sound_t *state,
+    uint8_t field_index,
+    const char *name,
+    const char *value);
+
+bool app_pages_sound_matrix_back(app_pages_sound_t *state);
+
+void app_pages_sound_letters_open(
+    app_pages_sound_t *state,
+    const char *title,
+    const char *initial_text);
+
+app_sound_status_t app_pages_sound_letters_move_row(
+    app_pages_sound_t *state,
+    int8_t delta);
+
+bool app_pages_sound_letters_backspace(app_pages_sound_t *state);
+
+bool app_pages_sound_letters_space(app_pages_sound_t *state);
+
+bool app_pages_sound_letters_append_selected(app_pages_sound_t *state);
 
 app_sound_status_t app_pages_sound_encoder_turn(
     app_pages_sound_t *state,

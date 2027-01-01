@@ -182,8 +182,58 @@ static void test_alsa_unopened_state(void)
     s61_assert(transport_send(&transport, &msg) == TRANSPORT_STATUS_DISCONNECTED);
     s61_assert(transport_recv(&transport, &msg) == TRANSPORT_STATUS_DISCONNECTED);
 
+    uint8_t note = 0xFFu;
+    bool is_on = true;
+    s61_assert(!transport_alsa_poll_key_event(&transport, &note, &is_on));
+    s61_assert(note == 0xFFu);
+    s61_assert(is_on);
+
+    transport_alsa_try_subscribe_keys(&transport);
+    transport_alsa_set_fixed_velocity(&transport, 0u);
+    transport_alsa_set_fixed_velocity(&transport, 64u);
+    transport_alsa_set_fixed_velocity(&transport, 127u);
+    transport_alsa_set_fixed_velocity(&transport, 255u);
+
     transport_close(&transport);
     s61_assert(transport_poll_fd(&transport) == -1);
+}
+
+static void test_alsa_key_and_velocity_noops(void)
+{
+    uint8_t note = 42u;
+    bool is_on = true;
+
+    /* NULL transport and NULL output pointers must be safe no-ops. */
+    s61_assert(!transport_alsa_poll_key_event(NULL, &note, &is_on));
+    s61_assert(!transport_alsa_poll_key_event(NULL, NULL, NULL));
+    transport_alsa_try_subscribe_keys(NULL);
+    transport_alsa_set_fixed_velocity(NULL, 0u);
+    transport_alsa_set_fixed_velocity(NULL, 127u);
+    transport_alsa_set_fixed_velocity(NULL, 200u);
+
+    /* Non-ALSA (memory) transport must be a safe no-op. */
+    transport_mem_pair_t pair;
+    transport_t side_a;
+    transport_t side_b;
+    transport_mem_pair_init(&pair, &side_a, &side_b);
+
+    s61_assert(!transport_alsa_poll_key_event(&side_a, &note, &is_on));
+    s61_assert(!transport_alsa_poll_key_event(&side_a, NULL, &is_on));
+    s61_assert(!transport_alsa_poll_key_event(&side_a, &note, NULL));
+    s61_assert(note == 42u);
+    s61_assert(is_on);
+
+    transport_alsa_try_subscribe_keys(&side_a);
+    transport_alsa_set_fixed_velocity(&side_a, 0u);
+    transport_alsa_set_fixed_velocity(&side_a, 64u);
+    transport_alsa_set_fixed_velocity(&side_a, 127u);
+    transport_alsa_set_fixed_velocity(&side_a, 255u);
+
+    /* Partially initialized transport_t with NULL context must be a safe no-op. */
+    transport_t null_ctx = {.ops = &transport_alsa_ops, .context = NULL};
+    s61_assert(!transport_alsa_poll_key_event(&null_ctx, &note, &is_on));
+    transport_alsa_try_subscribe_keys(&null_ctx);
+    transport_alsa_set_fixed_velocity(&null_ctx, 127u);
 }
 
 int main(void)
@@ -193,6 +243,7 @@ int main(void)
     test_mem_malformed_and_disconnect();
     test_paired_protocol_and_transport_invariants();
     test_alsa_unopened_state();
-    (void)printf("PASS  test_transport (all 5 suites)\n");
+    test_alsa_key_and_velocity_noops();
+    (void)printf("PASS  test_transport (all 6 suites)\n");
     return 0;
 }
