@@ -13,6 +13,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import build  # noqa: E402
+import bundle_lua  # noqa: E402
 
 
 class TestVersionParsing(unittest.TestCase):
@@ -214,6 +215,7 @@ class TestCliValidation(unittest.TestCase):
         self.assertIsNone(cfg.gen1_libdir)
         self.assertIsNone(cfg.gen2_libdir)
         self.assertFalse(cfg.run_tests)
+        self.assertFalse(cfg.tiger_tests_only)
         self.assertFalse(cfg.verify_only)
         self.assertFalse(cfg.verbose)
 
@@ -230,6 +232,7 @@ class TestCliValidation(unittest.TestCase):
                 "/tmp/gen1",
                 "--verify-only",
                 "--test",
+                "--tiger-tests-only",
                 "--verbose",
             ]
         )
@@ -239,6 +242,7 @@ class TestCliValidation(unittest.TestCase):
         self.assertEqual(cfg.gen1_libdir, Path("/tmp/gen1"))
         self.assertTrue(cfg.verify_only)
         self.assertTrue(cfg.run_tests)
+        self.assertTrue(cfg.tiger_tests_only)
         self.assertTrue(cfg.verbose)
 
     def test_cli_rejects_invalid_target_and_toolchain(self) -> None:
@@ -269,6 +273,93 @@ class TestCliValidation(unittest.TestCase):
                     compiler_cmd=["gcc"],
                     temp_dir=empty_dir,
                 )
+
+    def test_tiger_tests_only_flag_and_strict_flags(self) -> None:
+        cfg = build.parse_cli_args(["--tiger-tests-only"])
+        self.assertTrue(cfg.tiger_tests_only)
+        self.assertFalse(cfg.run_tests)
+        for required_flag in (
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-Wshadow",
+            "-fsanitize=address,undefined",
+        ):
+            self.assertIn(required_flag, build.TIGER_C_FLAGS)
+        spec_names = {spec.name for spec in build.TIGER_C_TEST_SPECS}
+        self.assertTrue(
+            {
+                "test_protocol",
+                "test_transport",
+                "test_sim",
+                "test_app_options",
+                "test_app_lights",
+                "test_app_controller",
+                "test_transport_unix",
+            }.issubset(spec_names)
+        )
+
+
+class TestBundleLua(unittest.TestCase):
+    """Tests for tools/bundle_lua.py covering positive and negative space."""
+
+    def test_format_preload_entry_valid_and_invalid(self) -> None:
+        entry = bundle_lua.format_preload_entry(
+            module_name="protocol",
+            source_text="return { ok = true }\r\n",
+        )
+        self.assertIn('package.preload["protocol"] = function(...)', entry)
+        self.assertIn("return { ok = true }", entry)
+        self.assertNotIn("\r", entry)
+
+        with self.assertRaises(bundle_lua.InvariantError):
+            bundle_lua.format_preload_entry(module_name="Bad-Name", source_text="return {}")
+        with self.assertRaises(bundle_lua.InvariantError):
+            bundle_lua.format_preload_entry(module_name="protocol", source_text="")
+
+    def test_bundle_lua_modules_rejects_empty_and_duplicate(self) -> None:
+        with self.assertRaises(bundle_lua.InvariantError):
+            bundle_lua.bundle_lua_modules([])
+        with self.assertRaises(bundle_lua.InvariantError):
+            bundle_lua.bundle_lua_modules(
+                [("protocol", "return {}"), ("protocol", "return {}")]
+            )
+
+    def test_bundle_repo_lua_directory_and_write_check(self) -> None:
+        bundled = bundle_lua.bundle_lua_directory(lua_dir=bundle_lua.DEFAULT_LUA_DIR)
+        for mod_name in ("protocol", "transport_midi", "mpc_adapter"):
+            self.assertIn(f'package.preload["{mod_name}"] = function(...)', bundled)
+            self.assertIn(f'{mod_name} = require("{mod_name}")', bundled)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "nested" / "s61_bundle.lua"
+            rc = bundle_lua.main(["--out", str(out_file), "--check"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_file.is_file())
+            self.assertEqual(out_file.read_text(encoding="utf-8"), bundled)
+
+    def test_bundle_lua_directory_missing_and_empty_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "does_not_exist"
+            with self.assertRaises(bundle_lua.BundleError):
+                bundle_lua.bundle_lua_directory(lua_dir=missing_dir)
+
+            bad_dir = Path(tmp) / "partial"
+            bad_dir.mkdir()
+            (bad_dir / "protocol.lua").write_text("", encoding="utf-8")
+            with self.assertRaises(bundle_lua.BundleError):
+                bundle_lua.bundle_lua_directory(lua_dir=bad_dir)
+
+    def test_bundle_cli_validation(self) -> None:
+        cfg = bundle_lua.parse_cli_args(["--out", "/tmp/out.lua", "--check"])
+        self.assertEqual(cfg.out_path, Path("/tmp/out.lua"))
+        self.assertTrue(cfg.check)
+        with self.assertRaises(SystemExit) as ctx:
+            bundle_lua.parse_cli_args(["--timeout-seconds", "0"])
+        self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":

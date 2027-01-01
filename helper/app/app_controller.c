@@ -1,0 +1,1160 @@
+#include "app/app_controller.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "s61_assert.h"
+#include "screens.h"
+
+S61_STATIC_ASSERT(
+    APP_BANK_TRACK_COUNT == 8u,
+    "Track bank must hold 8 tracks");
+S61_STATIC_ASSERT(
+    APP_QLINK_COUNT_MAX == 16u,
+    "Q-Link array must hold 2 pages of 8 Q-Links");
+S61_STATIC_ASSERT(
+    APP_LED_F1_BASE + APP_BANK_TRACK_COUNT <= APP_LIGHTS_STRIP_FIRST_INDEX,
+    "F1-F8 LEDs must fit before touch-strip LEDs");
+S61_STATIC_ASSERT(
+    APP_SLOT_TEXT_BYTES_MAX == SLOT_SIZE,
+    "Slot text buffer must match screens.h SLOT_SIZE");
+
+enum {
+    APP_HELLO_PAYLOAD_BYTES_MIN = 3u,
+    APP_TRANSPORT_PAYLOAD_BYTES_MIN = 7u,
+    APP_TRACK_PAYLOAD_HEADER_BYTES = 5u,
+    APP_MIXER_PAYLOAD_HEADER_BYTES = 2u,
+    APP_MIXER_TRACK_STRIDE_BYTES = 3u,
+    APP_QLINK_PAYLOAD_HEADER_BYTES = 3u,
+    APP_CMD_BUTTON_BYTES_LEN = 2u,
+    APP_CMD_CLIP_BYTES_LEN = 2u,
+    APP_CMD_PARAM_BYTES_LEN = 3u,
+    APP_CMD_QLINK_BYTES_LEN = 3u,
+
+    APP_COLOR_WHITE_DIM = (APP_LIGHTS_COLOR_WHITE_HUE * 4u + 1u),
+    APP_COLOR_WHITE_BRIGHT = APP_LIGHTS_COLOR_WHITE_BRIGHT,
+    APP_COLOR_RED_DIM = (APP_LIGHTS_COLOR_RED_HUE * 4u + 1u),
+    APP_COLOR_RED_BRIGHT = (APP_LIGHTS_COLOR_RED_HUE * 4u + 3u),
+    APP_COLOR_GREEN_DIM = (7u * 4u + 1u),
+    APP_COLOR_GREEN_BRIGHT = APP_LIGHTS_COLOR_GREEN_BRIGHT,
+    APP_COLOR_BLUE_BRIGHT = (11u * 4u + 3u)
+};
+
+static void app_controller_assert_invariants(const app_controller_t *controller);
+static void app_controller_refresh_lights(app_controller_t *controller);
+static app_controller_status_t app_controller_send_msg(
+    transport_t *transport,
+    uint8_t msg_type,
+    const uint8_t *payload_bytes,
+    uint16_t payload_bytes_len);
+static app_controller_status_t app_controller_handle_hello(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_controller_status_t app_controller_handle_ping(
+    const transport_message_t *message,
+    transport_t *transport);
+static app_controller_status_t app_controller_handle_state_transport(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_controller_status_t app_controller_handle_state_track(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_controller_status_t app_controller_handle_state_mixer(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_controller_status_t app_controller_handle_state_qlink(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_controller_status_t app_controller_handle_setup_option(
+    app_controller_t *controller,
+    const transport_message_t *message);
+static app_controller_status_t app_controller_on_transport_button(
+    const app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport);
+static app_controller_status_t app_controller_on_f_button(
+    app_controller_t *controller,
+    uint8_t f_index,
+    transport_t *transport);
+static uint8_t app_controller_clamp_u8(int32_t value, uint8_t max_value);
+static app_controller_status_t app_controller_apply_qlink_knob(
+    app_controller_t *controller,
+    uint8_t knob_index,
+    int8_t delta,
+    transport_t *transport);
+static app_controller_status_t app_controller_apply_track_knob(
+    app_controller_t *controller,
+    uint8_t track_index,
+    uint8_t bank_offset,
+    app_mixer_row_t row,
+    int8_t delta,
+    transport_t *transport);
+static app_controller_status_t app_controller_encoder_setup(
+    app_controller_t *controller,
+    int8_t delta,
+    bool pushed,
+    transport_t *transport);
+static void app_controller_render_track_bank(
+    const app_controller_t *controller,
+    bool include_faders,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+static void app_controller_render_qlinks(
+    const app_controller_t *controller,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+static void app_controller_render_setup(
+    const app_controller_t *controller,
+    app_slot_sink_fn sink,
+    void *sink_ctx);
+
+void app_controller_init(
+    app_controller_t *controller,
+    uint8_t key_count,
+    uint8_t base_midi_note)
+{
+    s61_assert(controller != NULL);
+    s61_assert(key_count == APP_KEY_COUNT_S49 || key_count == APP_KEY_COUNT_S61);
+    s61_assert(base_midi_note < APP_MIDI_NOTE_COUNT);
+
+    (void)memset(controller, 0, sizeof(*controller));
+    controller->active_page = APP_PAGE_TRACK;
+    controller->mixer_row = APP_MIXER_ROW_VOLUME;
+    controller->tempo_bpm_x10 = 1200u;
+    controller->bar_number = 1u;
+    controller->beat_number = 1u;
+
+    for (uint8_t index = 0u; index < APP_BANK_TRACK_COUNT; index++) {
+        controller->track_bank[index].volume_u8 = 100u;
+        controller->track_bank[index].pan_u8 = 64u;
+    }
+
+    app_options_init(&controller->options);
+    app_setup_nav_init(&controller->setup_nav);
+    app_lights_init(&controller->lights, key_count, base_midi_note);
+    app_controller_refresh_lights(controller);
+
+    app_controller_assert_invariants(controller);
+}
+
+app_controller_status_t app_controller_handle_message(
+    app_controller_t *controller,
+    const transport_message_t *message,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+    app_controller_assert_invariants(controller);
+
+    app_controller_status_t status = APP_CONTROLLER_ERR_UNSUPPORTED;
+
+    switch (message->message_type) {
+    case MSG_HELLO:
+        status = app_controller_handle_hello(controller, message);
+        break;
+    case MSG_PING:
+        status = app_controller_handle_ping(message, transport);
+        break;
+    case MSG_STATE_TRANSPORT:
+        status = app_controller_handle_state_transport(controller, message);
+        break;
+    case MSG_STATE_TRACK:
+        status = app_controller_handle_state_track(controller, message);
+        break;
+    case MSG_STATE_MIXER:
+        status = app_controller_handle_state_mixer(controller, message);
+        break;
+    case MSG_STATE_QLINK:
+        status = app_controller_handle_state_qlink(controller, message);
+        break;
+    case MSG_SETUP_OPTION_SET:
+        status = app_controller_handle_setup_option(controller, message);
+        break;
+    default:
+        status = APP_CONTROLLER_ERR_UNSUPPORTED;
+        break;
+    }
+
+    app_controller_assert_invariants(controller);
+    return status;
+}
+
+app_controller_status_t app_controller_on_button(
+    app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    app_controller_assert_invariants(controller);
+
+    if (button_id >= APP_BTN_COUNT) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+
+    app_controller_status_t status = APP_CONTROLLER_OK;
+
+    if (button_id == APP_BTN_SHIFT) {
+        controller->shift_held = pressed;
+    } else if (button_id >= APP_BTN_PLAY && button_id <= APP_BTN_UNDO) {
+        status = app_controller_on_transport_button(controller, button_id, pressed, transport);
+    } else if (pressed) {
+        if (button_id >= APP_BTN_PAGE_TRACK && button_id <= APP_BTN_PAGE_SETUP) {
+            controller->active_page = (app_page_t)(button_id - APP_BTN_PAGE_TRACK);
+        } else if (button_id == APP_BTN_QLINK_PAGE) {
+            controller->qlink_page_index = (controller->qlink_page_index == 0u) ? 1u : 0u;
+        } else if (button_id == APP_BTN_ENCODER_MODE) {
+            controller->encoder_mpc_mode = !controller->encoder_mpc_mode;
+        } else if (button_id == APP_BTN_BANK_PREV) {
+            if (controller->first_track_index >= APP_BANK_TRACK_COUNT) {
+                controller->first_track_index -= APP_BANK_TRACK_COUNT;
+            } else {
+                controller->first_track_index = 0u;
+            }
+        } else if (button_id == APP_BTN_BANK_NEXT) {
+            uint8_t next_first = (uint8_t)(controller->first_track_index + APP_BANK_TRACK_COUNT);
+            if (next_first <= APP_TRACK_INDEX_MAX) {
+                controller->first_track_index = next_first;
+            }
+        } else if (button_id >= APP_BTN_F1 && button_id <= APP_BTN_F8) {
+            status = app_controller_on_f_button(
+                controller,
+                (uint8_t)(button_id - APP_BTN_F1),
+                transport);
+        }
+    }
+
+    app_controller_refresh_lights(controller);
+    app_controller_assert_invariants(controller);
+    return status;
+}
+
+app_controller_status_t app_controller_on_knob(
+    app_controller_t *controller,
+    uint8_t knob_index,
+    int8_t delta,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    app_controller_assert_invariants(controller);
+
+    if (knob_index >= APP_BANK_TRACK_COUNT) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+    if (delta == 0) {
+        return APP_CONTROLLER_OK;
+    }
+
+    if (controller->active_page == APP_PAGE_QLINKS) {
+        return app_controller_apply_qlink_knob(controller, knob_index, delta, transport);
+    }
+
+    if (controller->active_page == APP_PAGE_MIXER) {
+        uint16_t track_wide = (uint16_t)controller->first_track_index + (uint16_t)knob_index;
+        if (track_wide > APP_TRACK_INDEX_MAX) {
+            return APP_CONTROLLER_ERR_RANGE;
+        }
+        return app_controller_apply_track_knob(
+            controller,
+            (uint8_t)track_wide,
+            knob_index,
+            controller->mixer_row,
+            delta,
+            transport);
+    }
+
+    if (controller->active_page == APP_PAGE_TRACK) {
+        if (knob_index >= APP_MIXER_ROW_COUNT) {
+            return APP_CONTROLLER_OK;
+        }
+        uint8_t bank_offset = (uint8_t)(controller->current_track_index % APP_BANK_TRACK_COUNT);
+        return app_controller_apply_track_knob(
+            controller,
+            controller->current_track_index,
+            bank_offset,
+            (app_mixer_row_t)knob_index,
+            delta,
+            transport);
+    }
+
+    return APP_CONTROLLER_OK;
+}
+
+app_controller_status_t app_controller_on_encoder(
+    app_controller_t *controller,
+    int8_t delta,
+    bool pushed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    app_controller_assert_invariants(controller);
+
+    app_controller_status_t status = APP_CONTROLLER_OK;
+
+    if (controller->active_page == APP_PAGE_SETUP) {
+        status = app_controller_encoder_setup(controller, delta, pushed, transport);
+    } else if (controller->active_page == APP_PAGE_TRACK) {
+        if (delta != 0) {
+            controller->current_track_index = app_controller_clamp_u8(
+                (int32_t)controller->current_track_index + (int32_t)delta,
+                APP_TRACK_INDEX_MAX);
+            controller->first_track_index = (uint8_t)(
+                (controller->current_track_index / APP_BANK_TRACK_COUNT) * APP_BANK_TRACK_COUNT);
+        }
+        if (pushed) {
+            controller->encoder_mpc_mode = !controller->encoder_mpc_mode;
+        }
+    } else if (controller->active_page == APP_PAGE_MIXER) {
+        if (delta != 0) {
+            controller->mixer_row = (app_mixer_row_t)app_controller_clamp_u8(
+                (int32_t)controller->mixer_row + (int32_t)delta,
+                (uint8_t)(APP_MIXER_ROW_COUNT - 1u));
+        }
+        if (pushed) {
+            uint8_t offset = (uint8_t)(
+                ((controller->current_track_index - controller->first_track_index) + 1u)
+                % APP_BANK_TRACK_COUNT);
+            controller->current_track_index = (uint8_t)(controller->first_track_index + offset);
+        }
+    } else if (controller->active_page == APP_PAGE_CLIPS) {
+        if (delta != 0) {
+            controller->clip_row_index = app_controller_clamp_u8(
+                (int32_t)controller->clip_row_index + (int32_t)delta,
+                (uint8_t)(APP_CLIP_ROW_COUNT - 1u));
+        }
+        if (pushed) {
+            uint8_t payload[APP_CMD_CLIP_BYTES_LEN];
+            payload[0] = controller->current_track_index;
+            payload[1] = controller->clip_row_index;
+            status = app_controller_send_msg(
+                transport,
+                MSG_CMD_LAUNCH_CLIP,
+                payload,
+                APP_CMD_CLIP_BYTES_LEN);
+        }
+    } else if (controller->active_page == APP_PAGE_QLINKS) {
+        if (delta != 0) {
+            controller->qlink_page_index = (delta > 0) ? 1u : 0u;
+        }
+        if (pushed) {
+            controller->qlink_page_index = (controller->qlink_page_index == 0u) ? 1u : 0u;
+        }
+    }
+
+    app_controller_refresh_lights(controller);
+    app_controller_assert_invariants(controller);
+    return status;
+}
+
+void app_controller_render_slots(
+    const app_controller_t *controller,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(controller != NULL);
+    s61_assert(sink != NULL);
+    app_controller_assert_invariants(controller);
+
+    static const char *const page_names[APP_PAGE_COUNT] = {
+        [APP_PAGE_TRACK] = "track",
+        [APP_PAGE_MIXER] = "mixer",
+        [APP_PAGE_QLINKS] = "qlinks",
+        [APP_PAGE_CLIPS] = "clips",
+        [APP_PAGE_SETUP] = "setup"
+    };
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+
+    sink(sink_ctx, S_PAGE, page_names[controller->active_page]);
+    sink(sink_ctx, S_PLAYING, controller->transport_playing ? "1" : "0");
+    sink(sink_ctx, S_LOOP, controller->transport_loop ? "1" : "0");
+    sink(sink_ctx, S_ENCODER, controller->encoder_mpc_mode ? "" : "1");
+
+    (void)snprintf(
+        text_buf,
+        sizeof(text_buf),
+        "%u.%u",
+        (unsigned)(controller->tempo_bpm_x10 / 10u),
+        (unsigned)(controller->tempo_bpm_x10 % 10u));
+    sink(sink_ctx, S_TEMPO, text_buf);
+
+    (void)snprintf(
+        text_buf,
+        sizeof(text_buf),
+        "%lu %u %u",
+        (unsigned long)controller->bar_number,
+        (unsigned)controller->beat_number,
+        (unsigned)controller->tick_number);
+    sink(sink_ctx, S_POSITION, text_buf);
+
+    if (controller->active_page == APP_PAGE_TRACK) {
+        (void)snprintf(
+            text_buf,
+            sizeof(text_buf),
+            "%u",
+            (unsigned)(controller->current_track_index + 1u));
+        sink(sink_ctx, S_NUMBER, text_buf);
+        uint8_t offset = (uint8_t)(controller->current_track_index % APP_BANK_TRACK_COUNT);
+        sink(sink_ctx, S_NAME, controller->track_bank[offset].name);
+        app_controller_render_track_bank(controller, true, sink, sink_ctx);
+    } else if (controller->active_page == APP_PAGE_MIXER) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)controller->mixer_row);
+        sink(sink_ctx, S_KNOB_ROW, text_buf);
+        app_controller_render_track_bank(controller, true, sink, sink_ctx);
+    } else if (controller->active_page == APP_PAGE_QLINKS) {
+        app_controller_render_qlinks(controller, sink, sink_ctx);
+    } else if (controller->active_page == APP_PAGE_CLIPS) {
+        (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)controller->clip_row_index);
+        sink(sink_ctx, S_ROW, text_buf);
+        app_controller_render_track_bank(controller, false, sink, sink_ctx);
+    } else if (controller->active_page == APP_PAGE_SETUP) {
+        app_controller_render_setup(controller, sink, sink_ctx);
+    }
+}
+
+/* --- Private helpers --- */
+
+static void app_controller_assert_invariants(const app_controller_t *controller)
+{
+    s61_assert(controller != NULL);
+    s61_assert(controller->active_page < APP_PAGE_COUNT);
+    s61_assert(controller->mixer_row < APP_MIXER_ROW_COUNT);
+    s61_assert(controller->qlink_page_index < APP_QLINK_PAGE_COUNT);
+    s61_assert(controller->clip_row_index < APP_CLIP_ROW_COUNT);
+    s61_assert(controller->current_track_index <= APP_TRACK_INDEX_MAX);
+    s61_assert(controller->first_track_index <= APP_TRACK_INDEX_MAX);
+    s61_assert(controller->setup_nav.tab_index < APP_SETUP_TAB_COUNT);
+}
+
+static uint16_t app_controller_get_u16_le(const uint8_t *bytes)
+{
+    s61_assert(bytes != NULL);
+    uint16_t lo = (uint16_t)bytes[0];
+    uint16_t hi = (uint16_t)bytes[1];
+    return (uint16_t)(lo | (uint16_t)(hi << 8u));
+}
+
+static uint32_t app_controller_get_u32_le(const uint8_t *bytes)
+{
+    s61_assert(bytes != NULL);
+    uint32_t b0 = (uint32_t)bytes[0];
+    uint32_t b1 = (uint32_t)bytes[1] << 8u;
+    uint32_t b2 = (uint32_t)bytes[2] << 16u;
+    uint32_t b3 = (uint32_t)bytes[3] << 24u;
+    return b0 | b1 | b2 | b3;
+}
+
+static app_controller_status_t app_controller_send_msg(
+    transport_t *transport,
+    uint8_t msg_type,
+    const uint8_t *payload_bytes,
+    uint16_t payload_bytes_len)
+{
+    s61_assert(payload_bytes_len <= PROTOCOL_PAYLOAD_BYTES_MAX);
+    s61_assert(payload_bytes_len == 0u || payload_bytes != NULL);
+
+    if (transport == NULL) {
+        return APP_CONTROLLER_ERR_TRANSPORT;
+    }
+
+    transport_message_t message;
+    message.message_type = msg_type;
+    message.payload_bytes_len = payload_bytes_len;
+    if (payload_bytes_len > 0u) {
+        (void)memcpy(message.payload_bytes, payload_bytes, payload_bytes_len);
+    }
+
+    transport_status_t tx_status = transport_send(transport, &message);
+    if (tx_status != TRANSPORT_STATUS_OK) {
+        return APP_CONTROLLER_ERR_TRANSPORT;
+    }
+    return APP_CONTROLLER_OK;
+}
+
+static void app_controller_refresh_lights(app_controller_t *controller)
+{
+    s61_assert(controller != NULL);
+    s61_assert(controller->active_page < APP_PAGE_COUNT);
+
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_SHIFT,
+        controller->shift_held ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_PLAY,
+        controller->transport_playing ? APP_COLOR_GREEN_BRIGHT : APP_COLOR_GREEN_DIM);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_STOP,
+        controller->transport_playing ? APP_COLOR_WHITE_DIM : APP_COLOR_WHITE_BRIGHT);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_RECORD,
+        (controller->transport_recording || controller->transport_overdub)
+            ? APP_COLOR_RED_BRIGHT : APP_COLOR_RED_DIM);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_LOOP,
+        controller->transport_loop ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM);
+    app_lights_set_button(
+        &controller->lights,
+        APP_LED_METRO,
+        controller->transport_metronome ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM);
+
+    for (uint8_t page = 0u; page < APP_PAGE_COUNT; page++) {
+        uint8_t color = (page == (uint8_t)controller->active_page)
+            ? APP_COLOR_WHITE_BRIGHT
+            : APP_COLOR_WHITE_DIM;
+        app_lights_set_button(&controller->lights, (uint8_t)(APP_LED_PAGE_TRACK + page), color);
+    }
+
+    for (uint8_t index = 0u; index < APP_BANK_TRACK_COUNT; index++) {
+        uint8_t color = APP_LIGHTS_COLOR_OFF;
+        if (controller->active_page == APP_PAGE_SETUP) {
+            if (index < APP_SETUP_TAB_COUNT) {
+                color = (index == controller->setup_nav.tab_index)
+                    ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+            }
+        } else if (controller->active_page == APP_PAGE_QLINKS) {
+            if (index < APP_QLINK_PAGE_COUNT) {
+                color = (index == controller->qlink_page_index)
+                    ? APP_COLOR_BLUE_BRIGHT : APP_COLOR_WHITE_DIM;
+            }
+        } else {
+            uint8_t track_index = (uint8_t)(controller->first_track_index + index);
+            color = (track_index == controller->current_track_index)
+                ? APP_COLOR_WHITE_BRIGHT : APP_COLOR_WHITE_DIM;
+        }
+        app_lights_set_button(&controller->lights, (uint8_t)(APP_LED_F1_BASE + index), color);
+    }
+
+    uint8_t dir_mask = APP_LIGHTS_ENCODER_DIR_ALL;
+    app_lights_set_encoder_ring(&controller->lights, controller->encoder_mpc_mode, dir_mask);
+}
+
+static app_controller_status_t app_controller_handle_hello(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    if (message->payload_bytes_len < APP_HELLO_PAYLOAD_BYTES_MIN) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+    if (message->payload_bytes[0] != PROTOCOL_VERSION_V1) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    controller->handshake_done = true;
+    controller->peer_api_version = message->payload_bytes[1];
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_handle_ping(
+    const transport_message_t *message,
+    transport_t *transport)
+{
+    s61_assert(message != NULL);
+    s61_assert(message->payload_bytes_len <= PROTOCOL_PAYLOAD_BYTES_MAX);
+
+    return app_controller_send_msg(
+        transport,
+        MSG_PONG,
+        message->payload_bytes,
+        message->payload_bytes_len);
+}
+
+static app_controller_status_t app_controller_handle_state_transport(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    if (message->payload_bytes_len < APP_TRANSPORT_PAYLOAD_BYTES_MIN) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    uint8_t flags = message->payload_bytes[0];
+    uint16_t bpm_x100 = app_controller_get_u16_le(&message->payload_bytes[1]);
+    uint32_t ticks = app_controller_get_u32_le(&message->payload_bytes[3]);
+
+    controller->transport_playing = (flags & APP_TRANSPORT_FLAG_PLAYING) != 0u;
+    controller->transport_recording = (flags & APP_TRANSPORT_FLAG_RECORDING) != 0u;
+    controller->transport_overdub = (flags & APP_TRANSPORT_FLAG_OVERDUB) != 0u;
+    controller->transport_loop = (flags & APP_TRANSPORT_FLAG_LOOP) != 0u;
+    controller->transport_metronome = (flags & APP_TRANSPORT_FLAG_METRONOME) != 0u;
+    controller->tempo_bpm_x10 = (uint16_t)(((uint32_t)bpm_x100 + 5u) / 10u);
+
+    uint32_t ticks_per_bar = APP_TICKS_PER_BEAT * APP_BEATS_PER_BAR;
+    controller->bar_number = (ticks / ticks_per_bar) + 1u;
+    uint32_t bar_rem = ticks % ticks_per_bar;
+    controller->beat_number = (uint8_t)((bar_rem / APP_TICKS_PER_BEAT) + 1u);
+    controller->tick_number = (uint16_t)(bar_rem % APP_TICKS_PER_BEAT);
+
+    app_controller_refresh_lights(controller);
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_handle_state_track(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    if (message->payload_bytes_len < APP_TRACK_PAYLOAD_HEADER_BYTES) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    uint8_t track_index = message->payload_bytes[0];
+    uint8_t flags = message->payload_bytes[1];
+    uint8_t volume_u8 = message->payload_bytes[2];
+    uint8_t pan_u8 = message->payload_bytes[3];
+    uint8_t name_len = message->payload_bytes[4];
+
+    if (track_index > APP_TRACK_INDEX_MAX ||
+        volume_u8 > APP_PARAM_VALUE_MAX ||
+        pan_u8 > APP_PARAM_VALUE_MAX) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+    if (name_len > APP_TRACK_NAME_BYTES_MAX ||
+        message->payload_bytes_len < (uint16_t)(APP_TRACK_PAYLOAD_HEADER_BYTES + name_len)) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    controller->current_track_index = track_index;
+    controller->first_track_index = (uint8_t)(
+        (track_index / APP_BANK_TRACK_COUNT) * APP_BANK_TRACK_COUNT);
+
+    uint8_t slot_index = (uint8_t)(track_index % APP_BANK_TRACK_COUNT);
+    app_track_slot_t *slot = &controller->track_bank[slot_index];
+    slot->is_used = true;
+    slot->flags = flags;
+    slot->volume_u8 = volume_u8;
+    slot->pan_u8 = pan_u8;
+    if (name_len > 0u) {
+        (void)memcpy(slot->name, &message->payload_bytes[APP_TRACK_PAYLOAD_HEADER_BYTES], name_len);
+    }
+    slot->name[name_len] = '\0';
+
+    app_controller_refresh_lights(controller);
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_handle_state_mixer(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    if (message->payload_bytes_len < APP_MIXER_PAYLOAD_HEADER_BYTES) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    uint8_t first_track = message->payload_bytes[0];
+    uint8_t track_count = message->payload_bytes[1];
+
+    if (first_track > APP_TRACK_INDEX_MAX || track_count > APP_BANK_TRACK_COUNT) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+    uint16_t required_bytes = (uint16_t)(
+        APP_MIXER_PAYLOAD_HEADER_BYTES + (track_count * APP_MIXER_TRACK_STRIDE_BYTES));
+    if (message->payload_bytes_len < required_bytes) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    for (uint8_t index = 0u; index < track_count; index++) {
+        uint16_t offset = (uint16_t)(
+            APP_MIXER_PAYLOAD_HEADER_BYTES + (index * APP_MIXER_TRACK_STRIDE_BYTES));
+        if (message->payload_bytes[offset + 1u] > APP_PARAM_VALUE_MAX ||
+            message->payload_bytes[offset + 2u] > APP_PARAM_VALUE_MAX) {
+            return APP_CONTROLLER_ERR_RANGE;
+        }
+    }
+
+    controller->first_track_index = first_track;
+    for (uint8_t index = 0u; index < track_count; index++) {
+        uint16_t offset = (uint16_t)(
+            APP_MIXER_PAYLOAD_HEADER_BYTES + (index * APP_MIXER_TRACK_STRIDE_BYTES));
+        app_track_slot_t *slot = &controller->track_bank[index];
+        slot->is_used = true;
+        slot->flags = message->payload_bytes[offset];
+        slot->volume_u8 = message->payload_bytes[offset + 1u];
+        slot->pan_u8 = message->payload_bytes[offset + 2u];
+    }
+
+    app_controller_refresh_lights(controller);
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_handle_state_qlink(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    if (message->payload_bytes_len < APP_QLINK_PAYLOAD_HEADER_BYTES) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    uint8_t qlink_index = message->payload_bytes[0];
+    uint8_t value_u8 = message->payload_bytes[1];
+    uint8_t name_len = message->payload_bytes[2];
+
+    if (qlink_index >= APP_QLINK_COUNT_MAX || value_u8 > APP_PARAM_VALUE_MAX) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+    if (name_len > APP_QLINK_NAME_BYTES_MAX ||
+        message->payload_bytes_len < (uint16_t)(APP_QLINK_PAYLOAD_HEADER_BYTES + name_len)) {
+        return APP_CONTROLLER_ERR_MALFORMED;
+    }
+
+    app_qlink_slot_t *slot = &controller->qlinks[qlink_index];
+    slot->is_used = true;
+    slot->value_u8 = value_u8;
+    if (name_len > 0u) {
+        (void)memcpy(slot->name, &message->payload_bytes[APP_QLINK_PAYLOAD_HEADER_BYTES], name_len);
+    }
+    slot->name[name_len] = '\0';
+    return APP_CONTROLLER_OK;
+}
+
+static app_controller_status_t app_controller_handle_setup_option(
+    app_controller_t *controller,
+    const transport_message_t *message)
+{
+    s61_assert(controller != NULL);
+    s61_assert(message != NULL);
+
+    uint8_t option_index = 0u;
+    app_options_status_t opt_status = app_options_decode_set(
+        &controller->options,
+        message->payload_bytes,
+        message->payload_bytes_len,
+        &option_index);
+
+    if (opt_status == APP_OPTIONS_OK) {
+        s61_assert(option_index < APP_OPTION_COUNT_MAX);
+        return APP_CONTROLLER_OK;
+    }
+    if (opt_status == APP_OPTIONS_ERR_RANGE) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+    return APP_CONTROLLER_ERR_MALFORMED;
+}
+
+static app_controller_status_t app_controller_on_transport_button(
+    const app_controller_t *controller,
+    uint8_t button_id,
+    bool pressed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(button_id >= APP_BTN_PLAY);
+    s61_assert(button_id <= APP_BTN_UNDO);
+
+    uint8_t mpc_btn = 0u;
+    switch (button_id) {
+    case APP_BTN_PLAY:
+        mpc_btn = APP_MPC_BTN_PLAY;
+        break;
+    case APP_BTN_STOP:
+        mpc_btn = APP_MPC_BTN_STOP;
+        break;
+    case APP_BTN_RECORD:
+        mpc_btn = controller->shift_held ? APP_MPC_BTN_OVERDUB : APP_MPC_BTN_RECORD;
+        break;
+    case APP_BTN_LOOP:
+        mpc_btn = APP_MPC_BTN_LOOP;
+        break;
+    case APP_BTN_METRO:
+        mpc_btn = APP_MPC_BTN_METRONOME;
+        break;
+    case APP_BTN_UNDO:
+        mpc_btn = controller->shift_held ? APP_MPC_BTN_REDO : APP_MPC_BTN_UNDO;
+        break;
+    default:
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+
+    uint8_t payload[APP_CMD_BUTTON_BYTES_LEN];
+    payload[0] = mpc_btn;
+    payload[1] = pressed ? 1u : 0u;
+    return app_controller_send_msg(
+        transport,
+        MSG_CMD_PRESS_BUTTON,
+        payload,
+        APP_CMD_BUTTON_BYTES_LEN);
+}
+
+static app_controller_status_t app_controller_on_f_button(
+    app_controller_t *controller,
+    uint8_t f_index,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(f_index < APP_BANK_TRACK_COUNT);
+
+    if (controller->active_page == APP_PAGE_SETUP) {
+        if (f_index < APP_SETUP_TAB_COUNT) {
+            (void)app_setup_nav_select_tab(&controller->setup_nav, f_index);
+        }
+        return APP_CONTROLLER_OK;
+    }
+
+    if (controller->active_page == APP_PAGE_QLINKS) {
+        if (f_index < APP_QLINK_PAGE_COUNT) {
+            controller->qlink_page_index = f_index;
+        }
+        return APP_CONTROLLER_OK;
+    }
+
+    uint16_t track_wide = (uint16_t)controller->first_track_index + (uint16_t)f_index;
+    if (track_wide > APP_TRACK_INDEX_MAX) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+    uint8_t track_index = (uint8_t)track_wide;
+
+    if (controller->active_page == APP_PAGE_CLIPS) {
+        uint8_t payload[APP_CMD_CLIP_BYTES_LEN];
+        payload[0] = track_index;
+        payload[1] = controller->clip_row_index;
+        return app_controller_send_msg(
+            transport,
+            MSG_CMD_LAUNCH_CLIP,
+            payload,
+            APP_CMD_CLIP_BYTES_LEN);
+    }
+
+    if (controller->active_page == APP_PAGE_MIXER && controller->shift_held) {
+        app_track_slot_t *slot = &controller->track_bank[f_index];
+        bool next_mute = (slot->flags & APP_TRACK_FLAG_MUTE) == 0u;
+        if (next_mute) {
+            slot->flags |= APP_TRACK_FLAG_MUTE;
+        } else {
+            slot->flags &= (uint8_t)(~APP_TRACK_FLAG_MUTE);
+        }
+        uint8_t payload[APP_CMD_PARAM_BYTES_LEN];
+        payload[0] = track_index;
+        payload[1] = APP_TRACK_PARAM_MUTE;
+        payload[2] = next_mute ? 1u : 0u;
+        return app_controller_send_msg(
+            transport,
+            MSG_CMD_TRACK_PARAM,
+            payload,
+            APP_CMD_PARAM_BYTES_LEN);
+    }
+
+    controller->current_track_index = track_index;
+    return APP_CONTROLLER_OK;
+}
+
+static uint8_t app_controller_clamp_u8(int32_t value, uint8_t max_value)
+{
+    s61_assert(max_value <= APP_PARAM_VALUE_MAX);
+
+    if (value < 0) {
+        return 0u;
+    }
+    if (value > (int32_t)max_value) {
+        return max_value;
+    }
+    return (uint8_t)value;
+}
+
+static app_controller_status_t app_controller_apply_qlink_knob(
+    app_controller_t *controller,
+    uint8_t knob_index,
+    int8_t delta,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(knob_index < APP_BANK_TRACK_COUNT);
+
+    uint8_t qlink_index =
+        (uint8_t)((controller->qlink_page_index * APP_BANK_TRACK_COUNT) + knob_index);
+    s61_assert(qlink_index < APP_QLINK_COUNT_MAX);
+
+    int32_t step = controller->shift_held
+        ? (int32_t)APP_KNOB_STEP_FINE
+        : (int32_t)APP_KNOB_STEP_COARSE;
+    controller->qlinks[qlink_index].value_u8 = app_controller_clamp_u8(
+        (int32_t)controller->qlinks[qlink_index].value_u8 + ((int32_t)delta * step),
+        APP_PARAM_VALUE_MAX);
+    controller->qlinks[qlink_index].is_used = true;
+
+    uint8_t payload[APP_CMD_QLINK_BYTES_LEN];
+    payload[0] = qlink_index;
+    payload[1] = (uint8_t)delta;
+    payload[2] = controller->shift_held ? 1u : 0u;
+    return app_controller_send_msg(
+        transport,
+        MSG_CMD_ROTATE_QLINK,
+        payload,
+        APP_CMD_QLINK_BYTES_LEN);
+}
+
+static app_controller_status_t app_controller_apply_track_knob(
+    app_controller_t *controller,
+    uint8_t track_index,
+    uint8_t bank_offset,
+    app_mixer_row_t row,
+    int8_t delta,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(bank_offset < APP_BANK_TRACK_COUNT);
+    s61_assert(row < APP_MIXER_ROW_COUNT);
+
+    app_track_slot_t *slot = &controller->track_bank[bank_offset];
+    int32_t step = controller->shift_held
+        ? (int32_t)APP_KNOB_STEP_FINE
+        : (int32_t)APP_KNOB_STEP_COARSE;
+    uint8_t param_id = APP_TRACK_PARAM_VOLUME;
+    uint8_t next_val = 0u;
+
+    if (row == APP_MIXER_ROW_VOLUME) {
+        param_id = APP_TRACK_PARAM_VOLUME;
+        next_val = app_controller_clamp_u8(
+            (int32_t)slot->volume_u8 + ((int32_t)delta * step),
+            APP_PARAM_VALUE_MAX);
+        slot->volume_u8 = next_val;
+    } else if (row == APP_MIXER_ROW_PAN) {
+        param_id = APP_TRACK_PARAM_PAN;
+        next_val = app_controller_clamp_u8(
+            (int32_t)slot->pan_u8 + ((int32_t)delta * step),
+            APP_PARAM_VALUE_MAX);
+        slot->pan_u8 = next_val;
+    } else if (row == APP_MIXER_ROW_MONITOR) {
+        param_id = APP_TRACK_PARAM_MONITOR;
+        next_val = app_controller_clamp_u8(
+            (int32_t)slot->monitor_u8 + (int32_t)delta,
+            APP_MONITOR_MODE_MAX);
+        slot->monitor_u8 = next_val;
+    } else {
+        uint8_t send_index = (uint8_t)(row - APP_MIXER_ROW_SEND_1);
+        s61_assert(send_index < APP_SEND_COUNT_MAX);
+        param_id = (uint8_t)(APP_TRACK_PARAM_SEND_1 + send_index);
+        next_val = app_controller_clamp_u8(
+            (int32_t)slot->send_u8[send_index] + ((int32_t)delta * step),
+            APP_PARAM_VALUE_MAX);
+        slot->send_u8[send_index] = next_val;
+    }
+
+    slot->is_used = true;
+    uint8_t payload[APP_CMD_PARAM_BYTES_LEN];
+    payload[0] = track_index;
+    payload[1] = param_id;
+    payload[2] = next_val;
+    return app_controller_send_msg(
+        transport,
+        MSG_CMD_TRACK_PARAM,
+        payload,
+        APP_CMD_PARAM_BYTES_LEN);
+}
+
+static app_controller_status_t app_controller_encoder_setup(
+    app_controller_t *controller,
+    int8_t delta,
+    bool pushed,
+    transport_t *transport)
+{
+    s61_assert(controller != NULL);
+    s61_assert(controller->active_page == APP_PAGE_SETUP);
+
+    const app_setup_tab_t *tab = app_setup_tab_get(controller->setup_nav.tab_index);
+    uint8_t row = controller->setup_nav.row_index_by_tab[controller->setup_nav.tab_index];
+    s61_assert(row < tab->row_count);
+    uint8_t option_index = tab->option_indices[row];
+
+    if (delta != 0) {
+        if (controller->setup_nav.is_picking && option_index != APP_OPTION_INDEX_NONE) {
+            const app_option_spec_t *spec = app_options_spec(option_index);
+            int32_t next_pick = (int32_t)controller->setup_nav.pick_choice_index + (int32_t)delta;
+            if (next_pick < (int32_t)spec->value_min) {
+                next_pick = (int32_t)spec->value_min;
+            } else if (next_pick > (int32_t)spec->value_max) {
+                next_pick = (int32_t)spec->value_max;
+            }
+            controller->setup_nav.pick_choice_index = (uint8_t)next_pick;
+        } else {
+            app_setup_nav_step_row(&controller->setup_nav, delta);
+        }
+    }
+
+    if (!pushed || option_index == APP_OPTION_INDEX_NONE) {
+        return APP_CONTROLLER_OK;
+    }
+
+    if (!controller->setup_nav.is_picking) {
+        controller->setup_nav.is_picking = true;
+        controller->setup_nav.pick_choice_index = app_options_get(
+            &controller->options,
+            option_index);
+        return APP_CONTROLLER_OK;
+    }
+
+    uint8_t chosen = controller->setup_nav.pick_choice_index;
+    app_options_status_t set_status = app_options_set(&controller->options, option_index, chosen);
+    controller->setup_nav.is_picking = false;
+    if (set_status != APP_OPTIONS_OK) {
+        return APP_CONTROLLER_ERR_RANGE;
+    }
+
+    if (transport == NULL) {
+        return APP_CONTROLLER_OK;
+    }
+
+    uint8_t payload[APP_OPTIONS_SET_BYTES_LEN];
+    uint16_t payload_len = 0u;
+    app_options_status_t enc_status = app_options_encode_set(
+        option_index,
+        chosen,
+        payload,
+        sizeof(payload),
+        &payload_len);
+    s61_assert(enc_status == APP_OPTIONS_OK);
+    s61_assert(payload_len == APP_OPTIONS_SET_BYTES_LEN);
+    return app_controller_send_msg(transport, MSG_SETUP_OPTION_SET, payload, payload_len);
+}
+
+static void app_controller_render_track_bank(
+    const app_controller_t *controller,
+    bool include_faders,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(controller != NULL);
+    s61_assert(sink != NULL);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    (void)snprintf(
+        text_buf,
+        sizeof(text_buf),
+        "%u",
+        (unsigned)(controller->first_track_index + 1u));
+    sink(sink_ctx, S_FIRST_TRACK, text_buf);
+
+    for (uint8_t index = 0u; index < APP_BANK_TRACK_COUNT; index++) {
+        const app_track_slot_t *slot = &controller->track_bank[index];
+        uint8_t track_index = (uint8_t)(controller->first_track_index + index);
+        sink(sink_ctx, (uint16_t)(S_TRACK_NAME + index), slot->is_used ? slot->name : "");
+
+        char flags_buf[8];
+        uint8_t flag_len = 0u;
+        if (track_index == controller->current_track_index) {
+            flags_buf[flag_len++] = 'c';
+        }
+        if ((slot->flags & APP_TRACK_FLAG_MUTE) != 0u) {
+            flags_buf[flag_len++] = 'm';
+        }
+        if ((slot->flags & APP_TRACK_FLAG_SOLO) != 0u) {
+            flags_buf[flag_len++] = 's';
+        }
+        if ((slot->flags & APP_TRACK_FLAG_ARMED) != 0u) {
+            flags_buf[flag_len++] = 'a';
+        }
+        flags_buf[flag_len] = '\0';
+        sink(sink_ctx, (uint16_t)(S_TRACK_FLAGS + index), flags_buf);
+
+        if (include_faders) {
+            uint16_t level_1000 = (uint16_t)(((uint32_t)slot->volume_u8 * 1000u) / 127u);
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)level_1000);
+            sink(sink_ctx, (uint16_t)(S_TRACK_LEVEL + index), slot->is_used ? text_buf : "");
+
+            int32_t pan_50 = (((int32_t)slot->pan_u8 - 64) * 50) / 64;
+            (void)snprintf(text_buf, sizeof(text_buf), "%d", (int)pan_50);
+            sink(sink_ctx, (uint16_t)(S_TRACK_PAN + index), slot->is_used ? text_buf : "");
+        }
+    }
+}
+
+static void app_controller_render_qlinks(
+    const app_controller_t *controller,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(controller != NULL);
+    s61_assert(sink != NULL);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)(controller->qlink_page_index + 1u));
+    sink(sink_ctx, S_KNOB_PAGE, text_buf);
+
+    uint8_t active_base = (uint8_t)(controller->qlink_page_index * APP_BANK_TRACK_COUNT);
+    uint8_t other_base = (controller->qlink_page_index == 0u) ? APP_BANK_TRACK_COUNT : 0u;
+
+    for (uint8_t index = 0u; index < APP_BANK_TRACK_COUNT; index++) {
+        const app_qlink_slot_t *active = &controller->qlinks[active_base + index];
+        sink(sink_ctx, (uint16_t)(S_KNOB_NAME + index), active->is_used ? active->name : "");
+        if (active->is_used) {
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)active->value_u8);
+            sink(sink_ctx, (uint16_t)(S_KNOB_VALUE + index), text_buf);
+            uint16_t bar_1000 = (uint16_t)(((uint32_t)active->value_u8 * 1000u) / 127u);
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)bar_1000);
+            sink(sink_ctx, (uint16_t)(S_KNOB_BAR + index), text_buf);
+        } else {
+            sink(sink_ctx, (uint16_t)(S_KNOB_VALUE + index), "");
+            sink(sink_ctx, (uint16_t)(S_KNOB_BAR + index), "");
+        }
+
+        const app_qlink_slot_t *other = &controller->qlinks[other_base + index];
+        sink(sink_ctx, (uint16_t)(S_OTHER_NAME + index), other->is_used ? other->name : "");
+        if (other->is_used) {
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)other->value_u8);
+            sink(sink_ctx, (uint16_t)(S_OTHER_VALUE + index), text_buf);
+        } else {
+            sink(sink_ctx, (uint16_t)(S_OTHER_VALUE + index), "");
+        }
+    }
+}
+
+static void app_controller_render_setup(
+    const app_controller_t *controller,
+    app_slot_sink_fn sink,
+    void *sink_ctx)
+{
+    s61_assert(controller != NULL);
+    s61_assert(sink != NULL);
+
+    char text_buf[APP_SLOT_TEXT_BYTES_MAX];
+    const app_setup_tab_t *tab = app_setup_tab_get(controller->setup_nav.tab_index);
+    uint8_t selected_row = controller->setup_nav.row_index_by_tab[controller->setup_nav.tab_index];
+
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)controller->setup_nav.tab_index);
+    sink(sink_ctx, S_TAB, text_buf);
+    sink(sink_ctx, S_TITLE, tab->title);
+    (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)selected_row);
+    sink(sink_ctx, S_OPTION_ROW, text_buf);
+
+    for (uint8_t row = 0u; row < APP_SETUP_TAB_OPTIONS_MAX; row++) {
+        uint8_t option_index = tab->option_indices[row];
+        if (row < tab->row_count && option_index != APP_OPTION_INDEX_NONE) {
+            const app_option_spec_t *spec = app_options_spec(option_index);
+            uint8_t val = app_options_get(&controller->options, option_index);
+            sink(sink_ctx, (uint16_t)(S_OPTION + row), spec->name);
+            (void)snprintf(text_buf, sizeof(text_buf), "%u", (unsigned)val);
+            sink(sink_ctx, (uint16_t)(S_OPTION_VALUE + row), text_buf);
+        } else {
+            sink(sink_ctx, (uint16_t)(S_OPTION + row), "");
+            sink(sink_ctx, (uint16_t)(S_OPTION_VALUE + row), "");
+        }
+    }
+
+    if (controller->setup_nav.is_picking) {
+        (void)snprintf(
+            text_buf,
+            sizeof(text_buf),
+            "%u",
+            (unsigned)controller->setup_nav.pick_choice_index);
+        sink(sink_ctx, S_CHOICE_PICK, text_buf);
+    } else {
+        sink(sink_ctx, S_CHOICE_PICK, "");
+    }
+}

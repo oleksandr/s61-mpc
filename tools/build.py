@@ -49,10 +49,26 @@ ALSA_INCLUDE_SYSTEM_DIR: Final[Path] = Path("/usr/include/alsa")
 
 COMMAND_TIMEOUT_SECONDS: Final[int] = 120
 TEST_TIMEOUT_SECONDS: Final[int] = 180
+TIGER_TEST_TIMEOUT_SECONDS: Final[int] = 60
 GLIBC_VERSION_MAX_ZIG: Final[tuple[int, ...]] = (2, 31)
 ALSA_STUB_SONAME: Final[str] = "libasound.so.2"
 ALSA_STUB_VERSION_NODE: Final[str] = "ALSA_0.9"
 TEXT_READ_BYTES_MAX: Final[int] = 4 * 1024 * 1024
+
+TIGER_C_FLAGS: Final[tuple[str, ...]] = (
+    "-std=c11",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wpedantic",
+    "-Wshadow",
+    "-fsanitize=address,undefined",
+)
+TIGER_LEGACY_OBJ_FLAGS: Final[tuple[str, ...]] = (
+    "-O2",
+    "-fsanitize=address,undefined",
+)
 
 VALID_TARGETS: Final[tuple[str, ...]] = ("native", "arm32", "arm64", "all")
 VALID_TOOLCHAINS: Final[tuple[str, ...]] = ("zig", "gcc")
@@ -117,8 +133,101 @@ ALSA_SYMBOL_RE: Final[re.Pattern[str]] = re.compile(r"^snd_[a-z0-9_]+$")
 
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
 invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
+invariant(TIGER_TEST_TIMEOUT_SECONDS > 0, "TIGER_TEST_TIMEOUT_SECONDS must be positive")
 invariant(len(HELPER_SOURCES) == 14, "HELPER_SOURCES count mismatch")
 invariant(len(ALSA_STUB_SYMBOLS) == 14, "ALSA_STUB_SYMBOLS count mismatch")
+
+
+@dataclass(frozen=True, slots=True)
+class TigerCTestSpec:
+    """Compilation and execution spec for one strict TigerStyle C test suite."""
+
+    name: str
+    primary_source: str
+    extra_sources: tuple[str, ...]
+    extra_cflags: tuple[str, ...]
+    link_flags: tuple[str, ...]
+    uses_screens_obj: bool
+    optional: bool
+
+
+TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
+    TigerCTestSpec(
+        name="test_protocol",
+        primary_source="helper/test_protocol.c",
+        extra_sources=("helper/protocol.c",),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_transport",
+        primary_source="helper/test_transport.c",
+        extra_sources=(
+            "helper/protocol.c",
+            "helper/transport_mem.c",
+            "helper/transport_alsa.c",
+        ),
+        extra_cflags=(),
+        link_flags=("-lasound",),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_sim",
+        primary_source="helper/test_sim.c",
+        extra_sources=("helper/protocol.c", "helper/transport_mem.c"),
+        extra_cflags=(),
+        link_flags=("-lm",),
+        uses_screens_obj=True,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_app_options",
+        primary_source="helper/app/test_app_options.c",
+        extra_sources=("helper/app/app_options.c",),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_app_lights",
+        primary_source="helper/app/test_app_lights.c",
+        extra_sources=("helper/app/app_lights.c",),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_app_controller",
+        primary_source="helper/app/test_app_controller.c",
+        extra_sources=(
+            "helper/app/app_controller.c",
+            "helper/app/app_options.c",
+            "helper/app/app_lights.c",
+            "helper/protocol.c",
+            "helper/transport_mem.c",
+        ),
+        extra_cflags=(),
+        link_flags=("-lm",),
+        uses_screens_obj=True,
+        optional=True,
+    ),
+    TigerCTestSpec(
+        name="test_transport_unix",
+        primary_source="helper/test_transport_unix.c",
+        extra_sources=("helper/protocol.c", "helper/transport_unix.c"),
+        extra_cflags=("-D_POSIX_C_SOURCE=200809L",),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=True,
+    ),
+)
+
+invariant(len(TIGER_C_TEST_SPECS) == 7, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +257,7 @@ class BuildConfig:
     gen2_libdir: Path | None
     zig_path: str | None
     run_tests: bool
+    tiger_tests_only: bool
     verify_only: bool
     verbose: bool
 
@@ -219,6 +329,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     config = parse_cli_args(argv)
     targets = resolve_targets(config.target)
     try:
+        if config.tiger_tests_only:
+            run_tiger_tests(repo_root=REPO_ROOT, verbose=config.verbose)
+            return 0
         if not config.verify_only:
             build_targets(config=config, repo_root=REPO_ROOT)
 
@@ -244,57 +357,28 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BuildConfig:
         prog="tools/build.py",
         description="Build and verify s61-mpc helper and launcher binaries.",
     )
-    parser.add_argument(
-        "--target",
-        choices=VALID_TARGETS,
-        default="all",
-        help="Target architecture to build or verify (default: all).",
-    )
-    parser.add_argument(
-        "--toolchain",
-        choices=VALID_TOOLCHAINS,
-        default="zig",
-        help="Compiler toolchain to use (default: zig).",
-    )
-    parser.add_argument(
-        "--out-dir",
-        type=Path,
-        default=DEFAULT_OUT_DIR,
-        help="Output directory for compiled binaries (default: helper/out).",
-    )
-    parser.add_argument(
-        "--gen1-libdir",
-        type=Path,
-        default=None,
-        help="Optional folder holding Gen 1 libasound.so.2 (overrides ALSA stub).",
-    )
-    parser.add_argument(
-        "--gen2-libdir",
-        type=Path,
-        default=None,
-        help="Optional folder holding Gen 2 libasound.so.2 (overrides ALSA stub).",
-    )
-    parser.add_argument(
-        "--zig",
-        type=str,
-        default=None,
-        help="Optional explicit path to zig executable or python with ziglang.",
-    )
+    parser.add_argument("--target", choices=VALID_TARGETS, default="all")
+    parser.add_argument("--toolchain", choices=VALID_TOOLCHAINS, default="zig")
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--gen1-libdir", type=Path, default=None)
+    parser.add_argument("--gen2-libdir", type=Path, default=None)
+    parser.add_argument("--zig", type=str, default=None)
     parser.add_argument(
         "--test",
         action="store_true",
-        help="Run helper/test.sh and tools/test_*.py after verification.",
+        help="Run helper/test.sh and all Phase 1-3 TigerStyle test suites.",
+    )
+    parser.add_argument(
+        "--tiger-tests-only",
+        action="store_true",
+        help="Skip build/verify and run only Phase 1-3 TigerStyle test suites.",
     )
     parser.add_argument(
         "--verify-only",
         action="store_true",
         help="Skip compilation and verify version sync plus existing ELF outputs.",
     )
-    parser.add_argument(
-        "--verbose",
-        action="store_true",
-        help="Print executed commands and detailed diagnostics.",
-    )
+    parser.add_argument("--verbose", action="store_true")
     parsed = parser.parse_args(argv)
     return BuildConfig(
         target=parsed.target,
@@ -304,6 +388,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BuildConfig:
         gen2_libdir=parsed.gen2_libdir,
         zig_path=parsed.zig,
         run_tests=parsed.test,
+        tiger_tests_only=parsed.tiger_tests_only,
         verify_only=parsed.verify_only,
         verbose=parsed.verbose,
     )
@@ -617,7 +702,7 @@ def build_targets(*, config: BuildConfig, repo_root: Path) -> None:
 
 
 def run_test_suite(*, repo_root: Path, verbose: bool) -> None:
-    """Execute helper/test.sh and tools/test_*.py unittest suite."""
+    """Execute legacy helper/test.sh and all Phase 1-3 TigerStyle test suites."""
     invariant(isinstance(repo_root, Path), "repo_root must be a Path")
     test_script = repo_root / "helper" / "test.sh"
     if not test_script.is_file():
@@ -635,17 +720,178 @@ def run_test_suite(*, repo_root: Path, verbose: bool) -> None:
     if helper_res.returncode != 0:
         raise BuildError(f"helper/test.sh failed with exit code {helper_res.returncode}")
 
-    print("RUN  python3 -m unittest discover -s tools -p test_*.py")
-    py_res = _run_command(
-        [sys.executable, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"],
-        cwd=repo_root,
-        timeout_seconds=TEST_TIMEOUT_SECONDS,
+    run_tiger_tests(repo_root=repo_root, verbose=verbose)
+
+
+def run_tiger_tests(*, repo_root: Path, verbose: bool) -> None:
+    """Compile and run all Phase 1-3 TigerStyle C, Lua, and Python test suites."""
+    invariant(isinstance(repo_root, Path), "repo_root must be a Path")
+    host_cc = _resolve_host_cc()
+    helper_dir = repo_root / "helper"
+
+    with tempfile.TemporaryDirectory(prefix="s61-tiger-tests-") as temp_name:
+        temp_dir = Path(temp_name)
+        screens_obj = _compile_tiger_screens_object(
+            host_cc=host_cc,
+            helper_dir=helper_dir,
+            temp_dir=temp_dir,
+            verbose=verbose,
+        )
+        for spec in TIGER_C_TEST_SPECS:
+            _run_single_tiger_c_test(
+                spec=spec,
+                host_cc=host_cc,
+                repo_root=repo_root,
+                helper_dir=helper_dir,
+                screens_obj=screens_obj,
+                temp_dir=temp_dir,
+                verbose=verbose,
+            )
+
+    _run_tiger_python_step(
+        label="tools/test_lua_protocol.py",
+        argv=[sys.executable, str(repo_root / "tools" / "test_lua_protocol.py")],
+        repo_root=repo_root,
         verbose=verbose,
     )
-    if py_res.output.strip():
-        print(py_res.output.rstrip())
-    if py_res.returncode != 0:
-        raise BuildError(f"Python unit tests failed with exit code {py_res.returncode}")
+    _run_tiger_python_step(
+        label="tools/bundle_lua.py --check",
+        argv=[sys.executable, str(repo_root / "tools" / "bundle_lua.py"), "--check"],
+        repo_root=repo_root,
+        verbose=verbose,
+    )
+    _run_tiger_python_step(
+        label="python3 -m unittest discover -s tools -p test_*.py",
+        argv=[
+            sys.executable,
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tools",
+            "-p",
+            "test_*.py",
+        ],
+        repo_root=repo_root,
+        verbose=verbose,
+    )
+
+
+def _resolve_host_cc() -> str:
+    """Locate host C compiler (gcc or cc) for native ASan/UBSan test builds."""
+    for candidate in ("gcc", "cc"):
+        found = shutil.which(candidate)
+        if found is not None:
+            return found
+    raise BuildError("host C compiler (gcc/cc) not found on PATH")
+
+
+def _compile_tiger_screens_object(
+    *,
+    host_cc: str,
+    helper_dir: Path,
+    temp_dir: Path,
+    verbose: bool,
+) -> Path:
+    """Compile legacy helper/screens.c as a separate object with sanitizers."""
+    screens_c = helper_dir / "screens.c"
+    if not screens_c.is_file():
+        raise BuildError(f"missing required source for test_sim: {screens_c}")
+    screens_obj = temp_dir / "screens.o"
+    cmd = [
+        host_cc,
+        *TIGER_LEGACY_OBJ_FLAGS,
+        f"-I{helper_dir}",
+        "-c",
+        str(screens_c),
+        "-o",
+        str(screens_obj),
+    ]
+    res = _run_command(cmd, timeout_seconds=TIGER_TEST_TIMEOUT_SECONDS, verbose=verbose)
+    if res.returncode != 0 or not screens_obj.is_file():
+        raise BuildError(f"failed to compile screens.c:\n{res.output}")
+    return screens_obj
+
+
+def _run_single_tiger_c_test(
+    *,
+    spec: TigerCTestSpec,
+    host_cc: str,
+    repo_root: Path,
+    helper_dir: Path,
+    screens_obj: Path,
+    temp_dir: Path,
+    verbose: bool,
+) -> None:
+    """Compile under strict C11+ASan+UBSan flags and execute one C test binary."""
+    primary_path = repo_root / spec.primary_source
+    if not primary_path.is_file():
+        if spec.optional:
+            return
+        raise BuildError(f"missing required TigerStyle test source: {primary_path}")
+
+    source_paths: list[str] = [str(primary_path)]
+    for rel_src in spec.extra_sources:
+        src_path = repo_root / rel_src
+        if not src_path.is_file():
+            raise BuildError(f"missing source {src_path} for {spec.name}")
+        source_paths.append(str(src_path))
+    if spec.uses_screens_obj:
+        source_paths.append(str(screens_obj))
+
+    bin_path = temp_dir / spec.name
+    compile_cmd = [
+        host_cc,
+        *TIGER_C_FLAGS,
+        *spec.extra_cflags,
+        f"-I{helper_dir}",
+        *source_paths,
+        *spec.link_flags,
+        "-o",
+        str(bin_path),
+    ]
+    print(f"RUN  {spec.name}")
+    compile_res = _run_command(
+        compile_cmd,
+        cwd=repo_root,
+        timeout_seconds=TIGER_TEST_TIMEOUT_SECONDS,
+        verbose=verbose,
+    )
+    if compile_res.returncode != 0 or not bin_path.is_file():
+        raise BuildError(f"failed to compile {spec.name}:\n{compile_res.output}")
+
+    run_res = _run_command(
+        [str(bin_path)],
+        cwd=repo_root,
+        timeout_seconds=TIGER_TEST_TIMEOUT_SECONDS,
+        verbose=verbose,
+    )
+    if run_res.output.strip():
+        print(run_res.output.rstrip())
+    if run_res.returncode != 0:
+        raise BuildError(f"{spec.name} failed with exit code {run_res.returncode}")
+
+
+def _run_tiger_python_step(
+    *,
+    label: str,
+    argv: Sequence[str],
+    repo_root: Path,
+    verbose: bool,
+) -> None:
+    """Execute one Python verification step inside run_tiger_tests()."""
+    invariant(len(argv) > 0, "argv must be non-empty")
+    print(f"RUN  {label}")
+    res = _run_command(
+        argv,
+        cwd=repo_root,
+        timeout_seconds=TIGER_TEST_TIMEOUT_SECONDS,
+        verbose=verbose,
+    )
+    if res.output.strip():
+        print(res.output.rstrip())
+    if res.returncode != 0:
+        raise BuildError(f"{label} failed with exit code {res.returncode}")
 
 
 def _run_command(
