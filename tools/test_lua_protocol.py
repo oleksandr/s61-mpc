@@ -798,6 +798,279 @@ local seq_fallback_adapter = mpc_adapter.new(empty_tr, {
 }, nil)
 local fb_pl, fb_err = seq_fallback_adapter:build_sequence_payload()
 assert(fb_err == nil and string.byte(fb_pl, 1) == 1 and string.byte(fb_pl, 2) == 0)
+"""
+
+LUA_TEST_MILESTONE2E_BODY: Final[str] = """
+-- Milestone 2E: Full-Parity MPC OS 3.11 Bridge tests.
+local m2e_events = {}
+local function make_btn(name)
+    return {
+        Hold = function() m2e_events[#m2e_events + 1] = name .. ":H" end,
+        Release = function() m2e_events[#m2e_events + 1] = name .. ":R" end,
+    }
+end
+
+local expected_surface_buttons = {
+    { mpc_adapter.BTN_QUANTIZE, "tc" },
+    { mpc_adapter.BTN_AUTO, "automation" },
+    { mpc_adapter.BTN_TEMPO, "tapTempo" },
+    { mpc_adapter.BTN_SCALE, "padPerform" },
+    { mpc_adapter.BTN_ARP, "arp" },
+    { mpc_adapter.BTN_FIXED_VEL, "fullLevel" },
+    { mpc_adapter.BTN_SHIFT, "shift" },
+    { mpc_adapter.BTN_BROWSER, "browser" },
+    { mpc_adapter.BTN_PROGRAM_EDIT, "programEdit" },
+    { mpc_adapter.BTN_MAIN, "main" },
+    { mpc_adapter.BTN_ERASE, "erase" },
+    { mpc_adapter.BTN_SCENE, "scene" },
+    { mpc_adapter.BTN_PATTERN, "pattern" },
+    { mpc_adapter.BTN_INSTANCE, "instance" },
+    { mpc_adapter.BTN_MIDI, "midi" },
+    { mpc_adapter.BTN_MIXER, "mixer" },
+    { mpc_adapter.BTN_SETUP, "menu" },
+}
+
+local m2e_surface = { pads = {} }
+for _, pair in ipairs(expected_surface_buttons) do
+    m2e_surface[pair[2]] = make_btn(pair[2])
+end
+for pad_i = 0, 15 do
+    m2e_surface.pads[pad_i] = { Colour = { value = (pad_i * 0x10000) + (pad_i * 0x100) + pad_i } }
+end
+m2e_surface.pads[0].Colour.value = 0xFF8040
+
+local m2e_track0 = {
+    Index = { value = 0 },
+    Name = { value = "Kit 808" },
+    Volume = { value = 0.5 },
+    Pan = { value = 0.5 },
+    Mute = { value = false },
+    Solo = { value = false },
+    Armed = { value = false },
+    Colour = { value = 0x12ABEF },
+    Type = { value = "Drum" },
+    PresetName = { value = string.rep("P", 40) },
+}
+local m2e_track1 = {
+    Index = { value = 1 },
+    Name = { value = "Synth" },
+    Volume = { value = 0.7 },
+    Pan = { value = 0.5 },
+    Mute = { value = false },
+    Solo = { value = false },
+    Armed = { value = false },
+    Colour = { value = 0x334455 },
+    Type = { value = "Plugin" },
+    Preset = { value = "Juno Pad" },
+}
+
+local arp_enabled = nil
+local last_time_div = nil
+local last_jump_pulse = nil
+local rpc_calls = {}
+
+local m2e_mpc = {
+    controlSurface = m2e_surface,
+    engineMode = { CurrentMode = { value = "Main Mode" } },
+    effects = {
+        Dispatch = function(op, a, b)
+            rpc_calls[#rpc_calls + 1] = string.format("%d:%d:%d", op, a, b)
+        end,
+    },
+    sequencer = {
+        Playing = { value = false },
+        RecordState = { value = 0 },
+        OverdubState = { value = 0 },
+        Loop = { value = false },
+        MetronomeEnabled = { value = false },
+        GetBPM = function() return 120.0 end,
+        PlayheadPosition = function() return 0 end,
+        GetEndOrLoop = function() return 3840 end,
+        JumpToPulse = function(pulse) last_jump_pulse = pulse end,
+        arpeggiator = {
+            SetEnabled = function(en) arp_enabled = en end,
+        },
+        quantiser = {
+            SetTimeDivision = function(div) last_time_div = div end,
+        },
+    },
+    tracks = {
+        currentTrack = m2e_track0,
+        normalTracks = { Count = { value = 2 }, [0] = m2e_track0, [1] = m2e_track1 },
+        masterTracks = { Count = { value = 1 }, [0] = master_0 },
+    },
+}
+
+local m2e_aperture = {
+    clipProperties = {
+        [0] = {
+            [0] = {
+                State = { value = "P" },
+                Colour = { value = 0x00FF22 },
+                Name = { value = string.rep("C", 40) },
+            },
+            [2] = {
+                State = { value = 81 }, -- 'Q'
+                Colour = { value = 0xAABBCC },
+                Name = { value = "Intro" },
+            },
+        },
+        [5] = {
+            [7] = {
+                State = { value = "S" },
+                Colour = { value = 0x112233 },
+                Name = { value = "Outro" },
+            },
+        },
+    },
+}
+
+local m2e_out = {}
+local m2e_tr = transport.new(function(raw) m2e_out[#m2e_out + 1] = raw end)
+local m2e = mpc_adapter.new(m2e_tr, m2e_mpc, m2e_aperture)
+
+-- 1. All 17 new SURFACE_BUTTON_MAP buttons (Hold + Release).
+for _, pair in ipairs(expected_surface_buttons) do
+    local btn_id, btn_name = pair[1], pair[2]
+    local before = #m2e_events
+    assert(m2e:handle_message(protocol.MSG_CMD_PRESS_BUTTON, string.char(btn_id, 1)))
+    assert(m2e:handle_message(protocol.MSG_CMD_PRESS_BUTTON, string.char(btn_id, 0)))
+    assert(m2e_events[before + 1] == btn_name .. ":H", "Hold mismatch for " .. btn_name)
+    assert(m2e_events[before + 2] == btn_name .. ":R", "Release mismatch for " .. btn_name)
+end
+
+-- 2. CMD_SELECT_TRACK (0x2D) + clamping.
+assert(m2e:handle_message(protocol.MSG_CMD_SELECT_TRACK, string.char(1)))
+assert(m2e_track0.Index.value == 1, "CMD_SELECT_TRACK index=1 failed")
+assert(m2e:handle_message(protocol.MSG_CMD_SELECT_TRACK, string.char(99)))
+assert(m2e_track0.Index.value == 2, "CMD_SELECT_TRACK clamp to total_tracks-1 failed")
+assert(m2e:handle_message(protocol.MSG_CMD_SELECT_TRACK, string.char(0)))
+assert(m2e_track0.Index.value == 0, "CMD_SELECT_TRACK reset to 0 failed")
+assert(not m2e:handle_message(protocol.MSG_CMD_SELECT_TRACK, ""))
+
+-- 3. CMD_STRIP_ACTION (0x2A): ROLL, OFF, FADER, SCRUB + invalid.
+assert(m2e:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_ROLL, 127, 1)
+))
+assert(arp_enabled == true and last_time_div == 7, "STRIP_MODE_ROLL press failed")
+assert(m2e:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_OFF, 0, 0)
+))
+assert(arp_enabled == false, "STRIP_MODE_OFF must disable active roll arpeggiator")
+assert(m2e:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_ROLL, 0, 0)
+))
+assert(arp_enabled == false and last_time_div == 0, "STRIP_MODE_ROLL release failed")
+assert(m2e:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_FADER, 64, 1)
+))
+assert(math.abs(m2e_track0.Volume.value - (64 / 127.0)) < 0.001, "STRIP_MODE_FADER failed")
+assert(m2e:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_SCRUB, 127, 1)
+))
+assert(last_jump_pulse == 3840, "STRIP_MODE_SCRUB full end failed")
+assert(m2e:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_SCRUB, 0, 1)
+))
+assert(last_jump_pulse == 0, "STRIP_MODE_SCRUB zero failed")
+assert(not m2e:handle_message(protocol.MSG_CMD_STRIP_ACTION, string.char(9, 0, 0)))
+assert(not m2e:handle_message(protocol.MSG_CMD_STRIP_ACTION, string.char(1, 0)))
+
+-- 4. CMD_WINDOW_ACTION (0x2C): all 10 modes + malformed.
+local expected_modes = {
+    "Browser", "Sampler", "Sample Edit", "List Edit", "Looper",
+    "Track Mixer", "Main Mode", "Grid View", "Next Sequence", "Song",
+}
+for action_id, mode_name in ipairs(expected_modes) do
+    local payload = string.char(action_id, 0, 0, 0, 0)
+    assert(m2e:handle_message(protocol.MSG_CMD_WINDOW_ACTION, payload))
+    assert(m2e_mpc.engineMode.CurrentMode.value == mode_name, "window mode mismatch: " .. mode_name)
+end
+assert(not m2e:handle_message(protocol.MSG_CMD_WINDOW_ACTION, string.char(0, 0, 0, 0, 0)))
+assert(not m2e:handle_message(protocol.MSG_CMD_WINDOW_ACTION, string.char(11, 0, 0, 0, 0)))
+assert(not m2e:handle_message(protocol.MSG_CMD_WINDOW_ACTION, string.char(1, 0, 0)))
+
+-- 5. CMD_EFFECTS_RPC (0x2B): valid op range + malformed.
+assert(m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 2, 3)))
+assert(rpc_calls[1] == "1:2:3", "CMD_EFFECTS_RPC dispatch failed")
+assert(m2e.last_effects_rpc.op == 1 and m2e.last_effects_rpc.arg_b == 3)
+assert(not m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(0, 0, 0)))
+assert(not m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(17, 0, 0)))
+assert(not m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 2)))
+
+-- 6. build_track_meta_payload (0x2E) + pstring truncation + Preset fallback.
+local tm0, tm0_err = m2e:build_track_meta_payload(0)
+assert(tm0_err == nil, "build_track_meta_payload(0) failed")
+assert(string.byte(tm0, 1) == 0 and string.byte(tm0, 2) == 0x12)
+assert(string.byte(tm0, 3) == 0xAB and string.byte(tm0, 4) == 0xEF)
+local tlen0 = string.byte(tm0, 5)
+assert(tlen0 == 4 and string.sub(tm0, 6, 9) == "Drum", "track_meta type pstring mismatch")
+local plen0 = string.byte(tm0, 10)
+assert(plen0 == 32 and #tm0 == 4 + 1 + 4 + 1 + 32, "track_meta preset truncation mismatch")
+
+local tm1, tm1_err = m2e:build_track_meta_payload(1)
+assert(tm1_err == nil and string.byte(tm1, 1) == 1 and string.byte(tm1, 2) == 0x33)
+assert(string.sub(tm1, 6, 11) == "Plugin" and string.sub(tm1, 13, 20) == "Juno Pad")
+local tm_bad, tm_bad_err = m2e:build_track_meta_payload(300)
+assert(tm_bad == nil and tm_bad_err == "bad_track_index")
+
+-- 7. build_clip_payload (0x28) + truncation + bounds.
+local cl00, cl00_err = m2e:build_clip_payload(0, 0)
+assert(cl00_err == nil and #cl00 == 7 + 32, "clip(0,0) len mismatch")
+assert(string.byte(cl00, 1) == 0 and string.byte(cl00, 2) == 0)
+assert(string.byte(cl00, 3) == string.byte("P") and string.byte(cl00, 5) == 0xFF)
+assert(string.byte(cl00, 7) == 32, "clip(0,0) name truncation mismatch")
+local cl02, cl02_err = m2e:build_clip_payload(0, 2)
+assert(cl02_err == nil and string.byte(cl02, 3) == 81 and string.sub(cl02, 8) == "Intro")
+local cl_oob, cl_oob_err = m2e:build_clip_payload(6, 0)
+assert(cl_oob == nil and cl_oob_err == "bad_clip_coord")
+local cl_oob2, cl_oob2_err = m2e:build_clip_payload(0, 8)
+assert(cl_oob2 == nil and cl_oob2_err == "bad_clip_coord")
+
+-- 8. build_key_lights_payload (0x29) on Drum vs non-Drum track.
+local kl, kl_err = m2e:build_key_lights_payload()
+assert(kl_err == nil and #kl == 3 + 48, "key_lights payload len mismatch")
+assert(string.byte(kl, 1) == 36 and string.byte(kl, 2) == 1 and string.byte(kl, 3) == 16)
+assert(string.byte(kl, 4) == 0xFF and string.byte(kl, 5) == 0x80 and string.byte(kl, 6) == 0x40)
+
+m2e_track0.Index.value = 1 -- switches resolved track to m2e_track1 (Plugin)
+local kl_non_drum, kl_nd_err = m2e:build_key_lights_payload()
+assert(kl_non_drum == nil and kl_nd_err == "not_drum_track", "expected not_drum_track")
+m2e_track0.Index.value = 0
+
+-- 9. poll_state_deltas() covers track_meta + 3 clips + key_lights + delta suppression.
+-- transport(1) + track(1) + track_meta(1) + mixer(1) + clips(3) + key_lights(1) = 8
+assert(m2e:poll_state_deltas() == 8 and #m2e_out == 8, "m2e initial poll count mismatch")
+assert(m2e:poll_state_deltas() == 0 and #m2e_out == 8, "m2e delta suppression failed")
+
+m2e_track0.Colour.value = 0xCAFE01
+m2e_aperture.clipProperties[5][7].State.value = "P"
+m2e_surface.pads[0].Colour.value = 0x010203
+assert(m2e:poll_state_deltas() == 3 and #m2e_out == 11, "m2e incremental delta count mismatch")
+assert(m2e:poll_state_deltas() == 0 and #m2e_out == 11, "m2e post-delta suppression failed")
+
+-- 10. Negative-space safety on empty/partial mpc.* tables for all new commands & builders.
+assert(not empty_adapter:handle_message(protocol.MSG_CMD_SELECT_TRACK, string.char(0)))
+assert(not empty_adapter:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_ROLL, 64, 1)
+))
+assert(not empty_adapter:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_FADER, 64, 1)
+))
+assert(not empty_adapter:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_SCRUB, 64, 1)
+))
+assert(empty_adapter:handle_message(
+    protocol.MSG_CMD_STRIP_ACTION, string.char(mpc_adapter.STRIP_MODE_OFF, 0, 0)
+))
+assert(not empty_adapter:handle_message(
+    protocol.MSG_CMD_WINDOW_ACTION, string.char(1, 0, 0, 0, 0)
+))
+assert(empty_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, 0, 0)))
+assert(not empty_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(0, 0, 0)))
+assert(empty_adapter:build_track_meta_payload(0) == nil)
+assert(empty_adapter:build_clip_payload(0, 0) == nil)
+assert(empty_adapter:build_key_lights_payload() == nil)
 
 print("LUA_ALL_TESTS_PASSED")
 """
@@ -1021,6 +1294,7 @@ def build_lua_test_script(vectors_lua: str) -> str:
         + LUA_TEST_ADAPTER_BODY
         + LUA_TEST_CC_FRAME_BODY
         + LUA_TEST_TIER2C_BODY
+        + LUA_TEST_MILESTONE2E_BODY
     )
 
 

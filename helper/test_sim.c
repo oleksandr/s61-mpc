@@ -333,6 +333,28 @@ static void sim_mpc_apply_command(sim_context_t *sim, const transport_message_t 
         sim->metrics.mpc_commands_count += 1u;
         return;
     }
+    if (message->message_type == MSG_CMD_STRIP_ACTION) {
+        s61_assert(message->payload_bytes_len == LAYOUT_CMD_STRIP_ACTION_BYTES_MAX);
+        s61_assert(
+            message->payload_bytes[LAYOUT_CMD_STRIP_ACTION_VALUE_OFFSET] <= APP_PARAM_VALUE_MAX);
+        sim->metrics.mpc_commands_count += 1u;
+        return;
+    }
+    if (message->message_type == MSG_CMD_SELECT_TRACK) {
+        s61_assert(message->payload_bytes_len == LAYOUT_CMD_SELECT_TRACK_BYTES_MAX);
+        uint8_t idx = message->payload_bytes[LAYOUT_CMD_SELECT_TRACK_TRACK_INDEX_OFFSET];
+        s61_assert(idx <= APP_TRACK_INDEX_MAX);
+        if (idx < SIM_TRACK_COUNT) {
+            sim->mpc.track_index_active = idx;
+        }
+        sim->metrics.mpc_commands_count += 1u;
+        return;
+    }
+    if (message->message_type == MSG_CMD_EFFECTS_RPC ||
+        message->message_type == MSG_CMD_WINDOW_ACTION) {
+        sim->metrics.mpc_commands_count += 1u;
+        return;
+    }
     s61_assert(false);
 }
 

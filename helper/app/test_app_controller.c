@@ -575,6 +575,149 @@ static void test_arrange_feed_and_navigation(void)
     s61_assert(strcmp(g_capture.slots[S_PAGE], "song") == 0);
 }
 
+static void test_state_track_meta_clip_and_key_lights(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    /* STATE_TRACK_META for track 0 (current + in bank). */
+    transport_message_t meta = {MSG_STATE_TRACK_META, 0u, {0u}};
+    meta.payload_bytes[LAYOUT_STATE_TRACK_META_TRACK_INDEX_OFFSET] = 0u;
+    meta.payload_bytes[LAYOUT_STATE_TRACK_META_COLOR_R_OFFSET] = 0xAAu;
+    meta.payload_bytes[LAYOUT_STATE_TRACK_META_COLOR_G_OFFSET] = 0x55u;
+    meta.payload_bytes[LAYOUT_STATE_TRACK_META_COLOR_B_OFFSET] = 0x0Fu;
+    meta.payload_bytes[4] = 6u;
+    (void)memcpy(&meta.payload_bytes[5], "Plugin", 6u);
+    meta.payload_bytes[11] = 4u;
+    (void)memcpy(&meta.payload_bytes[12], "Lead", 4u);
+    meta.payload_bytes_len = 16u;
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &meta, APP_CONTROLLER_OK);
+
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_COLOR], "aa550f") == 0);
+    s61_assert(strcmp(g_capture.slots[S_TYPE], "Plugin") == 0);
+    s61_assert(strcmp(g_capture.slots[S_PRESET], "Lead") == 0);
+    s61_assert(strcmp(g_capture.slots[S_TRACK_COLOR + 0u], "aa550f") == 0);
+
+    meta.payload_bytes[0] = 200u;
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &meta, APP_CONTROLLER_ERR_RANGE);
+
+    /* STATE_CLIP for track 1, row 2. */
+    transport_message_t clip = {MSG_STATE_CLIP, 11u, {0u}};
+    clip.payload_bytes[LAYOUT_STATE_CLIP_TRACK_INDEX_OFFSET] = 1u;
+    clip.payload_bytes[LAYOUT_STATE_CLIP_CLIP_ROW_OFFSET] = 2u;
+    clip.payload_bytes[LAYOUT_STATE_CLIP_STATE_CHAR_OFFSET] = (uint8_t)'p';
+    clip.payload_bytes[LAYOUT_STATE_CLIP_COLOR_R_OFFSET] = 0x11u;
+    clip.payload_bytes[LAYOUT_STATE_CLIP_COLOR_G_OFFSET] = 0x22u;
+    clip.payload_bytes[LAYOUT_STATE_CLIP_COLOR_B_OFFSET] = 0x33u;
+    clip.payload_bytes[LAYOUT_STATE_CLIP_NAME_LEN_OFFSET] = 4u;
+    (void)memcpy(&clip.payload_bytes[LAYOUT_STATE_CLIP_HEADER_BYTES], "Bass", 4u);
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &clip, APP_CONTROLLER_OK);
+
+    ctrl.active_page = APP_PAGE_CLIPS;
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    uint16_t clip_slot = (uint16_t)(S_CLIP + (2u * APP_BANK_TRACK_COUNT) + 1u);
+    s61_assert(strcmp(g_capture.slots[clip_slot], "p112233Bass") == 0);
+
+    clip.payload_bytes[LAYOUT_STATE_CLIP_CLIP_ROW_OFFSET] = APP_CLIP_ROW_COUNT;
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &clip, APP_CONTROLLER_ERR_RANGE);
+
+    /* STATE_KEY_LIGHTS: base note 48, 3 keys. */
+    transport_message_t kl = {MSG_STATE_KEY_LIGHTS, 6u, {48u, 1u, 3u, 31u, 47u, 55u}};
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &kl, APP_CONTROLLER_OK);
+    s61_assert(ctrl.lights.base_midi_note == 48u);
+    uint8_t key_rep[APP_LIGHTS_KEY_REPORT_BYTES];
+    s61_assert(app_lights_build_key_report(&ctrl.lights, key_rep, true));
+    s61_assert(key_rep[1] == 31u);
+    s61_assert(key_rep[2] == 47u);
+    s61_assert(key_rep[3] == 55u);
+
+    kl.payload_bytes[LAYOUT_STATE_KEY_LIGHTS_COUNT_OFFSET] = APP_KEY_COUNT_S61 + 1u;
+    test_send_and_handle(&ctrl, &mpc_side, &ctrl_side, &kl, APP_CONTROLLER_ERR_RANGE);
+}
+
+static void test_strip_select_track_and_global_buttons(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t ctrl_side;
+    transport_mem_pair_init(&pair, &mpc_side, &ctrl_side);
+
+    app_controller_t ctrl;
+    app_controller_init(&ctrl, APP_KEY_COUNT_S61, 36u);
+
+    /* Strip: FADER when not shifted, SCRUB when shifted, OFF on release. */
+    s61_assert(app_controller_on_strip(&ctrl, 64u, true, &ctrl_side) == APP_CONTROLLER_OK);
+    transport_message_t rx;
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_STRIP_ACTION);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_MODE_OFFSET] == LAYOUT_STRIP_MODE_FADER);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_VALUE_OFFSET] == 64u);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_PRESSED_OFFSET] == 1u);
+
+    test_press_ok(&ctrl, APP_BTN_SHIFT, true, &ctrl_side);
+    test_capture_reset(&g_capture);
+    app_controller_render_slots(&ctrl, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_PAGE], "legend") == 0);
+
+    s61_assert(app_controller_on_strip(&ctrl, 90u, true, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_MODE_OFFSET] == LAYOUT_STRIP_MODE_SCRUB);
+
+    s61_assert(app_controller_on_strip(&ctrl, 0u, false, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_MODE_OFFSET] == LAYOUT_STRIP_MODE_OFF);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_PRESSED_OFFSET] == 0u);
+    s61_assert(app_controller_on_strip(&ctrl, 128u, true, &ctrl_side) == APP_CONTROLLER_ERR_RANGE);
+
+    /* Select track directly and via F-button on Track page. */
+    test_press_ok(&ctrl, APP_BTN_SHIFT, false, &ctrl_side);
+    s61_assert(app_controller_select_track(&ctrl, 10u, &ctrl_side) == APP_CONTROLLER_OK);
+    s61_assert(ctrl.current_track_index == 10u);
+    s61_assert(ctrl.first_track_index == 8u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_SELECT_TRACK);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_SELECT_TRACK_TRACK_INDEX_OFFSET] == 10u);
+
+    test_press_ok(&ctrl, APP_BTN_F4, true, &ctrl_side);
+    s61_assert(ctrl.current_track_index == 11u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_SELECT_TRACK);
+    s61_assert(rx.payload_bytes[0] == 11u);
+
+    /* Global MPC button forwarding on press & release. */
+    static const uint8_t btn_ids[10] = {
+        APP_BTN_QUANTIZE, APP_BTN_AUTO, APP_BTN_TEMPO, APP_BTN_SCALE, APP_BTN_ARP,
+        APP_BTN_FIXED_VEL, APP_BTN_BROWSER, APP_BTN_CLEAR, APP_BTN_INSTANCE, APP_BTN_MIDI
+    };
+    static const uint8_t mpc_ids[10] = {
+        LAYOUT_MPC_BUTTON_QUANTIZE, LAYOUT_MPC_BUTTON_AUTO, LAYOUT_MPC_BUTTON_TEMPO,
+        LAYOUT_MPC_BUTTON_SCALE, LAYOUT_MPC_BUTTON_ARP, LAYOUT_MPC_BUTTON_FIXED_VEL,
+        LAYOUT_MPC_BUTTON_BROWSER, LAYOUT_MPC_BUTTON_ERASE, LAYOUT_MPC_BUTTON_INSTANCE,
+        LAYOUT_MPC_BUTTON_MIDI
+    };
+    for (uint8_t i = 0u; i < 10u; i++) {
+        test_press_ok(&ctrl, btn_ids[i], true, &ctrl_side);
+        s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+        s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+        s61_assert(rx.payload_bytes[0] == mpc_ids[i]);
+        s61_assert(rx.payload_bytes[1] == 1u);
+
+        test_press_ok(&ctrl, btn_ids[i], false, &ctrl_side);
+        s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+        s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+        s61_assert(rx.payload_bytes[0] == mpc_ids[i]);
+        s61_assert(rx.payload_bytes[1] == 0u);
+    }
+}
+
 int main(void)
 {
     test_handshake_and_ping_pong();
@@ -586,7 +729,9 @@ int main(void)
     test_render_slots();
     test_options_sync_and_sound_feed();
     test_arrange_feed_and_navigation();
+    test_state_track_meta_clip_and_key_lights();
+    test_strip_select_track_and_global_buttons();
 
-    (void)printf("test_app_controller: all 9 test suites passed\n");
+    (void)printf("test_app_controller: all 11 test suites passed\n");
     return 0;
 }

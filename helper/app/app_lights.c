@@ -108,6 +108,21 @@ void app_lights_set_note_color(
     lights->note_colors[midi_note] = color_value;
 }
 
+void app_lights_set_key(
+    app_lights_t *lights,
+    uint8_t key_index,
+    uint8_t color_value)
+{
+    s61_assert(lights != NULL);
+    s61_assert(key_index < APP_KEY_COUNT_S61);
+    s61_assert(color_value <= APP_LIGHTS_NOTE_COLOR_MAX);
+
+    uint16_t midi_note = (uint16_t)lights->base_midi_note + (uint16_t)key_index;
+    if (midi_note < APP_MIDI_NOTE_COUNT) {
+        lights->note_colors[midi_note] = color_value;
+    }
+}
+
 void app_lights_set_note_held(app_lights_t *lights, uint8_t midi_note, bool is_held)
 {
     s61_assert(lights != NULL);

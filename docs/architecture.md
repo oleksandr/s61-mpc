@@ -19,12 +19,13 @@ We moved the controller state machine, LED engine, options storage, and protocol
 
 | Component | Before | After |
 | --- | --- | --- |
-| Lua controller script | 17,500+ lines of UI state and rendering logic | Thin 50 KB bundled adapter (`lua/*.lua`) |
+| Lua controller script | 17,500+ lines of UI state and rendering logic | Thin 75 KB bundled adapter (`lua/*.lua`) |
 | State machine and pages | Lua inside MPC process | Native C11 (`helper/app/*.c`) in a separate process |
-| Wire protocol | Ad-hoc MIDI CC and file exchange | Shared `protocol/layouts.toml` generating C and Lua |
+| Wire protocol | Ad-hoc MIDI CC and file exchange | Shared 28-message `protocol/layouts.toml` generating C and Lua |
+| Transport framing | One-way SysEx and raw Note/CC | MPC to Helper SysEx, and Helper to MPC `CC 114/115/116` with XOR checksum |
 | Memory model | Dynamic libc heap allocations | Static bounded buffers (zero-`malloc` ELF gate) |
 | Hardware I/O | Direct globals (`usb.c`, `display.c`, `levels.c`) | Injectable interfaces (`usb_io_ops_t`, `display_usb_ops_t`, `levels_sink_t`) |
-| Verification | Manual hardware tests plus 6 legacy tests | 16 ASan/UBSan C suites, 91.5% core coverage, Lua 5.4 and Python tests |
+| Verification | Manual hardware tests plus 6 legacy tests | 16 ASan/UBSan C suites, 91.6% core coverage, Lua 5.4 and 46 Python tests |
 
 ## How the System Works
 
@@ -52,17 +53,19 @@ We moved the controller state machine, LED engine, options storage, and protocol
 ### 2. Transport and Shared Protocol
 
 1. `helper/transport_alsa.c` loads `libasound.so.2` at runtime with `dlopen` and opens the `S61 Controls` sequencer port.
-2. `protocol/layouts.toml` defines every binary payload once. `tools/gen_protocol.py` generates `helper/protocol_layouts.h` and `lua/layouts.lua`.
-3. `lua/mpc_adapter.lua` polls `mpc.*` state deltas (transport, track, mixer bank, Q-Links, timeline, sequence) and sends 7-bit SysEx frames.
-4. `app_controller.c` and `app_feed.c` check every payload before changing state and send command frames back to Lua.
+2. `protocol/layouts.toml` defines 28 binary payloads once. `tools/gen_protocol.py` generates `helper/protocol_layouts.h` and `lua/layouts.lua`.
+3. `lua/mpc_adapter.lua` polls `mpc.*` state deltas (transport, track, metadata, mixer bank, Q-Links, 6x8 clips, key lights, timeline, sequence) and sends 7-bit SysEx frames to the helper.
+4. `helper/transport_alsa.c` sends commands back to MPC with MIDI CC framing (`CC 114` start, `CC 115` 7-bit data, `CC 116` XOR checksum) because MPC OS 3.11 drops inbound SysEx to `HandleMIDISysex`.
+5. `app_controller.c` and `app_feed.c` check every payload before changing state. `lua/transport_midi.lua` reassembles `CC 114/115/116` frames and dispatches commands to `mpc.controlSurface.*` and `mpc.tracks.*`.
 
 ### 3. Hardware I/O and Rendering
 
 1. `helper/usb.c` opens the keyboard through `/dev/bus/usb` on both Gen 1 and Gen 2 MPCs (Gen 2 has no `/dev/hidraw`).
 2. `usb.c` identifies S61 MK2 (`0x1620`, 61 keys) and S49 MK2 (`0x1610`, 49 keys) from USB product IDs.
 3. `app_lights.c` tracks dirty button, encoder, touch-strip, and key-light states and flushes only changed HID reports.
-4. `screens.c` renders explicit `screens_state_t` slots to RGB565 frames. `display.c` sends only changed rectangles to USB bulk endpoint `0x03`.
+4. `screens.c` (compiled at `-O3`) renders explicit `screens_state_t` slots to RGB565 frames. `display.c` sends only changed rectangles to USB bulk endpoint `0x03`.
 5. `levels.c` reads optional MPC framebuffer `dmabuf` data through a typed `levels_sink_t` boundary and exposes health counters via `levels_get_stats()`.
+6. `effects.c`, `instruments.c`, and `library.c` scan both Gen 2 (`/nvme`) and Gen 1 (`/media`) storage roots.
 
 ## Safety and Testability Rules
 

@@ -67,22 +67,31 @@ static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
     case APP_DAEMON_FLAG_BIT_F6: return APP_BTN_F6;
     case APP_DAEMON_FLAG_BIT_F7: return APP_BTN_F7;
     case APP_DAEMON_FLAG_BIT_F8: return APP_BTN_F8;
+    case APP_DAEMON_FLAG_BIT_ARP: return APP_BTN_ARP;
+    case APP_DAEMON_FLAG_BIT_QUANTIZE: return APP_BTN_QUANTIZE;
+    case APP_DAEMON_FLAG_BIT_AUTO: return APP_BTN_AUTO;
+    case APP_DAEMON_FLAG_BIT_SCALE: return APP_BTN_SCALE;
     case APP_DAEMON_FLAG_BIT_PLAY: return APP_BTN_PLAY;
     case APP_DAEMON_FLAG_BIT_LOOP: return APP_BTN_LOOP;
     case APP_DAEMON_FLAG_BIT_UNDO: return APP_BTN_UNDO;
     case APP_DAEMON_FLAG_BIT_SHIFT: return APP_BTN_SHIFT;
     case APP_DAEMON_FLAG_BIT_STOP: return APP_BTN_STOP;
     case APP_DAEMON_FLAG_BIT_RECORD: return APP_BTN_RECORD;
+    case APP_DAEMON_FLAG_BIT_TEMPO: return APP_BTN_TEMPO;
     case APP_DAEMON_FLAG_BIT_METRO: return APP_BTN_METRO;
     case APP_DAEMON_FLAG_BIT_BANK_NEXT: return APP_BTN_BANK_NEXT;
     case APP_DAEMON_FLAG_BIT_BANK_PREV: return APP_BTN_BANK_PREV;
     case APP_DAEMON_FLAG_BIT_PAGE_CLIPS: return APP_BTN_PAGE_CLIPS;
     case APP_DAEMON_FLAG_BIT_QLINK_PAGE: return APP_BTN_QLINK_PAGE;
     case APP_DAEMON_FLAG_BIT_PAGE_TRACK: return APP_BTN_PAGE_TRACK;
+    case APP_DAEMON_FLAG_BIT_CLEAR: return APP_BTN_CLEAR;
     case APP_DAEMON_FLAG_BIT_PAGE_MIXER: return APP_BTN_PAGE_MIXER;
     case APP_DAEMON_FLAG_BIT_PAGE_QLINKS: return APP_BTN_PAGE_QLINKS;
+    case APP_DAEMON_FLAG_BIT_BROWSER: return APP_BTN_BROWSER;
     case APP_DAEMON_FLAG_BIT_PAGE_SETUP: return APP_BTN_PAGE_SETUP;
     case APP_DAEMON_FLAG_BIT_ENCODER_MODE: return APP_BTN_ENCODER_MODE;
+    case APP_DAEMON_FLAG_BIT_MIDI: return APP_BTN_MIDI;
+    case APP_DAEMON_FLAG_BIT_FIXED_VEL: return APP_BTN_FIXED_VEL;
     default: return APP_BTN_COUNT;
     }
 }
@@ -306,6 +315,11 @@ static void app_daemon_apply_strip_position(app_daemon_t *daemon, uint16_t posit
             bar_pos,
             APP_LIGHTS_COLOR_WHITE_BRIGHT);
     }
+    (void)app_controller_on_strip(
+        &daemon->controller,
+        strip_value,
+        strip_value > 0u,
+        daemon->transport);
     daemon->slots_dirty = true;
 }
 

@@ -25,6 +25,15 @@ mpc_adapter.MIXER_TRACKS_MAX = layouts.STATE_MIXER.record_count_max
 mpc_adapter.QLINK_INDEX_MAX = 15
 mpc_adapter.QLINK_NAME_BYTES_MAX = layouts.STATE_QLINK.text_bytes_max
 mpc_adapter.SEQUENCE_NAME_BYTES_MAX = layouts.STATE_SEQUENCE.text_bytes_max
+mpc_adapter.TRACK_META_PSTRING_MAX = layouts.STATE_TRACK_META.pstring_bytes_max
+mpc_adapter.CLIP_NAME_BYTES_MAX = layouts.STATE_CLIP.text_bytes_max
+mpc_adapter.CLIP_COLS_MAX = 6
+mpc_adapter.CLIP_ROWS_MAX = 8
+mpc_adapter.KEY_LIGHTS_PADS_COUNT = 16
+mpc_adapter.KEY_LIGHTS_DRUM_FIRST_NOTE = 36
+mpc_adapter.KEY_LIGHTS_MODE_DRUM = 1
+mpc_adapter.EFFECTS_RPC_OP_MIN = 1
+mpc_adapter.EFFECTS_RPC_OP_MAX = 16
 mpc_adapter.SETUP_OPTIONS_MAX = layouts.SETUP_OPTIONS_SYNC.opaque_bytes_max
 mpc_adapter.SETUP_SYNC_VERSION = 1
 mpc_adapter.BPM_X100_MAX = 65535
@@ -57,6 +66,29 @@ mpc_adapter.BTN_UNDO = layouts.mpc_button.UNDO
 mpc_adapter.BTN_REDO = layouts.mpc_button.REDO
 mpc_adapter.BTN_LOOP = layouts.mpc_button.LOOP
 mpc_adapter.BTN_METRONOME = layouts.mpc_button.METRONOME
+mpc_adapter.BTN_QUANTIZE = layouts.mpc_button.QUANTIZE
+mpc_adapter.BTN_AUTO = layouts.mpc_button.AUTO
+mpc_adapter.BTN_TEMPO = layouts.mpc_button.TEMPO
+mpc_adapter.BTN_SCALE = layouts.mpc_button.SCALE
+mpc_adapter.BTN_ARP = layouts.mpc_button.ARP
+mpc_adapter.BTN_FIXED_VEL = layouts.mpc_button.FIXED_VEL
+mpc_adapter.BTN_SHIFT = layouts.mpc_button.SHIFT
+mpc_adapter.BTN_BROWSER = layouts.mpc_button.BROWSER
+mpc_adapter.BTN_PROGRAM_EDIT = layouts.mpc_button.PROGRAM_EDIT
+mpc_adapter.BTN_MAIN = layouts.mpc_button.MAIN
+mpc_adapter.BTN_ERASE = layouts.mpc_button.ERASE
+mpc_adapter.BTN_SCENE = layouts.mpc_button.SCENE
+mpc_adapter.BTN_PATTERN = layouts.mpc_button.PATTERN
+mpc_adapter.BTN_INSTANCE = layouts.mpc_button.INSTANCE
+mpc_adapter.BTN_MIDI = layouts.mpc_button.MIDI
+mpc_adapter.BTN_MIXER = layouts.mpc_button.MIXER
+mpc_adapter.BTN_SETUP = layouts.mpc_button.SETUP
+
+-- Touch strip modes (MSG_CMD_STRIP_ACTION byte 0).
+mpc_adapter.STRIP_MODE_OFF = layouts.strip_mode.OFF
+mpc_adapter.STRIP_MODE_ROLL = layouts.strip_mode.ROLL
+mpc_adapter.STRIP_MODE_FADER = layouts.strip_mode.FADER
+mpc_adapter.STRIP_MODE_SCRUB = layouts.strip_mode.SCRUB
 
 -- Track parameter IDs (MSG_CMD_TRACK_PARAM byte 1).
 mpc_adapter.PARAM_VOLUME = layouts.track_param.VOLUME
@@ -74,6 +106,12 @@ assert(mpc_adapter.MIXER_TRACKS_MAX == 8, "MIXER_TRACKS_MAX must be 8")
 assert(mpc_adapter.QLINK_INDEX_MAX == 15, "QLINK_INDEX_MAX must match 16 Q-Links")
 assert(mpc_adapter.QLINK_NAME_BYTES_MAX <= 64, "QLINK_NAME_BYTES_MAX out of bound")
 assert(mpc_adapter.SEQUENCE_NAME_BYTES_MAX <= 64, "SEQUENCE_NAME_BYTES_MAX out of bound")
+assert(mpc_adapter.TRACK_META_PSTRING_MAX <= 64, "TRACK_META_PSTRING_MAX out of bound")
+assert(mpc_adapter.CLIP_NAME_BYTES_MAX <= 64, "CLIP_NAME_BYTES_MAX out of bound")
+assert(
+    mpc_adapter.KEY_LIGHTS_PADS_COUNT * 3 <= layouts.STATE_KEY_LIGHTS.opaque_bytes_max,
+    "KEY_LIGHTS pad RGB bytes exceed opaque_bytes_max"
+)
 assert(mpc_adapter.SETUP_OPTIONS_MAX == 20, "SETUP_OPTIONS_MAX must be 20")
 assert(mpc_adapter.TIMER_INTERVAL_MS >= 10, "TIMER_INTERVAL_MS below lower bound")
 assert(mpc_adapter.TIMER_INTERVAL_MS <= 1000, "TIMER_INTERVAL_MS exceeds upper bound")
@@ -225,6 +263,36 @@ local SURFACE_BUTTON_MAP = {
     [mpc_adapter.BTN_RECORD] = "record",
     [mpc_adapter.BTN_OVERDUB] = "overdub",
     [mpc_adapter.BTN_UNDO] = "undo",
+    [mpc_adapter.BTN_QUANTIZE] = "tc",
+    [mpc_adapter.BTN_AUTO] = "automation",
+    [mpc_adapter.BTN_TEMPO] = "tapTempo",
+    [mpc_adapter.BTN_SCALE] = "padPerform",
+    [mpc_adapter.BTN_ARP] = "arp",
+    [mpc_adapter.BTN_FIXED_VEL] = "fullLevel",
+    [mpc_adapter.BTN_SHIFT] = "shift",
+    [mpc_adapter.BTN_BROWSER] = "browser",
+    [mpc_adapter.BTN_PROGRAM_EDIT] = "programEdit",
+    [mpc_adapter.BTN_MAIN] = "main",
+    [mpc_adapter.BTN_ERASE] = "erase",
+    [mpc_adapter.BTN_SCENE] = "scene",
+    [mpc_adapter.BTN_PATTERN] = "pattern",
+    [mpc_adapter.BTN_INSTANCE] = "instance",
+    [mpc_adapter.BTN_MIDI] = "midi",
+    [mpc_adapter.BTN_MIXER] = "mixer",
+    [mpc_adapter.BTN_SETUP] = "menu",
+}
+
+local WINDOW_ACTION_MODES = {
+    [1] = "Browser",
+    [2] = "Sampler",
+    [3] = "Sample Edit",
+    [4] = "List Edit",
+    [5] = "Looper",
+    [6] = "Track Mixer",
+    [7] = "Main Mode",
+    [8] = "Grid View",
+    [9] = "Next Sequence",
+    [10] = "Song",
 }
 
 local function press_surface_button(surface, name, is_pressed)
@@ -454,6 +522,160 @@ local function dispatch_rotate_qlink(mpc_api, payload_bytes)
     return true
 end
 
+local function decode_rgb24(color_val)
+    local rgb = clamp_int(color_val, 0, 0xFFFFFF)
+    return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
+end
+
+local function count_available_tracks(tracks)
+    local total = 0
+    if type(tracks.normalTracks) == "table" then
+        total = total + clamp_int(read_value(tracks.normalTracks.Count, 0), 0, 255)
+    end
+    if type(tracks.masterTracks) == "table" then
+        total = total + clamp_int(read_value(tracks.masterTracks.Count, 0), 0, 255)
+    end
+    return total
+end
+
+local function dispatch_select_track(mpc_api, payload_bytes)
+    if #payload_bytes < layouts.CMD_SELECT_TRACK.header_bytes then
+        return false
+    end
+    local tracks = mpc_api.tracks
+    if type(tracks) ~= "table"
+        or type(tracks.currentTrack) ~= "table"
+        or type(tracks.currentTrack.Index) ~= "table"
+    then
+        return false
+    end
+    local total_tracks = count_available_tracks(tracks)
+    if total_tracks <= 0 then
+        return false
+    end
+    local req_index = string_byte(payload_bytes, 1)
+    tracks.currentTrack.Index.value = clamp_int(req_index, 0, total_tracks - 1)
+    return true
+end
+
+local function dispatch_strip_roll(self, value_u8, pressed)
+    local seq = self.mpc.sequencer
+    if type(seq) ~= "table" then
+        return false
+    end
+    local handled = false
+    if type(seq.arpeggiator) == "table" and type(seq.arpeggiator.SetEnabled) == "function" then
+        seq.arpeggiator.SetEnabled(pressed)
+        self.strip_roll_active = pressed
+        handled = true
+    end
+    if type(seq.quantiser) == "table" and type(seq.quantiser.SetTimeDivision) == "function" then
+        local div_idx = clamp_int(math.floor(clamp_int(value_u8, 0, 127) * 7 / 127 + 0.5), 0, 7)
+        seq.quantiser.SetTimeDivision(div_idx)
+        handled = true
+    end
+    return handled
+end
+
+local function dispatch_strip_fader(mpc_api, value_u8)
+    local tracks = mpc_api.tracks
+    if type(tracks) ~= "table" or type(tracks.currentTrack) ~= "table" then
+        return false
+    end
+    local idx = clamp_int(read_value(tracks.currentTrack.Index, 0), 0, 255)
+    local target = resolve_track(mpc_api, idx)
+    if type(target) ~= "table" or type(target.Volume) ~= "table" then
+        target = tracks.currentTrack
+    end
+    if type(target.Volume) ~= "table" then
+        return false
+    end
+    target.Volume.value = clamp_int(value_u8, 0, 127) / 127.0
+    return true
+end
+
+local function dispatch_strip_scrub(mpc_api, value_u8)
+    local seq = mpc_api.sequencer
+    if type(seq) ~= "table" or type(seq.JumpToPulse) ~= "function" then
+        return false
+    end
+    local total_pulses = 0
+    if type(seq.GetEndOrLoop) == "function" then
+        local ok_len, end_val = pcall(seq.GetEndOrLoop)
+        if ok_len and type(end_val) == "number" and end_val > 0 then
+            total_pulses = end_val
+        end
+    end
+    local target_pulse = math.floor((clamp_int(value_u8, 0, 127) / 127.0) * total_pulses + 0.5)
+    seq.JumpToPulse(target_pulse)
+    return true
+end
+
+local function dispatch_strip_action(self, payload_bytes)
+    if #payload_bytes < layouts.CMD_STRIP_ACTION.header_bytes then
+        return false
+    end
+    local mode = string_byte(payload_bytes, 1)
+    local value_u8 = string_byte(payload_bytes, 2)
+    local pressed = string_byte(payload_bytes, 3) ~= 0
+
+    if mode == mpc_adapter.STRIP_MODE_ROLL then
+        return dispatch_strip_roll(self, value_u8, pressed)
+    elseif mode == mpc_adapter.STRIP_MODE_FADER then
+        return dispatch_strip_fader(self.mpc, value_u8)
+    elseif mode == mpc_adapter.STRIP_MODE_SCRUB then
+        return dispatch_strip_scrub(self.mpc, value_u8)
+    elseif mode == mpc_adapter.STRIP_MODE_OFF then
+        if self.strip_roll_active then
+            local seq = self.mpc.sequencer
+            if type(seq) == "table"
+                and type(seq.arpeggiator) == "table"
+                and type(seq.arpeggiator.SetEnabled) == "function"
+            then
+                seq.arpeggiator.SetEnabled(false)
+            end
+            self.strip_roll_active = false
+        end
+        return true
+    end
+    return false
+end
+
+local function dispatch_window_action(mpc_api, payload_bytes)
+    if #payload_bytes < layouts.CMD_WINDOW_ACTION.header_bytes then
+        return false
+    end
+    local action = string_byte(payload_bytes, 1)
+    local mode_name = WINDOW_ACTION_MODES[action]
+    if mode_name == nil then
+        return false
+    end
+    local engine_mode = mpc_api.engineMode
+    if type(engine_mode) ~= "table" or type(engine_mode.CurrentMode) ~= "table" then
+        return false
+    end
+    engine_mode.CurrentMode.value = mode_name
+    return true
+end
+
+local function dispatch_effects_rpc(self, payload_bytes)
+    if #payload_bytes < layouts.CMD_EFFECTS_RPC.header_bytes then
+        return false
+    end
+    local op = string_byte(payload_bytes, 1)
+    local arg_a = string_byte(payload_bytes, 2)
+    local arg_b = string_byte(payload_bytes, 3)
+    if op < mpc_adapter.EFFECTS_RPC_OP_MIN or op > mpc_adapter.EFFECTS_RPC_OP_MAX then
+        return false
+    end
+    local effects = self.mpc.effects
+    if type(effects) == "table" and type(effects.Dispatch) == "function" then
+        pcall(effects.Dispatch, op, arg_a, arg_b)
+    end
+    self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
+    return true
+end
+
 function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
     assert(type(transport_inst) == "table", "transport_inst must be a table")
     assert(type(transport_inst.send) == "function", "transport_inst.send required")
@@ -466,12 +688,17 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         clip_aperture = clip_aperture,
         mixer_first_track = 0,
         options = {},
+        strip_roll_active = false,
+        last_effects_rpc = nil,
         last_transport_payload = nil,
         last_track_payload = nil,
+        last_track_meta_payload = nil,
         last_mixer_payload = nil,
         last_qlink_payloads = {},
         last_timeline_payload = nil,
         last_sequence_payload = nil,
+        last_clip_payloads = {},
+        last_key_lights_payload = nil,
     }, mpc_adapter)
 
     local ok, err_code = transport_inst:on_message(function(msg_type, payload_bytes)
@@ -791,6 +1018,173 @@ local function poll_single_delta(self, msg_type, payload, cache_key)
     return 0
 end
 
+function mpc_adapter:build_track_meta_payload(track_index)
+    local tracks = self.mpc.tracks
+    if type(tracks) ~= "table" then
+        return nil, "missing_tracks"
+    end
+    local idx = track_index
+    if idx == nil then
+        if type(tracks.currentTrack) ~= "table" then
+            return nil, "missing_current_track"
+        end
+        idx = clamp_int(read_value(tracks.currentTrack.Index, 0), 0, 255)
+    elseif type(idx) ~= "number" or idx < 0 or idx > 255 then
+        return nil, "bad_track_index"
+    else
+        idx = math.floor(idx)
+    end
+
+    local resolved = resolve_track(self.mpc, idx)
+    local source = type(resolved) == "table" and resolved or tracks.currentTrack
+    if type(source) ~= "table" then
+        return nil, "missing_track"
+    end
+
+    local color_val, has_color = read_number_field(source, { "Colour", "Color" }, 0)
+    local max_len = mpc_adapter.TRACK_META_PSTRING_MAX
+    local type_name, has_type = read_string_field(source, { "Type" }, max_len)
+    if not has_type then
+        local type_num, has_type_num = read_number_field(source, { "Type" }, 0)
+        if has_type_num then
+            type_name = string.sub(tostring(type_num), 1, max_len)
+            has_type = true
+        end
+    end
+    local preset_name, has_preset = read_string_field(
+        source, { "PresetName", "Preset" }, max_len
+    )
+    if not (has_color or has_type or has_preset) then
+        return nil, "missing_track_meta"
+    end
+
+    local color_r, color_g, color_b = decode_rgb24(color_val)
+    local payload = string_char(idx, color_r, color_g, color_b, #type_name)
+        .. type_name
+        .. string_char(#preset_name)
+        .. preset_name
+    return payload, nil
+end
+
+function mpc_adapter:build_clip_payload(col, row)
+    if type(col) ~= "number" or type(row) ~= "number" then
+        return nil, "bad_clip_coord"
+    end
+    local col_i = math.floor(col)
+    local row_i = math.floor(row)
+    if col_i < 0 or col_i >= mpc_adapter.CLIP_COLS_MAX
+        or row_i < 0 or row_i >= mpc_adapter.CLIP_ROWS_MAX
+    then
+        return nil, "bad_clip_coord"
+    end
+    local aperture = self.clip_aperture
+    if type(aperture) ~= "table" or type(aperture.clipProperties) ~= "table" then
+        return nil, "missing_clip_properties"
+    end
+    local col_tbl = aperture.clipProperties[col_i]
+    if type(col_tbl) ~= "table" then
+        return nil, "missing_clip"
+    end
+    local clip = col_tbl[row_i]
+    if type(clip) ~= "table" then
+        return nil, "missing_clip"
+    end
+
+    local state_str, has_state_str = read_string_field(clip, { "State", "state", "PlayState" }, 1)
+    local state_char = 0
+    local has_state = false
+    if has_state_str and #state_str > 0 then
+        state_char = string_byte(state_str, 1)
+        has_state = true
+    else
+        local state_num, has_state_num = read_number_field(
+            clip, { "State", "state", "PlayState" }, 0
+        )
+        if has_state_num then
+            state_char = clamp_int(state_num, 0, 255)
+            has_state = true
+        end
+    end
+    local color_val, has_color = read_number_field(
+        clip, { "Colour", "Color", "colour", "color" }, 0
+    )
+    local name, has_name = read_string_field(
+        clip, { "Name", "name" }, mpc_adapter.CLIP_NAME_BYTES_MAX
+    )
+    if not (has_state or has_color or has_name) then
+        return nil, "missing_clip_state"
+    end
+
+    local color_r, color_g, color_b = decode_rgb24(color_val)
+    local payload = string_char(col_i, row_i, state_char, color_r, color_g, color_b, #name)
+        .. name
+    return payload, nil
+end
+
+function mpc_adapter:build_key_lights_payload()
+    local tracks = self.mpc.tracks
+    if type(tracks) ~= "table" or type(tracks.currentTrack) ~= "table" then
+        return nil, "missing_current_track"
+    end
+    local idx = clamp_int(read_value(tracks.currentTrack.Index, 0), 0, 255)
+    local resolved = resolve_track(self.mpc, idx)
+    local source = type(resolved) == "table" and resolved or tracks.currentTrack
+    local track_type = read_string_field(source, { "Type" }, 32)
+    if string.find(string.lower(track_type), "drum", 1, true) == nil then
+        return nil, "not_drum_track"
+    end
+
+    local surface = self.mpc.controlSurface
+    if type(surface) ~= "table" or type(surface.pads) ~= "table" then
+        return nil, "missing_pads"
+    end
+
+    local pad_bytes = {}
+    local any_pad = false
+    for pad_idx = 0, mpc_adapter.KEY_LIGHTS_PADS_COUNT - 1 do
+        local pad = surface.pads[pad_idx]
+        local color_val = 0
+        if type(pad) == "table" then
+            any_pad = true
+            color_val = read_number_field(pad, { "Colour", "Color" }, 0)
+        end
+        local r, g, b = decode_rgb24(color_val)
+        pad_bytes[pad_idx + 1] = string_char(r, g, b)
+    end
+    if not any_pad then
+        return nil, "missing_pads"
+    end
+
+    local payload = string_char(
+        mpc_adapter.KEY_LIGHTS_DRUM_FIRST_NOTE,
+        mpc_adapter.KEY_LIGHTS_MODE_DRUM,
+        mpc_adapter.KEY_LIGHTS_PADS_COUNT
+    ) .. table.concat(pad_bytes)
+    return payload, nil
+end
+
+local function poll_clip_deltas(self)
+    if type(self.clip_aperture) ~= "table"
+        or type(self.clip_aperture.clipProperties) ~= "table"
+    then
+        return 0
+    end
+    local sent_count = 0
+    for col = 0, mpc_adapter.CLIP_COLS_MAX - 1 do
+        for row = 0, mpc_adapter.CLIP_ROWS_MAX - 1 do
+            local key = col * mpc_adapter.CLIP_ROWS_MAX + row
+            local payload = self:build_clip_payload(col, row)
+            if payload ~= nil and payload ~= self.last_clip_payloads[key] then
+                if self.transport:send(protocol.MSG_STATE_CLIP, payload) then
+                    self.last_clip_payloads[key] = payload
+                    sent_count = sent_count + 1
+                end
+            end
+        end
+    end
+    return sent_count
+end
+
 function mpc_adapter:poll_state_deltas()
     local sent_count = 0
     sent_count = sent_count + poll_single_delta(
@@ -800,6 +1194,10 @@ function mpc_adapter:poll_state_deltas()
     sent_count = sent_count + poll_single_delta(
         self, protocol.MSG_STATE_TRACK, self:build_track_payload(),
         "last_track_payload"
+    )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_TRACK_META, self:build_track_meta_payload(),
+        "last_track_meta_payload"
     )
     sent_count = sent_count + poll_single_delta(
         self, protocol.MSG_STATE_MIXER, self:build_mixer_payload(self.mixer_first_track),
@@ -822,6 +1220,11 @@ function mpc_adapter:poll_state_deltas()
         self, protocol.MSG_STATE_SEQUENCE, self:build_sequence_payload(),
         "last_sequence_payload"
     )
+    sent_count = sent_count + poll_clip_deltas(self)
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_KEY_LIGHTS, self:build_key_lights_payload(),
+        "last_key_lights_payload"
+    )
     return sent_count
 end
 
@@ -840,6 +1243,14 @@ function mpc_adapter:handle_message(msg_type, payload_bytes)
         return dispatch_track_param(self.mpc, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_ROTATE_QLINK then
         return dispatch_rotate_qlink(self.mpc, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_SELECT_TRACK then
+        return dispatch_select_track(self.mpc, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_STRIP_ACTION then
+        return dispatch_strip_action(self, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_WINDOW_ACTION then
+        return dispatch_window_action(self.mpc, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_EFFECTS_RPC then
+        return dispatch_effects_rpc(self, payload_bytes)
     elseif msg_type == protocol.MSG_SETUP_OPTION_SET then
         return dispatch_setup_option_set(self.options, payload_bytes)
     elseif msg_type == protocol.MSG_SETUP_OPTIONS_SYNC then

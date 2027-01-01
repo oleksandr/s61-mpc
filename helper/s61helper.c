@@ -75,6 +75,7 @@ typedef struct {
     char options_path[APP_OPTIONS_PATH_BYTES_MAX];
     bool options_path_valid;
     bool log_file_owned;
+    bool usb_first_report_logged;
 } s61_host_t;
 
 static s61_host_t g_host;
@@ -174,6 +175,7 @@ static int s61_ops_usb_open(void *ctx, char *path_out, size_t path_cap, uint8_t 
         return -1;
     }
     host->usb_last_errno = 0;
+    host->usb_first_report_logged = false;
     const char *model = (keyboard_model != NULL) ? keyboard_model->name : "S61";
     *key_count_out = (keyboard_model != NULL && keyboard_model->keys == APP_KEY_COUNT_S49)
         ? APP_KEY_COUNT_S49
@@ -185,7 +187,9 @@ static int s61_ops_usb_open(void *ctx, char *path_out, size_t path_cap, uint8_t 
 
 static void s61_ops_usb_close(void *ctx, int usb_fd)
 {
-    (void)ctx;
+    s61_host_t *host = (s61_host_t *)ctx;
+    s61_assert(host != NULL);
+    host->usb_first_report_logged = false;
     g_usb_taken_active = 0;
     g_usb_fd_active = -1;
     keyboard_close(usb_fd);
@@ -204,9 +208,16 @@ static int64_t s61_ops_usb_read(
     size_t cap,
     bool *would_block_out)
 {
-    (void)ctx;
+    s61_host_t *host = (s61_host_t *)ctx;
+    s61_assert(host != NULL);
+    s61_assert(bytes != NULL);
+    s61_assert(would_block_out != NULL);
     ssize_t n = keyboard_read(usb_fd, bytes, cap);
     *would_block_out = (n < 0 && (errno == EAGAIN || errno == EINTR));
+    if (n > 0 && !host->usb_first_report_logged) {
+        host->usb_first_report_logged = true;
+        logf_("first report: %u bytes, id=0x%02x", (unsigned)n, (unsigned)bytes[0]);
+    }
     return (int64_t)n;
 }
 
@@ -575,7 +586,8 @@ static void s61_resolve_sidecar_paths(s61_host_t *host)
     app_options_status_t st =
         app_options_load_file(&host->daemon.controller.options, host->options_path);
     if (st == APP_OPTIONS_ERR_CORRUPT || st == APP_OPTIONS_ERR_RANGE) {
-        logf_("options.txt invalid, using defaults");
+        logf_("options.txt legacy or invalid, using defaults");
+        host->daemon.controller.options.is_dirty = false;
     }
 }
 

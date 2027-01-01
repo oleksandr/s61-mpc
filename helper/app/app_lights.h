@@ -90,6 +90,11 @@ void app_lights_set_note_color(
     uint8_t midi_note,
     uint8_t color_value);
 
+void app_lights_set_key(
+    app_lights_t *lights,
+    uint8_t key_index,
+    uint8_t color_value);
+
 void app_lights_set_note_held(app_lights_t *lights, uint8_t midi_note, bool is_held);
 
 void app_lights_set_base_note(app_lights_t *lights, uint8_t base_midi_note);

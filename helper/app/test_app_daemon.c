@@ -417,6 +417,61 @@ static void test_bounded_drain_under_queue_flood(void)
     s61_assert(daemon.rx_messages_handled == TRANSPORT_QUEUE_COUNT_MAX);
 }
 
+static void test_hid_global_buttons_and_strip_cmd(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    static const uint8_t flag_bits[9] = {
+        APP_DAEMON_FLAG_BIT_ARP, APP_DAEMON_FLAG_BIT_QUANTIZE, APP_DAEMON_FLAG_BIT_AUTO,
+        APP_DAEMON_FLAG_BIT_SCALE, APP_DAEMON_FLAG_BIT_TEMPO, APP_DAEMON_FLAG_BIT_CLEAR,
+        APP_DAEMON_FLAG_BIT_BROWSER, APP_DAEMON_FLAG_BIT_MIDI, APP_DAEMON_FLAG_BIT_FIXED_VEL
+    };
+    static const uint8_t mpc_ids[9] = {
+        LAYOUT_MPC_BUTTON_ARP, LAYOUT_MPC_BUTTON_QUANTIZE, LAYOUT_MPC_BUTTON_AUTO,
+        LAYOUT_MPC_BUTTON_SCALE, LAYOUT_MPC_BUTTON_TEMPO, LAYOUT_MPC_BUTTON_ERASE,
+        LAYOUT_MPC_BUTTON_BROWSER, LAYOUT_MPC_BUTTON_MIDI, LAYOUT_MPC_BUTTON_FIXED_VEL
+    };
+
+    uint8_t rep[32];
+    transport_message_t rx;
+    for (uint8_t i = 0u; i < 9u; i++) {
+        test_make_controls_report(rep, NULL, 0u, 36u);
+        test_set_flag_bit(rep, flag_bits[i]);
+        s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+        s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+        s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+        s61_assert(rx.payload_bytes[0] == mpc_ids[i]);
+        s61_assert(rx.payload_bytes[1] == 1u);
+
+        test_make_controls_report(rep, NULL, 0u, 36u);
+        s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+        s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+        s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+        s61_assert(rx.payload_bytes[0] == mpc_ids[i]);
+        s61_assert(rx.payload_bytes[1] == 0u);
+    }
+
+    /* Touch strip emits MSG_CMD_STRIP_ACTION (FADER, then OFF on release). */
+    uint8_t strip[10];
+    test_make_strip_report(strip, 512u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_STRIP_ACTION);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_MODE_OFFSET] == LAYOUT_STRIP_MODE_FADER);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_PRESSED_OFFSET] == 1u);
+
+    test_make_strip_report(strip, 0u);
+    s61_assert(app_daemon_on_hid_report(&daemon, strip, sizeof(strip)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_STRIP_ACTION);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_MODE_OFFSET] == LAYOUT_STRIP_MODE_OFF);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_STRIP_ACTION_PRESSED_OFFSET] == 0u);
+}
+
 int main(void)
 {
     test_hid_buttons_and_malformed();
@@ -425,6 +480,7 @@ int main(void)
     test_hid_touch_strip_and_leds();
     test_incoming_state_and_usb_reconnect();
     test_bounded_drain_under_queue_flood();
-    (void)printf("PASS  test_app_daemon (all 6 suites)\n");
+    test_hid_global_buttons_and_strip_cmd();
+    (void)printf("PASS  test_app_daemon (all 7 suites)\n");
     return 0;
 }

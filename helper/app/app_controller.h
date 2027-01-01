@@ -20,6 +20,8 @@ enum {
     APP_SEND_COUNT_MAX = 4u,
     APP_TRACK_INDEX_MAX = 127u,
     APP_TRACK_NAME_BYTES_MAX = 32u,
+    APP_TRACK_META_TEXT_BYTES_MAX = LAYOUT_STATE_TRACK_META_PSTRING_BYTES_MAX,
+    APP_CLIP_NAME_BYTES_MAX = LAYOUT_STATE_CLIP_TEXT_BYTES_MAX,
     APP_QLINK_NAME_BYTES_MAX = 32u,
     APP_PARAM_VALUE_MAX = 127u,
     APP_MONITOR_MODE_MAX = 3u,
@@ -49,6 +51,16 @@ enum {
     APP_MPC_BTN_REDO = LAYOUT_MPC_BUTTON_REDO,
     APP_MPC_BTN_LOOP = LAYOUT_MPC_BUTTON_LOOP,
     APP_MPC_BTN_METRONOME = LAYOUT_MPC_BUTTON_METRONOME,
+    APP_MPC_BTN_QUANTIZE = LAYOUT_MPC_BUTTON_QUANTIZE,
+    APP_MPC_BTN_AUTO = LAYOUT_MPC_BUTTON_AUTO,
+    APP_MPC_BTN_TEMPO = LAYOUT_MPC_BUTTON_TEMPO,
+    APP_MPC_BTN_SCALE = LAYOUT_MPC_BUTTON_SCALE,
+    APP_MPC_BTN_ARP = LAYOUT_MPC_BUTTON_ARP,
+    APP_MPC_BTN_FIXED_VEL = LAYOUT_MPC_BUTTON_FIXED_VEL,
+    APP_MPC_BTN_BROWSER = LAYOUT_MPC_BUTTON_BROWSER,
+    APP_MPC_BTN_ERASE = LAYOUT_MPC_BUTTON_ERASE,
+    APP_MPC_BTN_INSTANCE = LAYOUT_MPC_BUTTON_INSTANCE,
+    APP_MPC_BTN_MIDI = LAYOUT_MPC_BUTTON_MIDI,
 
     /* Track parameter IDs (MSG_CMD_TRACK_PARAM byte 1). */
     APP_TRACK_PARAM_VOLUME = LAYOUT_TRACK_PARAM_VOLUME,
@@ -123,7 +135,17 @@ typedef enum {
     APP_BTN_F6 = 21u,
     APP_BTN_F7 = 22u,
     APP_BTN_F8 = 23u,
-    APP_BTN_COUNT = 24u
+    APP_BTN_QUANTIZE = 24u,
+    APP_BTN_AUTO = 25u,
+    APP_BTN_TEMPO = 26u,
+    APP_BTN_SCALE = 27u,
+    APP_BTN_ARP = 28u,
+    APP_BTN_FIXED_VEL = 29u,
+    APP_BTN_BROWSER = 30u,
+    APP_BTN_CLEAR = 31u,
+    APP_BTN_INSTANCE = 32u,
+    APP_BTN_MIDI = 33u,
+    APP_BTN_COUNT = 34u
 } app_button_id_t;
 
 /* Button LED indices in app_lights_t (indices 0..43). */
@@ -144,13 +166,24 @@ enum {
 
 typedef struct {
     bool is_used;
+    bool has_color;
     uint8_t flags;
     uint8_t volume_u8;
     uint8_t pan_u8;
     uint8_t monitor_u8;
     uint8_t send_u8[APP_SEND_COUNT_MAX];
+    uint8_t color_rgb[3];
     char name[APP_TRACK_NAME_BYTES_MAX + 1u];
+    char track_type[APP_TRACK_META_TEXT_BYTES_MAX + 1u];
+    char preset_name[APP_TRACK_META_TEXT_BYTES_MAX + 1u];
 } app_track_slot_t;
+
+typedef struct {
+    bool is_used;
+    uint8_t state_char;
+    uint8_t color_rgb[3];
+    char name[APP_CLIP_NAME_BYTES_MAX + 1u];
+} app_clip_slot_t;
 
 typedef struct {
     bool is_used;
@@ -182,7 +215,13 @@ typedef struct {
     uint8_t beat_number;
     uint16_t tick_number;
 
+    bool current_track_has_color;
+    uint8_t current_track_color_rgb[3];
+    char current_track_type[APP_TRACK_META_TEXT_BYTES_MAX + 1u];
+    char current_track_preset[APP_TRACK_META_TEXT_BYTES_MAX + 1u];
+
     app_track_slot_t track_bank[APP_BANK_TRACK_COUNT];
+    app_clip_slot_t clips[APP_CLIP_ROW_COUNT][APP_BANK_TRACK_COUNT];
     app_qlink_slot_t qlinks[APP_QLINK_COUNT_MAX];
 
     app_options_t options;
@@ -219,6 +258,17 @@ app_controller_status_t app_controller_on_encoder(
     app_controller_t *controller,
     int8_t delta,
     bool pushed,
+    transport_t *transport);
+
+app_controller_status_t app_controller_on_strip(
+    app_controller_t *controller,
+    uint8_t value,
+    bool touched,
+    transport_t *transport);
+
+app_controller_status_t app_controller_select_track(
+    app_controller_t *controller,
+    uint8_t track_index,
     transport_t *transport);
 
 void app_controller_render_slots(
