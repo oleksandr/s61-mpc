@@ -1,4 +1,12 @@
 build/
 dist/
+fx/
 options.txt
+samples.txt
+.ruff_cache/
 __pycache__/
+*.pyc
+*.pyo
+*.gcda
+*.gcno
+*.gcov
