@@ -654,6 +654,42 @@ local function dispatch_strip_action(self, payload_bytes)
     return false
 end
 
+local function finish_project_open(mpc_api)
+    local engine_mode = mpc_api.engineMode
+    if type(engine_mode) ~= "table" then
+        return
+    end
+    local popup = read_value(engine_mode.CurrentPopup, "")
+    local ui = mpc_api.ui
+    if popup == "New Project"
+        and type(ui) == "table"
+        and type(ui.popups) == "table"
+        and type(ui.popups.CloseCurrentPopup) == "function"
+    then
+        pcall(ui.popups.CloseCurrentPopup)
+    end
+    if type(engine_mode.RequestModeChange) == "function" then
+        pcall(engine_mode.RequestModeChange, "Main Mode")
+    elseif type(engine_mode.CurrentMode) == "table" then
+        engine_mode.CurrentMode.value = "Main Mode"
+    end
+end
+
+local function resolve_project_path(project_index)
+    if type(project_index) ~= "number" or project_index < 1 then
+        return nil
+    end
+    local ok, projects = pcall(dofile, "/tmp/s61fx/projects.lua")
+    if not ok or type(projects) ~= "table" then
+        return nil
+    end
+    local entry = projects[project_index]
+    if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+        return entry[2]
+    end
+    return nil
+end
+
 local function dispatch_window_action(mpc_api, payload_bytes)
     if #payload_bytes < layouts.CMD_WINDOW_ACTION.header_bytes then
         return false
@@ -664,23 +700,32 @@ local function dispatch_window_action(mpc_api, payload_bytes)
         return false
     end
     local engine_mode = mpc_api.engineMode
-    if type(engine_mode) ~= "table" or type(engine_mode.CurrentMode) ~= "table" then
+    if type(engine_mode) ~= "table" then
         return false
     end
-    engine_mode.CurrentMode.value = mode_name
-    return true
+    if type(engine_mode.RequestModeChange) == "function" then
+        pcall(engine_mode.RequestModeChange, mode_name)
+        return true
+    end
+    if type(engine_mode.CurrentMode) == "table" then
+        engine_mode.CurrentMode.value = mode_name
+        return true
+    end
+    return false
 end
 
 local function dispatch_project_rpc(mpc_api, op, arg_a)
     local project = mpc_api.project
     if op == 1 then
         if type(project) == "table" and type(project.New) == "function" then
-            pcall(project.New)
+            pcall(project.New, true)
+            finish_project_open(mpc_api)
             return true
         end
         local ui = mpc_api.ui
         if type(ui) == "table" and type(ui.OpenEmptyProject) == "function" then
             pcall(ui.OpenEmptyProject)
+            finish_project_open(mpc_api)
             return true
         end
         local surface = mpc_api.controlSurface
@@ -693,8 +738,17 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
             end
         end
     elseif op == 2 then
+        if type(project) == "table" and type(project.Load) == "function" then
+            local path = resolve_project_path(arg_a)
+            if path ~= nil then
+                pcall(project.Load, path)
+                finish_project_open(mpc_api)
+                return true
+            end
+        end
         if type(project) == "table" and type(project.Open) == "function" then
             pcall(project.Open, arg_a)
+            finish_project_open(mpc_api)
             return true
         end
     elseif op == 3 then
