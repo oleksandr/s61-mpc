@@ -107,8 +107,9 @@ local chunk, load_err = loadfile(arg[1])
 assert(chunk ~= nil, "loadfile failed: " .. tostring(load_err))
 local bundle = chunk()
 assert(type(bundle) == "table", "bundle must return a table")
-assert(type(setup) == "table" and type(setup.version) == "string" and #setup.version > 0,
-    "missing setup.version")
+local ctrl = kompleteKontrolS61Controls
+assert(type(ctrl) == "table" and type(ctrl.version) == "string" and #ctrl.version > 0,
+    "missing kompleteKontrolS61Controls.version")
 assert(type(bundle.protocol) == "table", "missing bundle.protocol")
 assert(type(bundle.layouts) == "table", "missing bundle.layouts")
 assert(type(bundle.transport_midi) == "table", "missing bundle.transport_midi")
@@ -117,35 +118,34 @@ assert(require("protocol") == bundle.protocol, "preload protocol mismatch")
 assert(require("layouts") == bundle.layouts, "preload layouts mismatch")
 assert(require("transport_midi") == bundle.transport_midi, "preload transport_midi mismatch")
 assert(require("mpc_adapter") == bundle.mpc_adapter, "preload mpc_adapter mismatch")
-assert(type(OnLoad) == "function" and type(kompleteKontrolS61Controls.OnLoad) == "function",
-    "missing OnLoad hook")
+assert(type(ctrl.OnLoad) == "function", "missing OnLoad hook")
 
-local ok_load, load_hook_err = OnLoad()
+local ok_load, load_hook_err = ctrl.OnLoad()
 assert(ok_load and load_hook_err == nil, "OnLoad failed: " .. tostring(load_hook_err))
 assert(timer_started_ms == 40, "expected 40 ms timer start")
 assert(#sent_sysex == 1 and sent_sysex[1].port == 0, "expected MSG_HELLO on port 0")
 
-local first_sent = HandleTimer()
+local first_sent = ctrl.HandleTimer()
 assert(first_sent == 2 and #sent_sysex == 3, "expected transport + track delta on first tick")
-local idle_throttled = HandleTimer()
+local idle_throttled = ctrl.HandleTimer()
 assert(idle_throttled == 0 and #sent_sysex == 3, "expected idle throttling before helper_seen")
 
 -- Send a CC-framed MSG_PING (empty payload) to wake helper_seen and verify CC downlink.
-assert(HandleMIDICC(0, bundle.protocol.CC_FRAME_START, bundle.protocol.MSG_PING))
+assert(ctrl.HandleMIDICC(0, bundle.protocol.CC_FRAME_START, bundle.protocol.MSG_PING))
 local ping_csum = bundle.protocol.cc_checksum(bundle.protocol.MSG_PING, "")
-assert(HandleMIDICC(0, bundle.protocol.CC_FRAME_END, ping_csum))
+assert(ctrl.HandleMIDICC(0, bundle.protocol.CC_FRAME_END, ping_csum))
 assert(#sent_sysex == 4, "expected MSG_PONG for CC-framed ping")
 
 mpc.sequencer.Playing.value = true
-local third_sent = HandleTimer()
+local third_sent = ctrl.HandleTimer()
 assert(third_sent == 1 and #sent_sysex == 5, "expected transport delta when Playing changed")
 
 local ping_frame, enc_err = bundle.protocol.sysex_encode(bundle.protocol.MSG_PING, "s61")
 assert(enc_err == nil and type(ping_frame) == "string", "sysex_encode failed")
 local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
-assert(HandleMIDISysex(0, stripped_ping), "HandleMIDISysex stripped failed")
+assert(ctrl.HandleMIDISysex(0, stripped_ping), "HandleMIDISysex stripped failed")
 assert(#sent_sysex == 6, "expected MSG_PONG for stripped ping")
-assert(HandleMIDISysex(0, ping_frame), "HandleMIDISysex framed failed")
+assert(ctrl.HandleMIDISysex(0, ping_frame), "HandleMIDISysex framed failed")
 assert(#sent_sysex == 7, "expected MSG_PONG for framed ping")
 
 local pong_raw = string.char(bundle.protocol.SYSEX_START)
@@ -155,7 +155,7 @@ local dec_type, dec_payload, dec_err = bundle.protocol.sysex_decode(pong_raw)
 assert(dec_err == nil and dec_type == bundle.protocol.MSG_PONG and dec_payload == "s61",
     "decoded MSG_PONG mismatch")
 
-OnUnload()
+ctrl.OnUnload()
 assert(timer_stopped == true, "expected timer.Stop on OnUnload")
 print("BUNDLE_LUA_CHECK_OK")
 """.strip()
@@ -316,8 +316,7 @@ def bundle_lua_modules(
     parts: list[str] = [
         "-- Auto-generated self-contained Lua 5.4 bundle for s61-mpc.\n",
         "-- Do not edit manually; regenerate via tools/bundle_lua.py.\n\n",
-        "setup = setup or {}\n",
-        f'setup.version = "{version}"\n\n',
+        f'local BUNDLE_VERSION = "{version}"\n\n',
     ]
     seen_names: set[str] = set()
     require_lines: list[str] = []
@@ -334,7 +333,7 @@ def bundle_lua_modules(
     parts.append("\n".join(require_lines))
     parts.append("\n")
     if "mpc_adapter" in seen_names:
-        parts.append("\nmpc_adapter.attach_mpc_hooks(_G, setup.version)\n")
+        parts.append("\nmpc_adapter.attach_mpc_hooks(_G, BUNDLE_VERSION)\n")
     parts.append("\nreturn {\n")
     parts.append("\n".join(return_lines))
     parts.append("\n}\n")

@@ -1,8 +1,7 @@
 -- Auto-generated self-contained Lua 5.4 bundle for s61-mpc.
 -- Do not edit manually; regenerate via tools/bundle_lua.py.
 
-setup = setup or {}
-setup.version = "0.9.3"
+local BUNDLE_VERSION = "0.9.3"
 
 -- BEGIN MODULE: protocol
 package.preload["protocol"] = function(...)
@@ -1154,9 +1153,7 @@ local function read_track_flags(track)
     if read_value(safe_field(track, "Solo"), false) then
         flags = flags | mpc_adapter.TRACK_FLAG_SOLO
     end
-    if read_value(safe_field(track, "RecArm"), false)
-        or read_value(safe_field(track, "Armed"), false)
-    then
+    if read_value(safe_field(track, "RecArm"), false) then
         flags = flags | mpc_adapter.TRACK_FLAG_ARMED
     end
     return flags
@@ -1284,16 +1281,8 @@ local function dispatch_count_in(mpc_api, surface, is_pressed)
             return true
         end
     end
-    local count_in = safe_field(seq, "CountIn")
-    if is_obj(count_in) then
-        count_in.value = not read_value(count_in, false)
-        return true
-    end
     local shift_btn = safe_field(surface, "shift")
     local metro_btn = safe_field(surface, "metronome")
-    if not is_obj(metro_btn) then
-        metro_btn = safe_field(surface, "metro")
-    end
     local sh_h = safe_field(shift_btn, "Hold")
     local sh_r = safe_field(shift_btn, "Release")
     local mt_h = safe_field(metro_btn, "Hold")
@@ -1342,11 +1331,6 @@ local function toggle_engine_mode(mpc_api, target_mode)
     local req_fn = safe_field(engine_mode, "RequestModeChange")
     if is_callable(req_fn) then
         pcall(req_fn, next_mode)
-        return true
-    end
-    local cur_node = safe_field(engine_mode, "CurrentMode")
-    if is_obj(cur_node) then
-        cur_node.value = next_mode
         return true
     end
     return false
@@ -1479,9 +1463,9 @@ local function dispatch_press_button(self, payload_bytes)
         seq.Play()
         return true
     elseif button_id == mpc_adapter.BTN_PLAY_START
-        and is_callable(safe_field(seq, "PlayFromStart"))
+        and is_callable(safe_field(seq, "PlayStart"))
     then
-        pcall(seq.PlayFromStart)
+        pcall(seq.PlayStart)
         return true
     elseif button_id == mpc_adapter.BTN_STOP and is_callable(safe_field(seq, "Stop")) then
         seq.Stop()
@@ -1572,13 +1556,6 @@ local function dispatch_track_monitor(mpc_api, track_index, track, value_u8)
     local tname, has_name = read_string_field(track, { "Name" }, 128)
     if is_callable(set_mon) and has_name and #tname > 0 then
         pcall(set_mon, tname, mode)
-        return true
-    end
-    if is_obj(safe_field(track, "MonitorMode")) then
-        track.MonitorMode.value = mode
-        return true
-    elseif is_obj(safe_field(track, "Monitor")) then
-        track.Monitor.value = mode
         return true
     end
     return false
@@ -1826,8 +1803,6 @@ local function finish_project_open(mpc_api)
     local req_fn = safe_field(engine_mode, "RequestModeChange")
     if is_callable(req_fn) then
         pcall(req_fn, "Main Mode")
-    elseif is_obj(safe_field(engine_mode, "CurrentMode")) then
-        engine_mode.CurrentMode.value = "Main Mode"
     end
 end
 
@@ -1883,11 +1858,6 @@ local function dispatch_window_action(mpc_api, payload_bytes)
     local req_fn = safe_field(engine_mode, "RequestModeChange")
     if is_callable(req_fn) then
         pcall(req_fn, mode_name)
-        return true
-    end
-    local cur_mode = safe_field(engine_mode, "CurrentMode")
-    if is_obj(cur_mode) then
-        cur_mode.value = mode_name
         return true
     end
     return false
@@ -1950,22 +1920,6 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
             finish_project_open(mpc_api)
             return true
         end
-        local ui = safe_field(mpc_api, "ui")
-        local open_empty = safe_field(ui, "OpenEmptyProject")
-        if is_callable(open_empty) then
-            pcall(open_empty)
-            finish_project_open(mpc_api)
-            return true
-        end
-        local surface = safe_field(mpc_api, "controlSurface")
-        local btn = safe_field(surface, "emptyProject")
-        local hold_fn = safe_field(btn, "Hold")
-        local rel_fn = safe_field(btn, "Release")
-        if is_callable(hold_fn) and is_callable(rel_fn) then
-            pcall(hold_fn)
-            pcall(rel_fn)
-            return true
-        end
     elseif op == mpc_adapter.RPC_OP_OPEN_PROJECT then
         local load_fn = safe_field(project, "Load")
         if is_callable(load_fn) then
@@ -1975,12 +1929,6 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
                 finish_project_open(mpc_api)
                 return true
             end
-        end
-        local open_fn = safe_field(project, "Open")
-        if is_callable(open_fn) then
-            pcall(open_fn, arg_a)
-            finish_project_open(mpc_api)
-            return true
         end
     elseif op == mpc_adapter.RPC_OP_SAVE_VERSION then
         local save_fn = safe_field(project, "Save")
@@ -2034,14 +1982,6 @@ local function execute_effects_rpc(mpc_api, op, arg_a, arg_b)
     local handled = dispatch_project_rpc(mpc_api, op, arg_a)
     if not handled then
         handled = dispatch_fx_rpc(mpc_api, op, arg_a, arg_b)
-    end
-    if not handled then
-        local effects = safe_field(mpc_api, "effects")
-        local dispatch_fn = safe_field(effects, "Dispatch")
-        if is_callable(dispatch_fn) then
-            pcall(dispatch_fn, op, arg_a, arg_b)
-            return true
-        end
     end
     return handled
 end
@@ -3043,6 +2983,26 @@ local function register_cc_mappings(globals)
         pcall(add_cc, 0, protocol.CC_FRAME_DATA)
         pcall(add_cc, 0, protocol.CC_FRAME_END)
     end
+    local set_sysex = safe_field(script_map, "SetHandleSysex")
+    if is_callable(set_sysex) then
+        pcall(set_sysex, true)
+    end
+end
+
+local function unregister_cc_mappings(globals)
+    local ctrl = globals.kompleteKontrolS61Controls
+    local mappings = safe_field(ctrl, "mappings")
+    local script_map = safe_field(mappings, "script")
+    local remove_cc = safe_field(script_map, "RemoveCCToScript")
+    if is_callable(remove_cc) then
+        pcall(remove_cc, 0, protocol.CC_FRAME_START)
+        pcall(remove_cc, 0, protocol.CC_FRAME_DATA)
+        pcall(remove_cc, 0, protocol.CC_FRAME_END)
+    end
+    local set_sysex = safe_field(script_map, "SetHandleSysex")
+    if is_callable(set_sysex) then
+        pcall(set_sysex, false)
+    end
 end
 
 local function configure_aperture(aperture)
@@ -3172,7 +3132,7 @@ local function create_handle_timer(state)
     end
 end
 
-local function bind_lifecycle_hooks(globals, ctrl, hooks)
+local function bind_lifecycle_hooks(ctrl, hooks)
     ctrl.OnLoad = hooks.on_load
     ctrl.OnUnload = hooks.on_unload
     ctrl.HandleMIDISysex = hooks.handle_midi_sysex
@@ -3180,27 +3140,17 @@ local function bind_lifecycle_hooks(globals, ctrl, hooks)
     ctrl.HandleTimer = hooks.handle_timer
     ctrl.HandleMIDINoteOn = noop_midi_handler
     ctrl.HandleMIDINoteOff = noop_midi_handler
-
-    globals.OnLoad = hooks.on_load
-    globals.OnUnload = hooks.on_unload
-    globals.HandleMIDISysex = hooks.handle_midi_sysex
-    globals.HandleMIDICC = hooks.handle_midi_cc
-    globals.HandleTimer = hooks.handle_timer
 end
 
 function mpc_adapter.attach_mpc_hooks(globals, version_str)
     assert(type(globals) == "table", "globals must be a table")
     assert(type(version_str) == "string" and #version_str > 0, "version_str must be non-empty")
 
-    if type(globals.setup) ~= "table" then
-        globals.setup = {}
-    end
-    globals.setup.version = version_str
-
     if type(globals.kompleteKontrolS61Controls) ~= "table" then
         globals.kompleteKontrolS61Controls = {}
     end
     local ctrl = globals.kompleteKontrolS61Controls
+    ctrl.version = version_str
     local state = {
         adapter = nil,
         transport = nil,
@@ -3214,6 +3164,7 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
         on_load = create_on_load_handler(globals, state),
         on_unload = function()
             local _, _, timer, aperture = resolve_mpc_context(globals)
+            unregister_cc_mappings(globals)
             stop_timer_if_present(timer)
             if is_obj(aperture) then
                 local hide_fn = safe_field(aperture, "Hide")
@@ -3233,7 +3184,7 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
         handle_timer = create_handle_timer(state),
     }
 
-    bind_lifecycle_hooks(globals, ctrl, hooks)
+    bind_lifecycle_hooks(ctrl, hooks)
     return state
 end
 
@@ -3246,7 +3197,7 @@ local layouts = require("layouts")
 local transport_midi = require("transport_midi")
 local mpc_adapter = require("mpc_adapter")
 
-mpc_adapter.attach_mpc_hooks(_G, setup.version)
+mpc_adapter.attach_mpc_hooks(_G, BUNDLE_VERSION)
 
 return {
     protocol = protocol,

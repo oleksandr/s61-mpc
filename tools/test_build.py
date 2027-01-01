@@ -16,9 +16,8 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import bundle_lua  # noqa: E402
-
 import build  # noqa: E402
+import bundle_lua  # noqa: E402
 
 
 class TestVersionParsing(unittest.TestCase):
@@ -49,7 +48,7 @@ class TestVersionParsing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lua = Path(tmp) / "script.lua"
             lua.write_text(
-                'local x = 1\nsetup.version = "1.2.3"; -- comment\n',
+                'local x = 1\nlocal BUNDLE_VERSION = "1.2.3"\n-- comment\n',
                 encoding="utf-8",
             )
             self.assertEqual(build.parse_lua_version(lua), "1.2.3")
@@ -70,7 +69,7 @@ class TestVersionParsing(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "kompleteKontrolS61Controls.lua").write_text(
-                'setup.version = "0.9.3";\n',
+                'local BUNDLE_VERSION = "0.9.3"\n',
                 encoding="utf-8",
             )
             with self.assertRaises(build.BuildError):
@@ -224,6 +223,7 @@ class TestBuildHelperBinary(unittest.TestCase):
             helper_dir = root / "helper"
             out_dir = root / "out"
             alsa_include_root = root / "alsa_include"
+            obj_temp_dir = root / "obj_temp"
             spec = build.TARGET_SPECS["arm32"]
 
             with mock.patch.object(build, "_run_command", side_effect=fake_run_command):
@@ -234,13 +234,14 @@ class TestBuildHelperBinary(unittest.TestCase):
                     helper_dir=helper_dir,
                     out_dir=out_dir,
                     alsa_include_root=alsa_include_root,
+                    obj_temp_dir=obj_temp_dir,
                     verbose=False,
                 )
 
             self.assertEqual(len(recorded_argvs), 2)
             screens_cmd, link_cmd = recorded_argvs
             expected_screens_c = str(helper_dir / "screens.c")
-            expected_screens_obj = str(alsa_include_root / f"screens_{spec.name}.o")
+            expected_screens_obj = str(obj_temp_dir / f"screens_{spec.name}.o")
             expected_out = str(out_dir / spec.helper_name)
 
             self.assertIn("-O3", screens_cmd)
@@ -285,6 +286,7 @@ class TestBuildHelperBinary(unittest.TestCase):
                     helper_dir=root / "helper",
                     out_dir=root / "out",
                     alsa_include_root=root / "alsa_include",
+                    obj_temp_dir=root / "obj_temp",
                     verbose=False,
                 )
             self.assertEqual(len(recorded_argvs), 1)

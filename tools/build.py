@@ -46,7 +46,17 @@ HELPER_DIR: Final[Path] = REPO_ROOT / "helper"
 TOOLS_DIR: Final[Path] = REPO_ROOT / "tools"
 EXPORTS_MAP_PATH: Final[Path] = TOOLS_DIR / "exports.map"
 DEFAULT_OUT_DIR: Final[Path] = HELPER_DIR / "out"
-ALSA_INCLUDE_SYSTEM_DIR: Final[Path] = Path("/usr/include/alsa")
+# Vendored so the build never depends on a host /usr/include/alsa: ALSA is
+# Linux-only and Homebrew's alsa-lib formula refuses to install on macOS.
+# See third_party/alsa-include/README.md.
+ALSA_VENDORED_INCLUDE_DIR: Final[Path] = REPO_ROOT / "third_party" / "alsa-include"
+# Real Linux kernel UAPI headers (e.g. linux/usbdevice_fs.h) bundled inside
+# zig's own sysroot, reused for native host test/coverage builds so those
+# don't need a Linux host either. Picked from zig's aarch64-linux-gnu tree
+# since that matches the Gen 2 MPC target; only type/macro definitions in
+# dead code behind test mocks ever touch this, so the exact arch doesn't
+# change test behavior.
+ZIG_ENV_LIB_DIR_RE: Final[re.Pattern[str]] = re.compile(r'\.lib_dir\s*=\s*"([^"]+)"')
 
 COMMAND_TIMEOUT_SECONDS: Final[int] = 120
 TEST_TIMEOUT_SECONDS: Final[int] = 180
@@ -122,7 +132,7 @@ VERSION_HEADER_RE: Final[re.Pattern[str]] = re.compile(
     re.MULTILINE,
 )
 LUA_VERSION_RE: Final[re.Pattern[str]] = re.compile(
-    r'^setup\.version\s*=\s*"([^"]+)"',
+    r'^local BUNDLE_VERSION\s*=\s*"([^"]+)"',
     re.MULTILINE,
 )
 GLIBC_SYM_RE: Final[re.Pattern[str]] = re.compile(r"GLIBC_([0-9]+(?:\.[0-9]+)+)")
@@ -560,7 +570,7 @@ def parse_version_header(header_path: Path) -> str:
 
 
 def parse_lua_version(lua_path: Path) -> str:
-    """Extract setup.version string from kompleteKontrolS61Controls.lua."""
+    """Extract the BUNDLE_VERSION string from kompleteKontrolS61Controls.lua."""
     invariant(isinstance(lua_path, Path), "lua_path must be a Path")
     try:
         size_bytes = lua_path.stat().st_size
@@ -574,10 +584,10 @@ def parse_lua_version(lua_path: Path) -> str:
         raise BuildError(f"cannot read Lua script {lua_path}: {exc}") from exc
     match = LUA_VERSION_RE.search(content)
     if match is None:
-        raise BuildError(f"setup.version assignment not found in {lua_path}")
+        raise BuildError(f"BUNDLE_VERSION assignment not found in {lua_path}")
     version_text = match.group(1).strip()
     if not version_text:
-        raise BuildError(f"setup.version is empty in {lua_path}")
+        raise BuildError(f"BUNDLE_VERSION is empty in {lua_path}")
     return version_text
 
 
@@ -793,9 +803,9 @@ def build_targets(*, config: BuildConfig, repo_root: Path) -> None:
     zig_argv = _resolve_zig_argv(config.zig_path) if config.toolchain == "zig" else None
     config.out_dir.mkdir(parents=True, exist_ok=True)
 
+    alsa_include_root = _vendored_alsa_include_dir()
     with tempfile.TemporaryDirectory(prefix="s61-build-") as temp_name:
         temp_dir = Path(temp_name)
-        alsa_include_root = _prepare_alsa_include_dir(temp_dir)
         for target_name in targets:
             spec = TARGET_SPECS[target_name]
             _build_single_target(
@@ -804,6 +814,7 @@ def build_targets(*, config: BuildConfig, repo_root: Path) -> None:
                 repo_root=repo_root,
                 exports_map=exports_map,
                 alsa_include_root=alsa_include_root,
+                obj_temp_dir=temp_dir,
                 zig_argv=zig_argv,
             )
 
@@ -835,6 +846,9 @@ def run_tiger_tests(*, repo_root: Path, verbose: bool) -> None:
     invariant(isinstance(repo_root, Path), "repo_root must be a Path")
     host_cc = _resolve_host_cc()
     helper_dir = repo_root / "helper"
+    alsa_include_root = _vendored_alsa_include_dir()
+    zig_argv = _resolve_zig_argv(None)
+    extra_isystem_dirs = [alsa_include_root, *_linux_uapi_include_dirs(zig_argv)]
 
     with tempfile.TemporaryDirectory(prefix="s61-tiger-tests-") as temp_name:
         temp_dir = Path(temp_name)
@@ -852,6 +866,7 @@ def run_tiger_tests(*, repo_root: Path, verbose: bool) -> None:
                 helper_dir=helper_dir,
                 screens_obj=screens_obj,
                 temp_dir=temp_dir,
+                extra_isystem_dirs=extra_isystem_dirs,
                 verbose=verbose,
             )
 
@@ -934,6 +949,7 @@ def _run_single_tiger_c_test(
     helper_dir: Path,
     screens_obj: Path,
     temp_dir: Path,
+    extra_isystem_dirs: Sequence[Path],
     verbose: bool,
 ) -> None:
     """Compile under strict C11+ASan+UBSan flags and execute one C test binary."""
@@ -953,11 +969,13 @@ def _run_single_tiger_c_test(
         source_paths.append(str(screens_obj))
 
     bin_path = temp_dir / spec.name
+    isystem_flags = [flag for d in extra_isystem_dirs for flag in ("-isystem", str(d))]
     compile_cmd = [
         host_cc,
         *TIGER_C_FLAGS,
         *spec.extra_cflags,
         f"-I{helper_dir}",
+        *isystem_flags,
         *source_paths,
         *spec.link_flags,
         "-o",
@@ -1073,16 +1091,49 @@ def _zig_argv_from_path(path_text: str) -> list[str]:
     return [path_text]
 
 
-def _prepare_alsa_include_dir(temp_dir: Path) -> Path:
-    """Copy system ALSA headers into an isolated include directory for cross-builds."""
-    if not (ALSA_INCLUDE_SYSTEM_DIR / "asoundlib.h").is_file():
+def _vendored_alsa_include_dir() -> Path:
+    """Return the repo's vendored ALSA include root (see third_party/alsa-include)."""
+    if not (ALSA_VENDORED_INCLUDE_DIR / "alsa" / "asoundlib.h").is_file():
         raise BuildError(
-            f"ALSA headers not found in {ALSA_INCLUDE_SYSTEM_DIR}. "
-            "Install libasound2-dev (Debian/Ubuntu) or alsa-lib (Arch)."
+            f"vendored ALSA headers not found in {ALSA_VENDORED_INCLUDE_DIR}. "
+            "See third_party/alsa-include/README.md."
         )
-    include_root = temp_dir / "include"
-    shutil.copytree(ALSA_INCLUDE_SYSTEM_DIR, include_root / "alsa")
-    return include_root
+    return ALSA_VENDORED_INCLUDE_DIR
+
+
+def _resolve_zig_env_lib_dir(zig_argv: list[str]) -> Path:
+    """Ask zig for its own lib dir, which carries its bundled Linux sysroot headers."""
+    result = _run_command(
+        [*zig_argv, "env"],
+        timeout_seconds=COMMAND_TIMEOUT_SECONDS,
+        verbose=False,
+    )
+    if result.returncode != 0:
+        raise BuildError(f"zig env failed:\n{result.output}")
+    match = ZIG_ENV_LIB_DIR_RE.search(result.output)
+    if match is None:
+        raise BuildError(f"could not find lib_dir in `zig env` output:\n{result.output}")
+    return Path(match.group(1))
+
+
+def _linux_uapi_include_dirs(zig_argv: list[str]) -> list[Path]:
+    """Return zig's bundled Linux kernel UAPI header dirs for native host compiles.
+
+    Lets helper/usb.c (and anything else that includes linux/*.h) compile on
+    any host, not just Linux, without vendoring a second header tree: zig is
+    already a required mise-managed tool, and its sysroot ships the real
+    kernel headers. Production cross-builds never need this, zig applies its
+    own sysroot automatically for -target builds.
+    """
+    lib_dir = _resolve_zig_env_lib_dir(zig_argv)
+    dirs = [
+        lib_dir / "libc" / "include" / "aarch64-linux-gnu",
+        lib_dir / "libc" / "include" / "any-linux-any",
+    ]
+    for include_dir in dirs:
+        if not include_dir.is_dir():
+            raise BuildError(f"expected zig-bundled header dir missing: {include_dir}")
+    return dirs
 
 
 def _compiler_prefix(*, spec: TargetSpec, toolchain: str, zig_argv: list[str] | None) -> list[str]:
@@ -1109,6 +1160,7 @@ def _build_single_target(
     repo_root: Path,
     exports_map: Path,
     alsa_include_root: Path,
+    obj_temp_dir: Path,
     zig_argv: list[str] | None,
 ) -> None:
     """Build s61helper and libs61launch for a single TargetSpec."""
@@ -1134,6 +1186,7 @@ def _build_single_target(
         helper_dir=repo_root / "helper",
         out_dir=config.out_dir,
         alsa_include_root=alsa_include_root,
+        obj_temp_dir=obj_temp_dir,
         verbose=config.verbose,
     )
     _build_launcher_library(
@@ -1155,10 +1208,11 @@ def _build_helper_binary(
     helper_dir: Path,
     out_dir: Path,
     alsa_include_root: Path,
+    obj_temp_dir: Path,
     verbose: bool,
 ) -> None:
     """Compile and link the s61helper executable (screens.c compiled at -O3)."""
-    screens_obj = alsa_include_root / f"screens_{spec.name}.o"
+    screens_obj = obj_temp_dir / f"screens_{spec.name}.o"
     screens_cmd = [
         *compiler_cmd,
         *common_cflags,

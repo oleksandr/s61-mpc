@@ -213,7 +213,7 @@ local mock_track0 = {
     Pan = { value = 0.25 },
     Mute = { value = false },
     Solo = { value = true },
-    Armed = { value = true },
+    RecArm = { value = true },
 }
 local mock_mpc = {
     sequencer = {
@@ -348,43 +348,44 @@ local mock_globals = {
     },
 }
 local hook_state = mpc_adapter.attach_mpc_hooks(mock_globals, "0.9.3")
-assert(mock_globals.setup.version == "0.9.3", "hook setup.version mismatch")
-local ok_not_loaded, err_not_loaded = mock_globals.HandleMIDISysex(0, "abc")
+local mock_ctrl = mock_globals.kompleteKontrolS61Controls
+assert(mock_ctrl.version == "0.9.3", "hook version mismatch")
+local ok_not_loaded, err_not_loaded = mock_ctrl.HandleMIDISysex(0, "abc")
 assert(not ok_not_loaded and err_not_loaded == "not_loaded", "expected not_loaded before OnLoad")
-local ok_cc_nl, err_cc_nl = mock_globals.HandleMIDICC(0, 114, protocol.MSG_PING)
+local ok_cc_nl, err_cc_nl = mock_ctrl.HandleMIDICC(0, 114, protocol.MSG_PING)
 assert(not ok_cc_nl and err_cc_nl == "not_loaded", "expected not_loaded for CC before OnLoad")
 
-local ok_hook_load, err_hook_load = mock_globals.OnLoad()
+local ok_hook_load, err_hook_load = mock_ctrl.OnLoad()
 assert(ok_hook_load and err_hook_load == nil, "hook OnLoad failed")
 assert(hook_timer_ms == 40, "hook timer interval mismatch")
 assert(#hook_sent == 1 and hook_sent[1].port == 0, "hook MSG_HELLO mismatch")
 assert(hook_state.helper_seen == false and hook_state.tick_count == 0, "initial idle state")
 
 -- Tick 0 polls immediately, ticks 1..9 are throttled while helper_seen == false.
-assert(mock_globals.HandleTimer() == 3 and #hook_sent == 4, "hook tick 0 poll mismatch")
+assert(mock_ctrl.HandleTimer() == 3 and #hook_sent == 4, "hook tick 0 poll mismatch")
 mock_track0.Mute.value = false
 for idle_tick = 1, 9 do
-    assert(mock_globals.HandleTimer() == 0, "expected throttled idle tick " .. idle_tick)
+    assert(mock_ctrl.HandleTimer() == 0, "expected throttled idle tick " .. idle_tick)
 end
 assert(#hook_sent == 4, "no frames should be sent during throttled idle ticks")
 -- Tick 10 polls and picks up the pending track+mixer mutation.
-assert(mock_globals.HandleTimer() == 2 and #hook_sent == 6, "hook tick 10 poll mismatch")
+assert(mock_ctrl.HandleTimer() == 2 and #hook_sent == 6, "hook tick 10 poll mismatch")
 
 -- First inbound SysEx sets helper_seen = true and disables 1-in-10 throttling immediately.
 local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
-assert(mock_globals.HandleMIDISysex(stripped_ping), "1-arg stripped HandleMIDISysex failed")
+assert(mock_ctrl.HandleMIDISysex(stripped_ping), "1-arg stripped HandleMIDISysex failed")
 assert(hook_state.helper_seen == true, "expected helper_seen after inbound sysex")
 assert(#hook_sent == 7, "expected pong for 1-arg stripped sysex")
-assert(mock_globals.HandleMIDISysex(0, ping_frame), "2-arg framed HandleMIDISysex failed")
+assert(mock_ctrl.HandleMIDISysex(0, ping_frame), "2-arg framed HandleMIDISysex failed")
 assert(#hook_sent == 8, "expected pong for 2-arg framed sysex")
 
 -- With helper_seen == true, every consecutive tick polls immediately.
 mock_track0.Mute.value = true
-assert(mock_globals.HandleTimer() == 2 and #hook_sent == 10, "expected unthrottled tick 1")
+assert(mock_ctrl.HandleTimer() == 2 and #hook_sent == 10, "expected unthrottled tick 1")
 mock_track0.Mute.value = false
-assert(mock_globals.HandleTimer() == 2 and #hook_sent == 12, "expected unthrottled tick 2")
+assert(mock_ctrl.HandleTimer() == 2 and #hook_sent == 12, "expected unthrottled tick 2")
 
-mock_globals.OnUnload()
+mock_ctrl.OnUnload()
 assert(hook_timer_stopped == true, "hook OnUnload did not stop timer")
 assert(hook_state.helper_seen == false and hook_state.tick_count == 0, "unload reset mismatch")
 """
@@ -549,10 +550,11 @@ local cc_globals = {
     timer = { Start = function() end, Stop = function() end },
 }
 local cc_state = mpc_adapter.attach_mpc_hooks(cc_globals, "0.9.3")
-assert(cc_globals.OnLoad(), "cc_globals OnLoad failed")
-assert(cc_globals.HandleTimer() == 3, "cc_globals tick 0 poll failed")
+local cc_ctrl = cc_globals.kompleteKontrolS61Controls
+assert(cc_ctrl.OnLoad(), "cc_globals OnLoad failed")
+assert(cc_ctrl.HandleTimer() == 3, "cc_globals tick 0 poll failed")
 cc_mock_mpc.sequencer.Playing.value = true
-assert(cc_globals.HandleTimer() == 0, "cc_globals tick 1 should be throttled before helper_seen")
+assert(cc_ctrl.HandleTimer() == 0, "cc_globals tick 1 should be throttled before helper_seen")
 
 local function send_cc_frame(call_fn, msg_type, payload)
     local frame = assert(protocol.sysex_encode(msg_type, payload))
@@ -567,7 +569,7 @@ end
 
 -- 3-arg call shape: HandleMIDICC(channel, cc, value) -> play.Hold()
 send_cc_frame(
-    cc_globals.HandleMIDICC,
+    cc_ctrl.HandleMIDICC,
     protocol.MSG_CMD_PRESS_BUTTON,
     string.char(mpc_adapter.BTN_PLAY, 1)
 )
@@ -575,18 +577,18 @@ assert(cc_state.helper_seen == true, "HandleMIDICC must set helper_seen = true")
 assert(surface_events[1] == "play.Hold", "expected controlSurface.play.Hold()")
 
 -- Immediate unthrottled timer tick right after HandleMIDICC wake-up.
-assert(cc_globals.HandleTimer() == 1, "expected immediate unthrottled poll after HandleMIDICC")
+assert(cc_ctrl.HandleTimer() == 1, "expected immediate unthrottled poll after HandleMIDICC")
 
 -- 4-arg method call shape: ctrl:HandleMIDICC(channel, cc, value) -> play.Release()
 send_cc_frame(
     function(ch, cc, val)
-        return cc_globals.kompleteKontrolS61Controls:HandleMIDICC(ch, cc, val)
+        return cc_ctrl:HandleMIDICC(ch, cc, val)
     end,
     protocol.MSG_CMD_PRESS_BUTTON,
     string.char(mpc_adapter.BTN_PLAY, 0)
 )
 assert(surface_events[2] == "play.Release", "expected controlSurface.play.Release()")
-cc_globals.OnUnload()
+cc_ctrl.OnUnload()
 """
 
 LUA_TEST_TIER2C_BODY: Final[str] = """
@@ -595,7 +597,7 @@ local function read_u16_le(raw, pos)
     return lo + (hi << 8)
 end
 
--- 1. Track param: MONITOR (MonitorMode & Monitor fallback) and SEND_1..4.
+-- 1. Track param: SEND_1..4 (PARAM_MONITOR / SetTrackMonitorState covered in section 7 below).
 local track_a = {
     Index = { value = 0 },
     Name = { value = "Drums" },
@@ -603,8 +605,7 @@ local track_a = {
     Pan = { value = 0.5 },
     Mute = { value = false },
     Solo = { value = false },
-    Armed = { value = true },
-    MonitorMode = { value = 0 },
+    RecArm = { value = true },
     Sends = {
         [1] = { value = 0.0 },
         [2] = { value = 0.0 },
@@ -619,8 +620,7 @@ local track_b = {
     Pan = { value = 0.0 },
     Mute = { value = true },
     Solo = { value = false },
-    Armed = { value = false },
-    Monitor = { value = 0 },
+    RecArm = { value = false },
     Send1 = { value = 0.0 },
     Send2 = { value = 0.0 },
     Send3 = { value = 0.0 },
@@ -633,7 +633,7 @@ local master_0 = {
     Pan = { value = 0.5 },
     Mute = { value = false },
     Solo = { value = true },
-    Armed = { value = false },
+    RecArm = { value = false },
 }
 
 local tier2c_mpc = {
@@ -677,14 +677,10 @@ local t2_out = {}
 local t2_tr = transport.new(function(raw) t2_out[#t2_out + 1] = raw end)
 local t2_adapter = mpc_adapter.new(t2_tr, tier2c_mpc, nil)
 
-assert(t2_adapter:handle_message(
+-- No SetTrackMonitorState on this mock: PARAM_MONITOR must fail closed, not guess a property.
+assert(not t2_adapter:handle_message(
     protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_MONITOR, 9)
-))
-assert(track_a.MonitorMode.value == 3, "MonitorMode clamp failed")
-assert(t2_adapter:handle_message(
-    protocol.MSG_CMD_TRACK_PARAM, string.char(1, mpc_adapter.PARAM_MONITOR, 2)
-))
-assert(track_b.Monitor.value == 2, "Monitor fallback failed")
+), "PARAM_MONITOR must not succeed without SetTrackMonitorState")
 
 for s = 1, 4 do
     local pid = mpc_adapter.PARAM_SEND_1 + (s - 1)
@@ -837,7 +833,7 @@ local m2e_track0 = {
     Pan = { value = 0.5 },
     Mute = { value = false },
     Solo = { value = false },
-    Armed = { value = false },
+    RecArm = { value = false },
     Colour = { value = 0x12ABEF },
     Type = { value = "Drum" },
     PresetName = { value = string.rep("P", 40) },
@@ -849,7 +845,7 @@ local m2e_track1 = {
     Pan = { value = 0.5 },
     Mute = { value = false },
     Solo = { value = false },
-    Armed = { value = false },
+    RecArm = { value = false },
     Colour = { value = 0x334455 },
     Type = { value = "Plugin" },
     Preset = { value = "Juno Pad" },
@@ -860,12 +856,16 @@ local last_time_div = nil
 local last_jump_pulse = nil
 local rpc_calls = {}
 
+local m2e_engine_mode = { CurrentMode = { value = "Main Mode" } }
+m2e_engine_mode.RequestModeChange = function(mode)
+    m2e_engine_mode.CurrentMode.value = mode
+end
 local m2e_mpc = {
     controlSurface = m2e_surface,
-    engineMode = { CurrentMode = { value = "Main Mode" } },
-    effects = {
-        Dispatch = function(op, a, b)
-            rpc_calls[#rpc_calls + 1] = string.format("%d:%d:%d", op, a, b)
+    engineMode = m2e_engine_mode,
+    project = {
+        New = function(default_tracks)
+            rpc_calls[#rpc_calls + 1] = "New:" .. tostring(default_tracks)
         end,
     },
     sequencer = {
@@ -983,7 +983,7 @@ assert(not m2e:handle_message(protocol.MSG_CMD_WINDOW_ACTION, string.char(1, 0, 
 
 -- 5. CMD_EFFECTS_RPC (0x2B): valid op range + malformed.
 assert(m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 2, 3)))
-assert(rpc_calls[1] == "1:2:3", "CMD_EFFECTS_RPC dispatch failed")
+assert(rpc_calls[1] == "New:true", "CMD_EFFECTS_RPC dispatch failed")
 assert(m2e.last_effects_rpc.op == 1 and m2e.last_effects_rpc.arg_b == 3)
 assert(not m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(0, 0, 0)))
 assert(not m2e:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(17, 0, 0)))
@@ -1111,55 +1111,25 @@ assert(ps_nm_err == nil and ps_nm == string.char(0, 0), "absent masterTracks mus
 end)()
 
 ;(function()
--- 2. CMD_EFFECTS_RPC: op 1 (New / OpenEmptyProject / emptyProject.Hold+Release),
---    op 2 (Open), op 3 (Save).
+-- 2. CMD_EFFECTS_RPC: op 1 (New), op 4 (Save); op 3 (SELECT_ITEM) and op 8 have no
+--    documented mpc.* mechanism at all and must fail closed rather than guess one.
 local proj_events = {}
 local proj_tr = transport.new(function() end)
 local proj_adapter = mpc_adapter.new(proj_tr, {
     project = {
         New = function() proj_events[#proj_events + 1] = "project.New" end,
-        Open = function(idx) proj_events[#proj_events + 1] = "project.Open:" .. idx end,
         Save = function() proj_events[#proj_events + 1] = "project.Save" end,
-    },
-    effects = {
-        Dispatch = function(op) proj_events[#proj_events + 1] = "fx:" .. op end,
     },
 }, nil)
 assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0)))
 assert(proj_adapter.last_effects_rpc.op == 1, "op 1 last_effects_rpc")
-assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, 5, 0)))
-assert(proj_adapter.last_effects_rpc.op == 2 and proj_adapter.last_effects_rpc.arg_a == 5)
+-- In-range ops with no documented handler are acknowledged (valid frame) but do nothing.
 assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(3, 0, 0)))
-assert(proj_adapter.last_effects_rpc.op == 3, "op 3 last_effects_rpc")
 assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 0, 0)))
 assert(proj_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(8, 1, 2)))
+assert(#proj_events == 2, "op 3 SELECT_ITEM and op 8 must not call anything")
 assert(proj_events[1] == "project.New", "expected project.New")
-assert(proj_events[2] == "project.Open:5", "expected project.Open:5")
-assert(proj_events[3] == "fx:3", "op 3 SELECT_ITEM must NOT call project.Save()")
-assert(proj_events[4] == "project.Save", "expected project.Save for op 4")
-assert(proj_events[5] == "fx:8", "expected effects.Dispatch fallback for op 8")
-
--- op 1 fallback chain: ui.OpenEmptyProject() then controlSurface.emptyProject.Hold/Release().
-local ui_events = {}
-local ui_adapter = mpc_adapter.new(proj_tr, {
-    ui = {
-        OpenEmptyProject = function() ui_events[#ui_events + 1] = "ui.OpenEmptyProject" end,
-    },
-}, nil)
-assert(ui_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0)))
-assert(ui_events[1] == "ui.OpenEmptyProject", "expected ui.OpenEmptyProject")
-
-local surf_events = {}
-local surf_adapter = mpc_adapter.new(proj_tr, {
-    controlSurface = {
-        emptyProject = {
-            Hold = function() surf_events[#surf_events + 1] = "empty.Hold" end,
-            Release = function() surf_events[#surf_events + 1] = "empty.Release" end,
-        },
-    },
-}, nil)
-assert(surf_adapter:handle_message(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0)))
-assert(surf_events[1] == "empty.Hold" and surf_events[2] == "empty.Release")
+assert(proj_events[2] == "project.Save", "expected project.Save for op 4")
 end)()
 
 ;(function()
@@ -1295,7 +1265,7 @@ local ok_ud, ud_err = pcall(function()
         Pan = ud_obj({ value = 0.5 }),
         Mute = ud_obj({ value = false }),
         Solo = ud_obj({ value = false }),
-        Armed = ud_obj({ value = true }),
+        RecArm = ud_obj({ value = true }),
     })
     local ud_mpc = ud_obj({
         controlSurface = ud_obj({
@@ -1411,7 +1381,8 @@ local ok_ud, ud_err = pcall(function()
 
     local ud_globals = { mpc = ud_mpc, kompleteKontrolS61Controls = ud_ctrl }
     mpc_adapter.attach_mpc_hooks(ud_globals, "0.9.3")
-    local ok_l, err_l = ud_globals.OnLoad()
+    local ud_ctrl_hooks = ud_globals.kompleteKontrolS61Controls
+    local ok_l, err_l = ud_ctrl_hooks.OnLoad()
     assert(ok_l and err_l == nil, "userdata OnLoad failed: " .. tostring(err_l))
     assert(ud_timer_ms == 40, "userdata timer.Start not called")
     -- Verify AddCCToScript(0, 114/115/116) registration.
@@ -1423,23 +1394,23 @@ local ok_ud, ud_err = pcall(function()
     assert(ud_aperture_calls[3] == "SetColumns:6", "SetColumns mismatch")
     assert(ud_aperture_calls[4] == "SetRows:8", "SetRows mismatch")
     assert(ud_aperture_calls[5] == "SetLabel:S61", "SetLabel mismatch")
-    assert(ud_globals.HandleTimer() == 3, "userdata initial HandleTimer poll mismatch")
+    assert(ud_ctrl_hooks.HandleTimer() == 3, "userdata initial HandleTimer poll mismatch")
 
     local function send_ud_cc(msg_type, payload)
         local frame = assert(protocol.sysex_encode(msg_type, payload))
         local packed = string.sub(frame, protocol.HEADER_BYTES + 1, #frame - protocol.FOOTER_BYTES)
         local ck = protocol.cc_checksum(msg_type, packed)
-        assert(ud_globals.HandleMIDICC(0, protocol.CC_FRAME_START, msg_type))
+        assert(ud_ctrl_hooks.HandleMIDICC(0, protocol.CC_FRAME_START, msg_type))
         for i = 1, #packed do
-            assert(ud_globals.HandleMIDICC(0, protocol.CC_FRAME_DATA, string.byte(packed, i)))
+            assert(ud_ctrl_hooks.HandleMIDICC(0, protocol.CC_FRAME_DATA, string.byte(packed, i)))
         end
-        assert(ud_globals.HandleMIDICC(0, protocol.CC_FRAME_END, ck))
+        assert(ud_ctrl_hooks.HandleMIDICC(0, protocol.CC_FRAME_END, ck))
     end
 
     -- op 1 (New Project): must NOT execute inside HandleMIDICC, MUST run on HandleTimer.
     send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0))
     assert(#ud_events == 0, "project.New must be deferred until HandleTimer")
-    ud_globals.HandleTimer()
+    ud_ctrl_hooks.HandleTimer()
     assert(ud_events[1] == "New:true", "expected project.New(true), got " .. tostring(ud_events[1]))
     assert(ud_events[2] == "close_popup", "expected CloseCurrentPopup")
     assert(ud_events[3] == "mode:Main Mode", "expected RequestModeChange('Main Mode')")
@@ -1454,7 +1425,7 @@ local ok_ud, ud_err = pcall(function()
         local before = #ud_events
         send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, case[1], 0))
         assert(#ud_events == before, "project.Load must be deferred until HandleTimer")
-        ud_globals.HandleTimer()
+        ud_ctrl_hooks.HandleTimer()
         assert(
             ud_events[before + 1] == "Load:" .. case[2],
             "expected Load:" .. case[2] .. ", got " .. tostring(ud_events[before + 1])
@@ -1467,7 +1438,7 @@ local ok_ud, ud_err = pcall(function()
     local before_sv = #ud_events
     send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(4, 0, 0))
     assert(#ud_events == before_sv, "SAVE_VERSION must be deferred until HandleTimer")
-    ud_globals.HandleTimer()
+    ud_ctrl_hooks.HandleTimer()
     assert(
         ud_events[before_sv + 1] == "Save:/media/Song1_v2.xpj",
         "expected Save:/media/Song1_v2.xpj, got " .. tostring(ud_events[before_sv + 1])
@@ -1508,12 +1479,11 @@ local ok_ud, ud_err = pcall(function()
     send_ud_cc(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_COUNT_IN, 1))
     assert(ud_events[before_ci + 2] == "CountIn:false", "expected CountIn:false")
 
-    -- Fallbacks on userdata: PlayFromStart and sequencer.CountIn.value toggle.
+    -- Fallback on userdata, no controlSurface.playStart object: sequencer.PlayStart().
     local fb_events = {}
     local fb_mpc = ud_obj({
         sequencer = ud_obj({
-            PlayFromStart = ud_fn(function() fb_events[#fb_events + 1] = "PlayFromStart" end),
-            CountIn = ud_obj({ value = false }),
+            PlayStart = ud_fn(function() fb_events[#fb_events + 1] = "PlayStart" end),
         }),
     })
     local fb_tr = transport.new(function() end)
@@ -1521,13 +1491,13 @@ local ok_ud, ud_err = pcall(function()
     assert(fb_adp:handle_message(
         protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_PLAY_START, 1)
     ))
-    assert(fb_events[1] == "PlayFromStart", "expected sequencer.PlayFromStart fallback")
-    assert(fb_adp:handle_message(
+    assert(fb_events[1] == "PlayStart", "expected sequencer.PlayStart fallback")
+    -- No controlSurface and no Get/SetCountInEnable: must fail closed, not guess a property.
+    assert(not fb_adp:handle_message(
         protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_COUNT_IN, 1)
-    ))
-    assert(fb_mpc.sequencer.CountIn.value == true, "expected sequencer.CountIn.value toggle")
+    ), "COUNT_IN must not succeed without GetCountInEnable/SetCountInEnable")
 
-    ud_globals.OnUnload()
+    ud_ctrl_hooks.OnUnload()
     assert(ud_events[#ud_events - 1] == "timer.Stop", "expected userdata timer.Stop on OnUnload")
     assert(ud_events[#ud_events] == "aperture.Hide", "expected aperture.Hide on OnUnload")
 end)
