@@ -76,21 +76,26 @@ The MPC shows **Komplete Kontrol connected** with **helper started**, and both s
 2. On a computer on the same network, open `\\<mpc-address>` in Windows File Explorer, or `smb://<mpc-address>` from **Go > Connect to Server** in the macOS Finder. Sign in as `mpc` with that password.
 3. Open the share for the internal storage and copy the folder into `MPC Documents/Devices`.
 
-**With the installer:** if you reach your MPC over SSH as root, the installer finds the `Devices` folder, checks the files, and restarts the MPC app for you. Save your project, then run these from the folder that holds the unpacked files:
+**With `make deploy` (recommended over LAN/SSH):** from this repository, auto-detect your MPC's architecture (Gen 1 `arm32` or Gen 2 `arm64`), preserve `options.txt` and `samples.txt`, and restart the MPC app in one command:
 
 ```sh
-scp -r Komplete-Kontrol-S61-MK2-<version> root@<mpc-address>:/tmp/
-ssh -t root@<mpc-address> sh /tmp/Komplete-Kontrol-S61-MK2-<version>/install.sh
+make discover
+make deploy-dry HOST=<mpc-address>
+make deploy HOST=<mpc-address>
+```
+
+**With `install.sh` directly on the MPC:** copy the folder to the MPC over SSH and run `install.sh` (auto-detects Gen 1 vs Gen 2 and preserves `options.txt` and `samples.txt`):
+
+```sh
+scp -r . root@<mpc-address>:/tmp/s61-mpc/
+ssh -t root@<mpc-address> sh /tmp/s61-mpc/install.sh --restart
 ```
 
 ### Update
 
 1. Save your project.
-2. In the folder on the MPC, delete every file except `options.txt` and `samples.txt`, which hold your options and your last sample folder.
-3. Copy the files from the new zip into the folder.
-4. Switch the MPC off and on.
-
-If you used the installer, run the new version's `install.sh` instead. It keeps both files.
+2. Run `make deploy HOST=<mpc-address>` (or `sh install.sh --restart` on the MPC). Both preserve `options.txt` and `samples.txt`.
+3. If updating manually via USB/SD/SMB, delete every file in the folder except `options.txt` and `samples.txt`, copy the new files in, and switch the MPC off and on.
 
 The MPC loads only one copy of each script. If you have an older copy in a folder with another name, move `options.txt` and `samples.txt` to the new folder and delete the old one.
 
@@ -98,7 +103,7 @@ Press **Setup** to see the version at the top right.
 
 ### Uninstall
 
-Delete the folder, then switch the MPC off and on. If you used the installer, you can run `uninstall.sh` in the folder over SSH instead.
+Delete the folder, then switch the MPC off and on—or run `sh uninstall.sh --restart` in the folder over SSH (add `--keep-options` to retain `options.txt` and `samples.txt`).
 
 ## First steps
 
