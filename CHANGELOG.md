@@ -4,6 +4,20 @@ The newest changes come first. Each heading links to its commit.
 
 ## January 1, 2027
 
+### Legacy TigerStyle Migration & Hardware Diagnostics (Phase 2, Tiers 1–3)
+
+**Added**
+- Framebuffer pixel-parser fuzz/totality PBT suite (`helper/test_fb_parsers_pbt.c`) testing `meters.c`, `wave.c`, `scale.c`, `window.c`, and `sequences.c` in both upright Gen 2 (`1280x800`) and rotated Gen 1 (`800x1280`) layouts under ASan/UBSan.
+- File/JSON/XML/notes parser fuzz/totality PBT suite (`helper/test_file_parsers_pbt.c`, 8,500 cases).
+- Typed `levels_sink_t` callback interface and `levels_get_stats()` capture diagnostics in `helper/levels.{h,c}`, wired into `helper/s61helper.c` alongside bounded `effects_fd()` pipe draining and `s61helper --probe` one-shot hardware diagnostics.
+- Injectable I/O ops and unit test suites for USB (`usb_io_ops_t`, `helper/test_usb.c` covering S61 `0x1620` & S49 `0x1610`), display bulk framing (`display_usb_ops_t`, `display_flush_once()`, `helper/test_display.c`), and explicit `screens_state_t` rendering (`helper/test_screens_pbt.c`, 27 pages × S61/S49 + fuzz determinism).
+- Expanded `lua/mpc_adapter.lua` protocol parity for 8-track `STATE_MIXER`, 16 `STATE_QLINK`, `STATE_TIMELINE`, `STATE_SEQUENCE`, `PARAM_MONITOR` / `SEND_1..4`, and `SETUP_OPTION_SET` / `SETUP_OPTIONS_SYNC`.
+
+**Fixed**
+- Fixed slice over-read in `helper/library.c` (`unescape`) on truncated XML entities.
+- Fixed untrusted track JSON assertion crash in `helper/notes.c` (`key < -1` rejected operationally).
+- Fixed UBSan `length == 0` `memcmp`/`memcpy` and `page_clips` signed integer overflow in `helper/screens.c`.
+
 ### TigerStyle Core Hardening (Phase 1)
 
 **Added**

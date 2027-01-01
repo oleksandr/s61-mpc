@@ -302,7 +302,9 @@ assert(tr2:handle_sysex(assert(protocol.sysex_encode(
 assert(mock_track0.Solo.value == true, "track solo set failed")
 -- Negative space: button release is ignored, out-of-range track/qlink returns false.
 assert(adapter:handle_message(protocol.MSG_CMD_PRESS_BUTTON, string.char(mpc_adapter.BTN_PLAY, 0)))
-assert(not adapter:handle_message(protocol.MSG_CMD_TRACK_PARAM, string.char(99, mpc_adapter.PARAM_VOLUME, 64)))
+assert(not adapter:handle_message(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(99, mpc_adapter.PARAM_VOLUME, 64)
+))
 assert(not adapter:handle_message(protocol.MSG_CMD_ROTATE_QLINK, string.char(16, 1, 0)))
 assert(not adapter:handle_message(0x7F, ""))
 
@@ -538,7 +540,8 @@ assert(t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, sync_payload))
 assert(t2_poll.options[0] == 2 and t2_poll.options[1] == 5 and t2_poll.options[2] == 1)
 assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(2, 1, 0)))
 assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(1, 0)))
-assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(1, 21) .. string.rep("\\x00", 21)))
+local too_many_opts = string.char(1, 21) .. string.rep("\\x00", 21)
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, too_many_opts))
 assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(1, 3, 0, 1)))
 
 local ok_opt, err_opt = t2_poll:send_setup_option(4, 7)

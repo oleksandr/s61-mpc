@@ -14,8 +14,9 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import build  # noqa: E402
 import bundle_lua  # noqa: E402
+
+import build  # noqa: E402
 
 
 class TestVersionParsing(unittest.TestCase):

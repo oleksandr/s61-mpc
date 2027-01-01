@@ -139,10 +139,12 @@ The repository includes a [mise.toml](mise.toml) toolchain config (`zig`, `lua 5
 ```sh
 mise trust && mise install   # install Zig, Lua 5.4, Ruff, and uv
 make help                    # list all developer targets
-make test                    # run all C (ASan/UBSan + PBT + sim), Lua, and Python tests
-make build                   # cross-compile Gen 1 (arm32) + Gen 2 (arm64) with Zig
-make verify                  # check version sync and ELF arch / GLIBC compliance
-make bundle-lua              # bundle modular lua/*.lua and verify under Lua 5.4
+mise exec -- make lint       # check C style (<=70 lines), Python (ruff), and shell
+mise exec -- make test       # run 16 C (ASan/UBSan + PBT + sim), Lua, and Python suites
+mise exec -- make coverage   # measure gcov line/branch coverage across the 12 core modules
+mise exec -- make build      # cross-compile Gen 1 (arm32) + Gen 2 (arm64) with Zig
+mise exec -- make verify     # check version sync, zero-malloc ELF gate, and GLIBC <= 2.31
+mise exec -- make bundle-lua # bundle modular lua/*.lua and verify under Lua 5.4
 make discover                # find standalone MPCs on the local network
 make probe-abi HOST=<ip>     # probe MPC Lua C-ABI symbol exports over SSH
 make deploy HOST=<ip>        # deploy over SSH (preserves options.txt & samples.txt)

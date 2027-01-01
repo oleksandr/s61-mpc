@@ -68,11 +68,8 @@ def find_long_functions(path: Path) -> list[tuple[int, int, str]]:
                 start = idx
                 header = lines[idx - 2].strip() if idx >= 2 else ""
                 depth = 1
-            elif (
-                stripped.endswith(") {")
-                and not stripped.startswith(
-                    ("if", "for", "while", "switch", "else", "struct", "enum", "typedef", "union")
-                )
+            elif stripped.endswith(") {") and not stripped.startswith(
+                ("if", "for", "while", "switch", "else", "struct", "enum", "typedef", "union")
             ):
                 start = idx
                 header = stripped
@@ -98,9 +95,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.update_baseline:
-        counts = {
-            rel: len(find_long_functions(REPO_ROOT / rel)) for rel in LEGACY_FILES
-        }
+        counts = {rel: len(find_long_functions(REPO_ROOT / rel)) for rel in LEGACY_FILES}
         BASELINE_PATH.write_text(
             json.dumps(counts, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",

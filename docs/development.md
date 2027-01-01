@@ -65,30 +65,30 @@ mise trust && mise install
 Build both MPC generations (Gen 1 `arm-linux-gnueabihf.2.31` / `cortex_a17` and Gen 2 `aarch64-linux-gnu.2.31` / `cortex_a55`) and verify ELF/GLIBC compliance with zero files copied from an MPC:
 
 ```sh
-make build
-make verify
+mise exec -- make build
+mise exec -- make verify
 ```
 
-`tools/build.py` cross-compiles both targets with zero files copied from an MPC (ALSA is loaded dynamically via `dlopen("libasound.so.2")` inside `transport_alsa.c`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, and verifies version sync and `GLIBC <= 2.31`. You can also pass `TOOLCHAIN=gcc` if you prefer GNU cross-compilers.
+`tools/build.py` cross-compiles both targets with zero files copied from an MPC (ALSA is loaded dynamically via `dlopen("libasound.so.2")` inside `transport_alsa.c`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, enforces the zero-`malloc` ELF symbol gate, and verifies version sync and `GLIBC <= 2.31`. You can also pass `TOOLCHAIN=gcc` if you prefer GNU cross-compilers.
 
 ## Testing
 
-Run static lint checks across Python tools, C function lengths (`<= 70` lines), and shell scripts:
+Run static lint checks across Python tools (`ruff check` + `ruff format --check`), C function lengths (`<= 70` lines across all 26 C files), and shell scripts:
 
 ```sh
-make lint
+mise exec -- make lint
 ```
 
-Run the full TigerStyle test suite (11 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick real-daemon deterministic simulator `test_sim` and 35,100-case property-based & reference-oracle suite `test_properties`, layout sync check, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
+Run the full TigerStyle test suite (16 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick real-daemon deterministic simulator `test_sim`, 35,100-case core PBT suite `test_properties`, framebuffer parser fuzz suite `test_fb_parsers_pbt`, file/JSON/XML/notes fuzz suite `test_file_parsers_pbt`, S61/S49 USB suite `test_usb`, display framing suite `test_display`, and 27-page screen renderer PBT suite `test_screens_pbt`, plus layout sync check, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
 
 ```sh
-make test
+mise exec -- make test
 ```
 
-Measure gcov line and branch coverage across the TigerStyle C core (enforcing the minimum line-coverage floor):
+Measure gcov line and branch coverage across the 12 TigerStyle C core modules (`protocol`, `transport_mem`, `usb`, `display`, and `helper/app/*`, enforcing the minimum line-coverage floor):
 
 ```sh
-make coverage
+mise exec -- make coverage
 ```
 
 Run the legacy `helper/test.sh` suite (run as root on Linux to include the `vhci_hcd` / `usbhid` virtual USB keyboard test):
@@ -132,7 +132,7 @@ python3 tools/make_release.py dist --packager ../mpc-vst-plugins
 ssh root@<mpc-address> journalctl -f
 ```
 
-**Helper problems.** The helper logs to `/tmp/s61helper.log` on the MPC. A healthy log shows the sequencer port opening, the version, the USB device the helper reads, **controls taken over**, and the time the first picture took. After a fault, a second process starts the helper again.
+**Helper problems.** The helper logs to `/tmp/s61helper.log` on the MPC. A healthy log shows the sequencer port opening, the version, the USB device the helper reads, **controls taken over**, and the time the first picture took. After a fault, a second process starts the helper again. You can also run `./s61helper64 --probe` (or `./s61helper --probe` on Gen 1) over SSH for a one-shot diagnostic report of binary arch, detected S49/S61 USB model, ALSA sequencer port, and framebuffer capture stats without taking over the keyboard.
 
 **The version.** `helper/version.h` and `setup.version` in `kompleteKontrolS61Controls.lua` hold the same number. `make verify` and `helper/test.sh` compare them, and the Setup page tells when a running helper has another version than the scripts.
 

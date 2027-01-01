@@ -60,9 +60,7 @@ class FileCoverage:
     @property
     def branch_pct(self) -> float:
         return (
-            (100.0 * self.branches_taken / self.branches_total)
-            if self.branches_total > 0
-            else 0.0
+            (100.0 * self.branches_taken / self.branches_total) if self.branches_total > 0 else 0.0
         )
 
 
@@ -127,7 +125,13 @@ def _collect_gcov_for_suite(
     if not gcda_files:
         return
     res = _run(
-        [gcov_bin, "--json-format", "--branch-probabilities", "--stdout", *[str(p) for p in gcda_files]],
+        [
+            gcov_bin,
+            "--json-format",
+            "--branch-probabilities",
+            "--stdout",
+            *[str(p) for p in gcda_files],
+        ],
         cwd=suite_dir,
     )
     if res.returncode != 0:
