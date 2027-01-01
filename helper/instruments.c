@@ -183,6 +183,7 @@ static void find_drives(void) {
     drives.count = 0;
     add_drive("Internal storage", EFFECTS_ROOT "/storage");
     add_drive("Internal SSD", EFFECTS_ROOT "/nvme");
+    add_drive("Factory content", EFFECTS_ROOT "/synths");
     add_drive("SD card", EFFECTS_ROOT "/sdcard");
     look_in(EFFECTS_ROOT "/media", look_at_media);
 }
@@ -365,8 +366,8 @@ static void record_project(const char *path, int drive, time_t mtime) {
     s61_assert(drive >= 0);
     s61_assert(drive < drives.count);
     const char *pack = after(path, "/Expansions/");
-    const char *inside = pack ? strchr(pack + 1, '/') : NULL;
-    int kind = after(inside, "/Demos/") ? 0 : after(inside, "/Templates/") ? 1 : -1;
+    const char *inside = pack ? strchr(pack + 1, '/') : path;
+    int kind = after(inside, "/Templates/") ? 1 : after(inside, "/Demos/") ? 0 : -1;
     if (kind >= 0) {
         if (newest.starters[kind] == STARTERS) return;
         char *dup = lib_strdup(path);

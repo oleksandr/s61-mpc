@@ -11,6 +11,8 @@ enum {
     APP_FX_PRESET_LABEL_COUNT = 3u,
     APP_LIST_LEFT_ROWS = 7u,
     APP_LIST_RIGHT_ROWS = 6u,
+    APP_PROJECT_VISIBLE_ROWS = 12u,
+    APP_PROJECTS_MAX = 64u,
     APP_LIST_TAB_COUNT = 8u,
     APP_LIST_SCROLLBAR_PX_MAX = 194u,
     APP_LIST_SCROLLBAR_MIN_PX = 8u,
@@ -100,6 +102,8 @@ typedef struct {
     uint16_t project_total_count;
     uint16_t project_scroll_offset;
     char project_rows[APP_LIST_LEFT_ROWS][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    uint8_t project_catalog_count;
+    char project_catalog[APP_PROJECTS_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
     app_sound_knob_t knobs[APP_SOUND_KNOB_COUNT];
     uint8_t focus_knob_index;
     char sound_title[APP_SOUND_TEXT_BYTES_MAX + 1u];
@@ -158,6 +162,11 @@ app_sound_status_t app_pages_sound_switch_side(
     app_list_side_t side);
 
 void app_pages_sound_open_projects(app_pages_sound_t *state);
+
+void app_pages_sound_set_projects(
+    app_pages_sound_t *state,
+    const char names[][APP_SOUND_TEXT_BYTES_MAX],
+    uint8_t count);
 
 app_sound_status_t app_pages_sound_encoder_turn(
     app_pages_sound_t *state,

@@ -257,8 +257,8 @@ static void test_parse_instruments_projects_lua(void)
     s61_assert(strcmp(names[0], "Empty project") == 0);
     s61_assert(strcmp(names[1], "My Song") == 0);
     s61_assert(strcmp(names[2], "Beat 1") == 0);
-    s61_assert(strcmp(names[3], "Demo A") == 0);
-    s61_assert(strcmp(names[4], "Temp") == 0);
+    s61_assert(strcmp(names[3], "Demo: Demo A") == 0);
+    s61_assert(strcmp(names[4], "Template: Temp") == 0);
 
     uint8_t capped = app_backend_parse_projects_lua(
         (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, 3u);

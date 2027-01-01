@@ -683,9 +683,30 @@ local function resolve_project_path(project_index)
     if not ok or type(projects) ~= "table" then
         return nil
     end
-    local entry = projects[project_index]
-    if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
-        return entry[2]
+    local idx = project_index
+    if idx <= #projects then
+        local entry = projects[idx]
+        if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+            return entry[2]
+        end
+        return nil
+    end
+    idx = idx - #projects
+    if type(projects.demos) == "table" then
+        if idx <= #projects.demos then
+            local entry = projects.demos[idx]
+            if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+                return entry[2]
+            end
+            return nil
+        end
+        idx = idx - #projects.demos
+    end
+    if type(projects.templates) == "table" and idx <= #projects.templates then
+        local entry = projects.templates[idx]
+        if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+            return entry[2]
+        end
     end
     return nil
 end

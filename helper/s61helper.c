@@ -677,34 +677,7 @@ static void s61_load_projects_into_selector(s61_host_t *host)
         S61_PROJECTS_LUA_PATH, names, APP_BACKEND_PROJECTS_MAX);
     s61_assert(total_count >= 1u && total_count <= APP_BACKEND_PROJECTS_MAX);
 
-    uint8_t visible_count = (total_count > APP_LIST_LEFT_ROWS)
-        ? (uint8_t)APP_LIST_LEFT_ROWS
-        : total_count;
-    const char *row_ptrs[APP_LIST_LEFT_ROWS];
-    for (uint8_t i = 0u; i < visible_count; i++) {
-        row_ptrs[i] = names[i];
-    }
-
-    app_pages_sound_t *sound = &host->daemon.controller.sound;
-    if (sound->active_page != APP_SOUND_PAGE_LIST ||
-        sound->list.kind == APP_LIST_KIND_PROJECTS) {
-        (void)app_pages_sound_set_list_kind(sound, APP_LIST_KIND_PROJECTS);
-        (void)app_pages_sound_set_list_rows(
-            sound, APP_LIST_SIDE_LEFT, row_ptrs, visible_count, (uint16_t)total_count, 0u);
-    } else {
-        sound->project_row_count = visible_count;
-        sound->project_total_count = (uint16_t)total_count;
-        sound->project_scroll_offset = 0u;
-        for (uint8_t i = 0u; i < APP_LIST_LEFT_ROWS; i++) {
-            if (i < visible_count) {
-                (void)memcpy(sound->project_rows[i], names[i], APP_SOUND_TEXT_BYTES_MAX);
-                sound->project_rows[i][APP_SOUND_TEXT_BYTES_MAX] = '\0';
-            } else {
-                sound->project_rows[i][0] = '\0';
-            }
-        }
-    }
-
+    app_pages_sound_set_projects(&host->daemon.controller.sound, names, total_count);
     host->daemon.slots_dirty = true;
     logf_("projects loaded into selector: %u entries", (unsigned)total_count);
 }

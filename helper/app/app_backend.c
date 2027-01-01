@@ -237,7 +237,7 @@ static bool app_backend_match_row_quote(
             pos = app_backend_skip_hws(bytes, after_now + 1u, end);
         }
     }
-    if (pos < end && bytes[pos] == (uint8_t)'{') {
+    if (pos < end && bytes[pos] == 0x7Bu) {
         size_t after_brace = app_backend_skip_hws(bytes, pos + 1u, end);
         if (after_brace < end && bytes[after_brace] == (uint8_t)'"') {
             *quote_pos_out = after_brace + 1u;
@@ -384,6 +384,40 @@ static bool app_backend_name_exists(
     return false;
 }
 
+static uint8_t app_backend_detect_section(
+    const uint8_t *bytes,
+    size_t line_start,
+    size_t line_end,
+    uint8_t current_section)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(line_start <= line_end);
+    size_t pos = app_backend_skip_hws(bytes, line_start, line_end);
+    if (pos + 5u <= line_end && memcmp(bytes + pos, "demos", 5u) == 0 &&
+        (pos + 5u == line_end || !app_backend_is_ident_char(bytes[pos + 5u]))) {
+        return 1u;
+    }
+    if (pos + 9u <= line_end && memcmp(bytes + pos, "templates", 9u) == 0 &&
+        (pos + 9u == line_end || !app_backend_is_ident_char(bytes[pos + 9u]))) {
+        return 2u;
+    }
+    if (pos < line_end && bytes[pos] == 0x7Du) {
+        return 0u;
+    }
+    return current_section;
+}
+
+static void app_backend_format_entry(
+    uint8_t section,
+    const char *raw_name,
+    char out[APP_SOUND_TEXT_BYTES_MAX])
+{
+    s61_assert(raw_name != NULL);
+    s61_assert(out != NULL);
+    const char *prefix = (section == 1u) ? "Demo: " : (section == 2u) ? "Template: " : "";
+    (void)snprintf(out, APP_SOUND_TEXT_BYTES_MAX, "%s%s", prefix, raw_name);
+}
+
 uint8_t app_backend_parse_projects_lua(
     const uint8_t *bytes,
     size_t bytes_len,
@@ -405,6 +439,7 @@ uint8_t app_backend_parse_projects_lua(
         return count;
     }
 
+    uint8_t section = 0u;
     size_t pos = 0u;
     while (pos < bytes_len && count < names_cap) {
         size_t line_end = pos;
@@ -412,14 +447,20 @@ uint8_t app_backend_parse_projects_lua(
             line_end += 1u;
         }
 
+        section = app_backend_detect_section(bytes, pos, line_end, section);
         size_t quote_pos = 0u;
         char candidate[APP_SOUND_TEXT_BYTES_MAX];
+        char formatted[APP_SOUND_TEXT_BYTES_MAX];
         if (app_backend_find_name_quote(bytes, pos, line_end, &quote_pos) &&
-            app_backend_decode_lua_string(bytes, quote_pos, line_end, candidate) &&
-            !app_backend_name_exists((const char (*)[APP_SOUND_TEXT_BYTES_MAX])names_out,
-                                     count, candidate)) {
-            (void)memcpy(names_out[count], candidate, APP_SOUND_TEXT_BYTES_MAX);
-            count += 1u;
+            app_backend_decode_lua_string(bytes, quote_pos, line_end, candidate)) {
+            app_backend_format_entry(section, candidate, formatted);
+            if (!app_backend_name_exists(
+                    (const char (*)[APP_SOUND_TEXT_BYTES_MAX])names_out,
+                    count,
+                    formatted)) {
+                (void)memcpy(names_out[count], formatted, APP_SOUND_TEXT_BYTES_MAX);
+                count += 1u;
+            }
         }
 
         pos = (line_end < bytes_len) ? (line_end + 1u) : bytes_len;
