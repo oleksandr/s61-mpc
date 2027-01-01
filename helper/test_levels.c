@@ -1182,6 +1182,205 @@ static void test_waveform(void) {
     expect("and after it the buffers go back", borrowed_maps(&writable) == 0);
 }
 
+struct test_sink_ctx {
+    atomic_int levels_calls;
+    atomic_int last_level0;
+    atomic_int parts_calls;
+    atomic_int copy_calls;
+    atomic_int last_copy_rows;
+    atomic_int copies_calls;
+    atomic_int last_copies;
+    atomic_int wave_calls;
+    atomic_int last_wave_start;
+    atomic_int name_calls;
+    atomic_int forget_names_calls;
+    atomic_int effect_calls;
+    atomic_int last_effect;
+    atomic_int scale_calls;
+    char last_scale[40];
+};
+
+static struct test_sink_ctx sink_ctx;
+
+static void test_sink_on_levels(
+    void *ctx,
+    const struct mixer_view *mv,
+    const int lv[9][2])
+{
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    s61_assert(mv != NULL);
+    atomic_store(&s->last_level0, lv[0][0]);
+    atomic_fetch_add(&s->levels_calls, 1);
+}
+
+static void test_sink_on_parts(
+    void *ctx,
+    const struct mixer_view *mv,
+    int track,
+    const char *hex)
+{
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    s61_assert(mv != NULL);
+    s61_assert(track >= 0 && track < 8);
+    s61_assert(hex != NULL);
+    atomic_fetch_add(&s->parts_calls, 1);
+}
+
+static void test_sink_on_copy(
+    void *ctx,
+    unsigned number,
+    int from,
+    int to,
+    uint32_t picture[SCREEN_H][CANVAS_W])
+{
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    if (number != window_number || picture == NULL) return;
+    atomic_store(&s->last_copy_rows, to - from);
+    atomic_fetch_add(&s->copy_calls, 1);
+}
+
+static void test_sink_on_copies(void *ctx, int possible) {
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    atomic_store(&s->last_copies, possible);
+    atomic_fetch_add(&s->copies_calls, 1);
+}
+
+static void test_sink_on_wave(void *ctx, unsigned number, const struct wave *w) {
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    if (number != window_number || w == NULL) return;
+    atomic_store(&s->last_wave_start, w->start);
+    atomic_fetch_add(&s->wave_calls, 1);
+}
+
+static void test_sink_on_name(void *ctx, int which, const struct name_picture *np) {
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    if (which >= 0 && np != NULL && np->w > 0) atomic_fetch_add(&s->name_calls, 1);
+}
+
+static void test_sink_on_forget_names(void *ctx) {
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    atomic_fetch_add(&s->forget_names_calls, 1);
+}
+
+static void test_sink_on_effect_event(void *ctx, int event_code) {
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    atomic_store(&s->last_effect, event_code);
+    atomic_fetch_add(&s->effect_calls, 1);
+}
+
+static void test_sink_on_scale_seen(void *ctx, const char *sc_root, const char *sc_name) {
+    struct test_sink_ctx *s = ctx;
+    s61_assert(s == &sink_ctx);
+    snprintf(s->last_scale, sizeof s->last_scale, "%s %s", sc_root, sc_name);
+    atomic_fetch_add(&s->scale_calls, 1);
+}
+
+static void test_sink_meters_and_window(void) {
+    static const levels_sink_t custom = {
+        .on_levels = test_sink_on_levels,
+        .on_parts = test_sink_on_parts,
+        .on_copy = test_sink_on_copy,
+        .on_copies = test_sink_on_copies,
+        .on_wave = test_sink_on_wave,
+        .on_name = test_sink_on_name,
+        .on_forget_names = test_sink_on_forget_names,
+        .on_effect_event = test_sink_on_effect_event,
+        .on_scale_seen = test_sink_on_scale_seen,
+    };
+    memset(&sink_ctx, 0, sizeof sink_ctx);
+    levels_set_sink(&custom, &sink_ctx);
+
+    draw_plain_mixer(1);
+    show_page(0, 0);
+    sent[0] = -99;
+    wanted = 1;
+    usleep(350000);
+    levels_stats_t st;
+    levels_get_stats(&st);
+    expect("custom sink receives meters without touching globals",
+           atomic_load(&sink_ctx.levels_calls) > 0
+           && atomic_load(&sink_ctx.last_level0) == level_of(1)
+           && sent[0] == -99);
+    expect("levels_get_stats reports active capture health",
+           st.buffers_mapped == 2 && st.upright_detected == 1
+           && st.borrow_attempts > 0 && st.last_errno == 0 && st.fault_count == 0);
+
+    wanted = 0;
+    copies_made = 0;
+    scales_seen = 0;
+    scale_seen[0] = '\0';
+    draw_window(32, 5, 1247, 732);
+    draw_scale('D', '#', "Dorian", 1);
+    show_page(0, 0);
+    pad_perform = 1;
+    window_number = 900;
+    usleep(450000);
+    expect("custom sink receives window copy and scale without touching globals",
+           atomic_load(&sink_ctx.copy_calls) > 0
+           && atomic_load(&sink_ctx.last_copy_rows) == WINDOW_ROWS
+           && atomic_load(&sink_ctx.scale_calls) == 1
+           && strcmp(sink_ctx.last_scale, "D# Dorian") == 0
+           && copies_made == 0 && scales_seen == 0);
+    pad_perform = 0;
+    window_number = 0;
+}
+
+static void test_sink_wave_seq_and_reset(void) {
+    waves_made = 0;
+    draw_samples(3, 0, 640);
+    show_page(0, 0);
+    wave_kind = 1;
+    wave_layer = 3;
+    window_number = 901;
+    usleep(700000);
+    expect("custom sink receives waveform without touching globals",
+           atomic_load(&sink_ctx.wave_calls) >= 1
+           && atomic_load(&sink_ctx.last_wave_start) == 232
+           && waves_made == 0);
+    wave_kind = 0;
+    window_number = 0;
+
+    remove("/tmp/sequences.lua");
+    said = -1;
+    names_seen = 42;
+    fill(0, 0, 1280, 60, 0x2F2F34);
+    fill(60, 230, 1160, 100, 0xC7CDE1);
+    fill(300, 710, 500, 80, 0x2F2F34);
+    show_page(0, 0);
+    sequences_wanted = 99;
+    usleep(450000);
+    expect("custom sink receives sequence events without touching globals",
+           atomic_load(&sink_ctx.forget_names_calls) >= 1
+           && atomic_load(&sink_ctx.effect_calls) >= 1
+           && atomic_load(&sink_ctx.last_effect) == EFFECTS_SEQUENCES
+           && said == -1 && names_seen == 42);
+    sequences_wanted = -1;
+    remove("/tmp/sequences.lua");
+
+    levels_set_sink(NULL, NULL);
+    int prev_levels = atomic_load(&sink_ctx.levels_calls);
+    draw_plain_mixer(1);
+    show_page(0, 0);
+    sent[0] = -99;
+    wanted = 1;
+    usleep(350000);
+    expect("resetting levels_set_sink(NULL, NULL) restores default sink",
+           sent[0] == level_of(1) && atomic_load(&sink_ctx.levels_calls) == prev_levels);
+    wanted = 0;
+    usleep(300000);
+    levels_stats_t st;
+    levels_get_stats(&st);
+    expect("levels_get_stats reports zero mapped buffers when idle", st.buffers_mapped == 0);
+}
+
 static void test_thread(void) {
     int writable;
     shared = mmap(NULL, sizeof *shared, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -1402,6 +1601,8 @@ static void test_thread(void) {
     window_number = 0;
     usleep(300000);
     expect("the buffers go back when the window is closed", borrowed_maps(&writable) == 0);
+    test_sink_meters_and_window();
+    test_sink_wave_seq_and_reset();
     draw_plain_mixer(1);
     show_page(0, 0);
 
@@ -1451,6 +1652,10 @@ static void test_thread(void) {
     show_page(2, 0);
     usleep(300000);
     expect("memory that goes away ends the meters and nothing else", before == level_of(1) && sent[0] == -1 && borrowed_maps(&writable) == 0 && no_copies);
+    levels_stats_t fault_stats;
+    levels_get_stats(&fault_stats);
+    expect("levels_get_stats records fault count after SIGBUS",
+           fault_stats.fault_count == 1 && fault_stats.buffers_mapped == 0);
     kill(app, SIGKILL);
     waitpid(app, NULL, 0);
 }

@@ -98,10 +98,226 @@ static struct {
     ino_t id;
     int file;                                /* descriptor number in the MPC app */
 } buffers[BUFFERS_MAX];
-static int buffer_count;
+static atomic_int buffer_count;
 static int process = -1;                     /* MPC app handle as a pidfd */
 static char fd_folder[64];                   /* /proc/<pid>/fd path for the app */
-static int upright;                          /* app had meters in an upright buffer */
+static atomic_int upright;                   /* app had meters in an upright buffer */
+static atomic_uint stat_fault_count;
+static atomic_uint stat_borrow_attempts;
+static atomic_int stat_last_errno;
+
+static void default_on_levels(void *ctx, const struct mixer_view *view, const int levels[9][2]) {
+    (void)ctx;
+    s61_assert(view != NULL);
+    s61_assert(levels != NULL);
+    display_levels(view, levels);
+}
+
+static void default_on_parts(
+    void *ctx,
+    const struct mixer_view *view,
+    int track,
+    const char *digits)
+{
+    (void)ctx;
+    s61_assert(view != NULL);
+    s61_assert(track >= 0 && track < 8);
+    s61_assert(digits != NULL);
+    display_parts(view, track, digits);
+}
+
+static void default_on_copy(
+    void *ctx,
+    unsigned number,
+    int from,
+    int to,
+    uint32_t picture[SCREEN_H][CANVAS_W])
+{
+    (void)ctx;
+    s61_assert(number > 0);
+    s61_assert(from >= 0 && to >= from && to <= SCREEN_H);
+    display_copy(number, from, to, picture);
+}
+
+static void default_on_copies(void *ctx, int possible) {
+    (void)ctx;
+    s61_assert(possible == 0 || possible == 1);
+    display_copies(possible);
+}
+
+static void default_on_wave(void *ctx, unsigned number, const struct wave *wave) {
+    (void)ctx;
+    s61_assert(number > 0);
+    display_wave(number, wave);
+}
+
+static void default_on_name(void *ctx, int which, const struct name_picture *name) {
+    (void)ctx;
+    s61_assert(which >= 0);
+    s61_assert(name != NULL);
+    display_name(which, name);
+}
+
+static void default_on_forget_names(void *ctx) {
+    (void)ctx;
+    display_forget_names();
+}
+
+static void default_on_effect_event(void *ctx, int answer_code) {
+    (void)ctx;
+    effects_say(answer_code);
+}
+
+static void default_on_scale_seen(void *ctx, const char *root, const char *name) {
+    (void)ctx;
+    s61_assert(root != NULL);
+    s61_assert(name != NULL);
+    effects_scale_seen(root, name);
+}
+
+static const levels_sink_t default_sink = {
+    .on_levels = default_on_levels,
+    .on_parts = default_on_parts,
+    .on_copy = default_on_copy,
+    .on_copies = default_on_copies,
+    .on_wave = default_on_wave,
+    .on_name = default_on_name,
+    .on_forget_names = default_on_forget_names,
+    .on_effect_event = default_on_effect_event,
+    .on_scale_seen = default_on_scale_seen,
+};
+
+static pthread_mutex_t sink_mutex = PTHREAD_MUTEX_INITIALIZER;
+static levels_sink_t active_sink;
+static void *active_sink_ctx;
+static int active_sink_custom;
+
+static void sink_snapshot(levels_sink_t *out_sink, void **out_ctx) {
+    s61_assert(out_sink != NULL);
+    s61_assert(out_ctx != NULL);
+    int rc = pthread_mutex_lock(&sink_mutex);
+    s61_assert(rc == 0);
+    if (active_sink_custom) {
+        *out_sink = active_sink;
+        *out_ctx = active_sink_ctx;
+    } else {
+        *out_sink = default_sink;
+        *out_ctx = NULL;
+    }
+    rc = pthread_mutex_unlock(&sink_mutex);
+    s61_assert(rc == 0);
+}
+
+void levels_set_sink(const levels_sink_t *sink, void *ctx) {
+    int rc = pthread_mutex_lock(&sink_mutex);
+    s61_assert(rc == 0);
+    if (sink != NULL) {
+        active_sink = *sink;
+        active_sink_ctx = ctx;
+        active_sink_custom = 1;
+    } else {
+        memset(&active_sink, 0, sizeof active_sink);
+        active_sink_ctx = NULL;
+        active_sink_custom = 0;
+    }
+    rc = pthread_mutex_unlock(&sink_mutex);
+    s61_assert(rc == 0);
+}
+
+void levels_get_stats(levels_stats_t *out) {
+    s61_assert(out != NULL);
+    int mapped = atomic_load(&buffer_count);
+    int is_upright = atomic_load(&upright);
+    s61_assert(mapped >= 0);
+    s61_assert(mapped <= BUFFERS_MAX);
+    s61_assert(is_upright == 0 || is_upright == 1);
+    out->buffers_mapped = mapped;
+    out->upright_detected = is_upright;
+    out->fault_count = (uint32_t)atomic_load(&stat_fault_count);
+    out->borrow_attempts = (uint32_t)atomic_load(&stat_borrow_attempts);
+    out->last_errno = atomic_load(&stat_last_errno);
+}
+
+static void sink_emit_levels(const struct mixer_view *view, const int levels[9][2]) {
+    s61_assert(view != NULL);
+    s61_assert(levels != NULL);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_levels != NULL) sink.on_levels(ctx, view, levels);
+}
+
+static void sink_emit_parts(const struct mixer_view *view, int track, const char *digits) {
+    s61_assert(view != NULL);
+    s61_assert(track >= 0 && track < 8);
+    s61_assert(digits != NULL);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_parts != NULL) sink.on_parts(ctx, view, track, digits);
+}
+
+static void sink_emit_copy(
+    unsigned number,
+    int from,
+    int to,
+    uint32_t picture[SCREEN_H][CANVAS_W])
+{
+    s61_assert(number > 0);
+    s61_assert(from >= 0 && to >= from && to <= SCREEN_H);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_copy != NULL) sink.on_copy(ctx, number, from, to, picture);
+}
+
+static void sink_emit_copies(int possible) {
+    s61_assert(possible == 0 || possible == 1);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_copies != NULL) sink.on_copies(ctx, possible);
+}
+
+static void sink_emit_wave(unsigned number, const struct wave *wave) {
+    s61_assert(number > 0);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_wave != NULL) sink.on_wave(ctx, number, wave);
+}
+
+static void sink_emit_name(int which, const struct name_picture *name) {
+    s61_assert(which >= 0);
+    s61_assert(name != NULL);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_name != NULL) sink.on_name(ctx, which, name);
+}
+
+static void sink_emit_forget_names(void) {
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_forget_names != NULL) sink.on_forget_names(ctx);
+}
+
+static void sink_emit_effect_event(int answer_code) {
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_effect_event != NULL) sink.on_effect_event(ctx, answer_code);
+}
+
+static void sink_emit_scale_seen(const char *root, const char *name) {
+    s61_assert(root != NULL);
+    s61_assert(name != NULL);
+    levels_sink_t sink;
+    void *ctx = NULL;
+    sink_snapshot(&sink, &ctx);
+    if (sink.on_scale_seen != NULL) sink.on_scale_seen(ctx, root, name);
+}
 
 // Set while this thread looks at the app's memory. Should that ever go away under it, the meters
 // stay off and the rest of the helper goes on.
@@ -264,6 +480,7 @@ static void borrow_buffers(void) {
     static int said;                         // one line in the log is enough
     static int last;
     int error = 0;
+    atomic_fetch_add(&stat_borrow_attempts, 1U);
     return_buffers();
     int pid = find_mpc();
     s61_assert(pid >= 0);
@@ -271,9 +488,11 @@ static void borrow_buffers(void) {
     last = pid;
     process = pid ? (int)syscall(SYS_pidfd_open, pid, 0) : -1;
     if (process < 0) {
+        error = pid ? errno : ESRCH;
+        atomic_store(&stat_last_errno, error);
         if (!said++) {
             logf_("meters: cannot reach the MPC app: %s",
-                  pid ? strerror(errno) : "not found");
+                  pid ? strerror(error) : "not found");
         }
         return;
     }
@@ -282,6 +501,7 @@ static void borrow_buffers(void) {
     s61_assert(written > 0);
     s61_assert((size_t)written < sizeof fd_folder);
     DIR *files = opendir(fd_folder);
+    if (!files) error = errno;
     struct dirent *e;
     for (int scanned = 0;
          files && buffer_count < BUFFERS_MAX && scanned < FD_ENTRIES_MAX
@@ -290,11 +510,13 @@ static void borrow_buffers(void) {
         borrow_one_fd(e->d_name, &error);
     }
     if (files) closedir(files);
-    s61_assert(buffer_count >= 0);
-    s61_assert(buffer_count <= BUFFERS_MAX);
+    atomic_store(&stat_last_errno, error);
+    int mapped = atomic_load(&buffer_count);
+    s61_assert(mapped >= 0);
+    s61_assert(mapped <= BUFFERS_MAX);
     if (!said++) {
         logf_("meters: %d display buffers%s%s",
-              buffer_count, error ? ", " : "", error ? strerror(error) : "");
+              mapped, error ? ", " : "", error ? strerror(error) : "");
     }
 }
 
@@ -534,7 +756,7 @@ static void follow_scale(void) {
     name_told = name;
     memcpy(root_told, root, root_len + 1);
     s61_assert(strcmp(root_told, root) == 0);
-    effects_scale_seen(root, name);
+    sink_emit_scale_seen(root, name);
 }
 
 // Send what has changed to the S61. Returns 0 if there is no window.
@@ -566,12 +788,12 @@ static int copy_window(unsigned number, double *wait) {
     }
     looking = 0;
     if (!window.found) {
-        if (now_ms() - last_seen > MISSING_MS) display_copy(number, 0, 0, NULL);
+        if (now_ms() - last_seen > MISSING_MS) sink_emit_copy(number, 0, 0, NULL);
         return 0;
     }
     last_seen = now_ms();
     if (window_draw(&window)) {
-        display_copy(number, window.new_from, window.new_to, window.picture);
+        sink_emit_copy(number, window.new_from, window.new_to, window.picture);
         last_new = last_seen;
     }
     window_taken(&window);
@@ -579,7 +801,7 @@ static int copy_window(unsigned number, double *wait) {
     int now = window.page ? window_over(&window) : window.plugin ? window_tabs(&window) : tabs;
     if (now != tabs) {
         tabs = now;
-        effects_say(PLUGIN_TABS + tabs);
+        sink_emit_effect_event(PLUGIN_TABS + tabs);
     }
     if ((window.plugin || window.page) && !window_picture.turned) {
         *wait = window.pointer[0] >= 0 ? POINTER_MS
@@ -630,11 +852,11 @@ static int read_waveform(unsigned number, int page, int kind) {
         now.head = -1;                       // showing playhead would require reading constantly
         int same = shown && memcmp(&now, &last, sizeof now) == 0;
         last = now;
-        if (!same) display_wave(number, &now);
+        if (!same) sink_emit_wave(number, &now);
         done = start - since >= (same ? WAVE_SETTLE_MS : WAVE_END_MS);
         shown = 1;
     } else if (!done && start - since > MISSING_MS) {
-        display_wave(number, NULL);
+        sink_emit_wave(number, NULL);
         done = 1;
         shown = 0;
     }
@@ -693,7 +915,7 @@ static int read_parts(const struct mixer_view *view) {
     }
     digits[LANE_CELLS / 4] = '\0';
     memcpy(last[track], cells, sizeof cells);
-    display_parts(view, track, digits);
+    sink_emit_parts(view, track, digits);
     return 1;
 }
 
@@ -713,7 +935,7 @@ static int read_sequences(int number, int first, double *wait) {
     if (first) view.screen = -1;             // the script knows nothing yet
     if (number != last_number) {
         sequences_forget();
-        display_forget_names();
+        sink_emit_forget_names();
     }
     last_number = number;
     looking = 1;
@@ -729,11 +951,11 @@ static int read_sequences(int number, int first, double *wait) {
     for (int iter = 0, which;
          iter < NAMES && display_names_free() > 0 && (which = sequences_name(&name)) >= 0;
          iter++) {
-        display_name(which, &name);
+        sink_emit_name(which, &name);
     }
     if (result & SEQ_CHANGED) {
         if (sequences_write(EFFECTS_FOLDER "/sequences.lua", &view)) {
-            effects_say(EFFECTS_SEQUENCES);
+            sink_emit_effect_event(EFFECTS_SEQUENCES);
         } else {
             view.screen = -1;                // try again
         }
@@ -760,9 +982,10 @@ static void run_levels_handle_fault(void) {
     };
     struct mixer_view view;
     looking = 0;
+    atomic_fetch_add(&stat_fault_count, 1U);
     return_buffers();
-    display_copies(0);
-    if (display_mixer(&view)) display_levels(&view, none);
+    sink_emit_copies(0);
+    if (display_mixer(&view)) sink_emit_levels(&view, none);
     logf_("meters: the MPC's picture went away; no more meters and windows");
 }
 
@@ -839,7 +1062,7 @@ static void run_levels_step(double *borrowed, double *checked, int *found, int *
     }
     int levels[9][2], main_page = strcmp(view.source, "main") == 0;
     *found = read_steady(&view, main_page, levels);
-    display_levels(&view, (const int (*)[2])levels);
+    sink_emit_levels(&view, (const int (*)[2])levels);
     sleep_ms(READ_MS - (now_ms() - start));
 }
 
@@ -852,7 +1075,7 @@ static void *run_levels(void *unused) {
         run_levels_handle_fault();
         return NULL;
     }
-    display_copies(1);
+    sink_emit_copies(1);
     // Intentional infinite worker thread loop: runs for the lifetime of the helper process
     // (exiting only via SIGSEGV/SIGBUS siglongjmp fault handler above or process termination).
     for (;;) {

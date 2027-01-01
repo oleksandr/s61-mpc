@@ -304,9 +304,24 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         uses_screens_obj=False,
         optional=False,
     ),
+    TigerCTestSpec(
+        name="test_fb_parsers_pbt",
+        primary_source="helper/test_fb_parsers_pbt.c",
+        extra_sources=(
+            "helper/meters.c",
+            "helper/wave.c",
+            "helper/scale.c",
+            "helper/window.c",
+            "helper/sequences.c",
+        ),
+        extra_cflags=("-D_GNU_SOURCE=",),
+        link_flags=("-lm",),
+        uses_screens_obj=False,
+        optional=False,
+    ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 11, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 12, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
