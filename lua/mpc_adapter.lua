@@ -1690,6 +1690,52 @@ end
 local function noop_midi_handler()
 end
 
+local function register_cc_mappings(globals)
+    local ctrl = globals.kompleteKontrolS61Controls
+    local mappings = safe_field(ctrl, "mappings")
+    local script_map = safe_field(mappings, "script")
+    local add_cc = safe_field(script_map, "AddCCToScript")
+    if is_callable(add_cc) then
+        pcall(add_cc, 0, protocol.CC_FRAME_START)
+        pcall(add_cc, 0, protocol.CC_FRAME_DATA)
+        pcall(add_cc, 0, protocol.CC_FRAME_END)
+    end
+end
+
+local function configure_aperture(aperture)
+    if not is_obj(aperture) then
+        return
+    end
+    local set_tui = safe_field(aperture, "SetFollowsTUI")
+    if is_callable(set_tui) then
+        pcall(set_tui, false)
+    end
+    local set_active = safe_field(aperture, "SetFollowsTUIActiveMatrix")
+    if is_callable(set_active) then
+        pcall(set_active, false)
+    end
+    local set_cols = safe_field(aperture, "SetColumns")
+    if is_callable(set_cols) then
+        pcall(set_cols, mpc_adapter.CLIP_COLS_MAX)
+    end
+    local set_rows = safe_field(aperture, "SetRows")
+    if is_callable(set_rows) then
+        pcall(set_rows, mpc_adapter.CLIP_ROWS_MAX)
+    end
+    local set_label = safe_field(aperture, "SetLabel")
+    if is_callable(set_label) then
+        pcall(set_label, "S61")
+    end
+end
+
+local function notify_helper_connected(globals)
+    local main_script = globals.kompleteKontrolS61
+    local connected_fn = safe_field(main_script, "HelperConnected")
+    if is_callable(connected_fn) then
+        pcall(connected_fn)
+    end
+end
+
 local function create_on_load_handler(globals, state)
     return function()
         local mpc_api, midi_out, timer, aperture = resolve_mpc_context(globals)
@@ -1699,6 +1745,8 @@ local function create_on_load_handler(globals, state)
         then
             return false, "missing_mpc_runtime"
         end
+        configure_aperture(aperture)
+        register_cc_mappings(globals)
         local sender = transport_midi.mpc_sysex_sender(midi_out, mpc_adapter.HELPER_PORT_INDEX)
         local tr = transport_midi.new(sender)
         local adapter = mpc_adapter.new(tr, mpc_api, aperture)
@@ -1715,6 +1763,7 @@ local function create_on_load_handler(globals, state)
         state.helper_seen = false
         local ok, err_code = adapter:send_hello(mpc_adapter.API_VERSION, 0)
         start_timer_if_present(timer, mpc_adapter.TIMER_INTERVAL_MS)
+        notify_helper_connected(globals)
         return ok, err_code
     end
 end
