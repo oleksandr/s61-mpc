@@ -9,7 +9,7 @@ OUT_DIR   ?= helper/out
 BUNDLE    ?= build/s61_bundle.lua
 
 .PHONY: help test test-legacy test-all build build-native build-arm32 build-arm64 \
-        verify bundle-lua discover probe-abi deploy deploy-dry manual clean
+        verify bundle-lua discover probe-abi deploy deploy-dry manual manual-html clean
 
 .DEFAULT_GOAL := help
 
@@ -60,8 +60,19 @@ deploy: ## Deploy to MPC over SSH, preserving options.txt/samples.txt (HOST=<ip>
 deploy-dry: ## Dry-run deployment check against MPC (HOST=<ip>)
 	$(PYTHON) tools/mpc_deploy.py --host $(HOST) --deploy --dry-run
 
-manual: ## Build HTML and PDF user manual
-	$(PYTHON) tools/make_manual.py
+manual: ## Build HTML and PDF user manual (uses uv + Pillow when available)
+	@if command -v uv >/dev/null 2>&1; then \
+		uv run --with pillow $(PYTHON) tools/make_manual.py; \
+	else \
+		$(PYTHON) tools/make_manual.py; \
+	fi
+
+manual-html: ## Build HTML user manual only (no headless browser required)
+	@if command -v uv >/dev/null 2>&1; then \
+		uv run --with pillow $(PYTHON) tools/make_manual.py --html-only; \
+	else \
+		$(PYTHON) tools/make_manual.py --html-only; \
+	fi
 
 clean: ## Remove local build/ staging directory
 	rm -rf build

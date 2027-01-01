@@ -125,9 +125,26 @@ The encoder has two jobs. A white frame on the screens and white lights around t
 - [How it works, building, and troubleshooting](docs/development.md)
 - [Changelog](CHANGELOG.md): what changed and when.
 
-## Build
+## Build & Development
 
-`helper/out` holds the helper for 32-bit and 64-bit MPCs. To build it yourself, see [Building the helper](docs/development.md#building-the-helper).
+`helper/out` holds prebuilt helper binaries for 32-bit (Gen 1) and 64-bit (Gen 2) MPCs.
+
+The repository includes a [mise.toml](mise.toml) toolchain config (`zig`, `lua 5.4`, `ruff`, `uv`) and a root [Makefile](Makefile) for building, testing, bundling, and deploying:
+
+```sh
+mise trust && mise install   # install Zig, Lua 5.4, Ruff, and uv
+make help                    # list all developer targets
+make test                    # run all C (ASan/UBSan + PBT + sim), Lua, and Python tests
+make build                   # cross-compile Gen 1 (arm32) + Gen 2 (arm64) with Zig
+make verify                  # check version sync and ELF arch / GLIBC compliance
+make bundle-lua              # bundle modular lua/*.lua and verify under Lua 5.4
+make discover                # find standalone MPCs on the local network
+make probe-abi HOST=<ip>     # probe MPC Lua C-ABI symbol exports over SSH
+make deploy HOST=<ip>        # deploy over SSH (preserves options.txt & samples.txt)
+make manual                  # rebuild HTML and PDF user manual
+```
+
+For full architecture, transport, and troubleshooting details, see [docs/development.md](docs/development.md).
 
 ## Thanks
 

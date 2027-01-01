@@ -6,6 +6,8 @@ The S61 talks over USB in several ways. Its MIDI port carries the keys, wheels, 
 
 The S49 MK2 works the same way. `kompleteKontrolS61.ini` lists the port names of both keyboards, and the helper tells them apart by their USB product number: `0x1620` for the S61, `0x1610` for the S49. The table `models` in `helper/usb.c` holds the number of keys and the names.
 
+### Core & Legacy Components
+
 | Part | Role |
 | --- | --- |
 | `kompleteKontrolS61.ini` / `.lua` | Controller script for the S61's MIDI port. Handles the knob pages and starts the helper on load. |
@@ -24,36 +26,100 @@ The S49 MK2 works the same way. `kompleteKontrolS61.ini` lists the port names of
 | `helper/library.c` | Finds plugins and their presets on the MPC's drives. The two lists share it. |
 | `helper/s61launch.c` | A tiny shared library that starts the helper as a separate process. |
 
+### Modular Native Architecture (TigerStyle Refactor)
+
+To minimize Lua overhead inside the MPC audio host and make all UI/protocol logic unit-testable without hardware, the codebase includes a modular, zero-`malloc` C11 architecture with an encapsulated transport boundary:
+
+| Module | Role |
+| --- | --- |
+| `lua/protocol.lua`, `lua/transport_midi.lua`, `lua/mpc_adapter.lua` | Thin Lua 5.4 bridge (`~24 KB` total) encapsulating 7-bit SysEx framing and `mpc.*` API calls; bundled by `tools/bundle_lua.py`. |
+| `helper/s61_assert.h` | Always-on `s61_assert()` invariants (never stripped by `NDEBUG`) and compile-time `S61_STATIC_ASSERT`. |
+| `helper/protocol.h` / `.c` | Shared v1 binary message IDs and 7-bit MIDI SysEx codec (byte-for-byte matched with `lua/protocol.lua`). |
+| `helper/transport.h` | Transport-agnostic message-framed interface (`init`, `close`, `poll_fd`, `recv`, `send`). |
+| `helper/transport_alsa.c` | Hardened ALSA Sequencer backend with multi-chunk SysEx reassembly and runtime `dlopen("libasound.so.2")` (zero link-time ALSA `.so` dependency). |
+| `helper/transport_unix.h` / `.c` | Native Linux `AF_UNIX` `SOCK_SEQPACKET` IPC backend ready for drop-in swap once Lua C-ABI symbol export is verified on hardware. |
+| `helper/transport_mem.c` | Static bounded in-memory ring-buffer backend for host simulation and property-based testing. |
+| `helper/s61probe.c` | Minimal headerless `luaopen_s61probe` C-ABI probe for checking whether MPC exports Lua 5.4 C API symbols. |
+| `helper/app/app_options.h` / `.c` | Setup tabs/options model, atomic `options.txt` persistence, and binary sync codec. |
+| `helper/app/app_lights.h` / `.c` | Dirty-checked button, encoder ring, touch-strip, and S49/S61 key-light engine. |
+| `helper/app/app_controller.h` / `.c` | Core Track, Mixer, Q-Links, Clips, and Setup state machine with decoupled slot rendering. |
+| `helper/app/app_pages_sound.h` / `.c` | Effects slots, dual-pane browser (`fxlist`/`plugins`/`keygroups`/`kits`), and 8-knob parameter page. |
+| `helper/app/app_pages_arrange.h` / `.c` | Arrange timeline, Notes piano roll, Sequences, and Song steps. |
+| `helper/app/app_daemon.h` / `.c` | Transport-agnostic daemon runtime tying HID `0x01`/`0x02` parsing, bounded receive draining, slot rendering, and LED flushing together. |
+
 The helper comes in two builds: `libs61launch.so` and `s61helper` for 32-bit MPCs, and `libs61launch64.so` and `s61helper64` for 64-bit MPCs. The MPC loads whichever matches it.
 
 The helper takes over the controls in the keyboard's memory only, and gives them back when it stops. It never writes the keyboard's settings or firmware.
 
 ## Building the helper
 
-Use Ubuntu or WSL with both ARM cross compilers and the ALSA headers:
+### Recommended: `mise` + `make` + `zig cc`
+
+Install the project toolchain with [mise](https://mise.jdx.dev) (using [mise.toml](../mise.toml)):
+
+```sh
+mise trust && mise install
+```
+
+Build both MPC generations (Gen 1 `arm-linux-gnueabihf.2.31` / `cortex_a17` and Gen 2 `aarch64-linux-gnu.2.31` / `cortex_a55`) and verify ELF/GLIBC compliance with zero files copied from an MPC:
+
+```sh
+make build
+make verify
+```
+
+`tools/build.py` generates a minimal link-time `libasound.so.2` stub automatically (or accepts `--gen1-libdir` / `--gen2-libdir`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, and verifies version sync and `GLIBC <= 2.31`.
+
+### Legacy: GNU cross compilers (`helper/build.sh`)
+
+On Ubuntu or WSL with GNU ARM cross compilers and each MPC's `/usr/lib/libasound.so.2`:
 
 ```sh
 sudo apt install gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu libasound2-dev file
-```
-
-Each build links against the MPC's own ALSA library. Copy it from a 32-bit MPC, a 64-bit MPC, or both, then pass the folders to the build script, 32-bit first. A `-` skips one:
-
-```sh
 mkdir ../gen1-lib
 scp root@<mpc-address>:/usr/lib/libasound.so.2 ../gen1-lib/
 helper/build.sh ../gen1-lib -
 ```
 
-The script writes the files to `helper/out`.
+## Testing
 
-`helper/test.sh` tests the helper on the computer, with a simulated keyboard. It needs `gcc`, `python3`, and the ALSA headers. Run it as root on Linux to include the USB test, which plugs a simulated S61, and then an S49, into a virtual USB port.
-
-`helper/make_fonts.py` writes `font_data.h` from the Titillium Web fonts.
-
-`tools/make_release.py` packs a zip for each MPC generation from the last commit, in [Open MPC's format for controller scripts with a helper](https://github.com/open-mpc/mpc-vst-plugins/blob/main/docs/ADDINS.md). It needs a checkout of that project:
+Run the full TigerStyle test suite (11 strict C11 `-Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined` binaries including the 10,000-tick deterministic simulator `test_sim` and 28,000-case property-based & reference-oracle suite `test_properties`, live Lua 5.4 cross-checks, Lua bundle verification, and 44 Python unit tests):
 
 ```sh
-python tools/make_release.py dist --packager ../mpc-vst-plugins
+make test
+```
+
+Run the legacy `helper/test.sh` suite (run as root on Linux to include the `vhci_hcd` / `usbhid` virtual USB keyboard test):
+
+```sh
+make test-legacy
+```
+
+Run both suites:
+
+```sh
+make test-all
+```
+
+## Remote Deployment & ABI Probe
+
+Discover standalone MPCs on the local network, probe Lua C-ABI symbol exports, or deploy over SSH (preserving `options.txt` and `samples.txt`):
+
+```sh
+make discover
+make probe-abi HOST=<mpc-address>
+make deploy-dry HOST=<mpc-address>
+make deploy HOST=<mpc-address>
+```
+
+## Fonts, Manual, and Releases
+
+- **Embedded screen fonts**: `helper/make_fonts.py` writes `helper/font_data.h` from Titillium Web TTF files.
+- **User manual (HTML & PDF)**: `make manual` (uses `uv run --with pillow` and headless Chrome/Chromium/Edge; `make manual-html` skips PDF generation).
+- **Release zips**: `tools/make_release.py` packs a zip for each MPC generation from the last commit in [Open MPC's format for controller scripts with a helper](https://github.com/open-mpc/mpc-vst-plugins/blob/main/docs/ADDINS.md):
+
+```sh
+python3 tools/make_release.py dist --packager ../mpc-vst-plugins
 ```
 
 ## Troubleshooting
@@ -66,6 +132,6 @@ ssh root@<mpc-address> journalctl -f
 
 **Helper problems.** The helper logs to `/tmp/s61helper.log` on the MPC. A healthy log shows the sequencer port opening, the version, the USB device the helper reads, **controls taken over**, and the time the first picture took. After a fault, a second process starts the helper again.
 
-**The version.** `helper/version.h` and `setup.version` in `kompleteKontrolS61Controls.lua` hold the same number. `helper/test.sh` compares them, and the Setup page tells when a running helper has another version than the scripts.
+**The version.** `helper/version.h` and `setup.version` in `kompleteKontrolS61Controls.lua` hold the same number. `make verify` and `helper/test.sh` compare them, and the Setup page tells when a running helper has another version than the scripts.
 
 **The scripts stop loading after an MPC crash.** The MPC turns enhancements off when it restarts from a crash. Turn on **Enable Enhancements** and **Unverified Controller Scripts** again.
