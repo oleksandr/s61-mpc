@@ -164,7 +164,7 @@ local function read_track_flags(track)
     if read_value(track.Solo, false) then
         flags = flags | mpc_adapter.TRACK_FLAG_SOLO
     end
-    if read_value(track.Armed, false) then
+    if read_value(track.RecArm, false) or read_value(track.Armed, false) then
         flags = flags | mpc_adapter.TRACK_FLAG_ARMED
     end
     return flags
@@ -217,15 +217,65 @@ local function resolve_track(mpc_api, track_index)
     return nil
 end
 
+local SURFACE_BUTTON_MAP = {
+    [mpc_adapter.BTN_PLAY] = "play",
+    [mpc_adapter.BTN_STOP] = "stop",
+    [mpc_adapter.BTN_RECORD] = "record",
+    [mpc_adapter.BTN_OVERDUB] = "overdub",
+    [mpc_adapter.BTN_UNDO] = "undo",
+}
+
+local function press_surface_button(surface, name, is_pressed)
+    if type(surface) ~= "table" then
+        return false
+    end
+    local btn = surface[name]
+    if type(btn) ~= "table" then
+        return false
+    end
+    if is_pressed and type(btn.Hold) == "function" then
+        btn.Hold()
+        return true
+    elseif not is_pressed and type(btn.Release) == "function" then
+        btn.Release()
+        return true
+    end
+    return false
+end
+
 local function dispatch_press_button(mpc_api, payload_bytes)
     if #payload_bytes < 2 then
         return false
     end
     local button_id = string_byte(payload_bytes, 1)
-    local pressed = string_byte(payload_bytes, 2)
-    if pressed == 0 then
+    local is_pressed = string_byte(payload_bytes, 2) ~= 0
+    local surface = mpc_api.controlSurface
+
+    local surface_name = SURFACE_BUTTON_MAP[button_id]
+    if surface_name ~= nil and press_surface_button(surface, surface_name, is_pressed) then
         return true
     end
+    if button_id == mpc_adapter.BTN_REDO
+        and type(surface) == "table"
+        and type(surface.shift) == "table"
+        and type(surface.undo) == "table"
+        and type(surface.shift.Hold) == "function"
+        and type(surface.shift.Release) == "function"
+        and type(surface.undo.Hold) == "function"
+        and type(surface.undo.Release) == "function"
+    then
+        if is_pressed then
+            surface.shift.Hold()
+            surface.undo.Hold()
+            surface.undo.Release()
+            surface.shift.Release()
+        end
+        return true
+    end
+    if not is_pressed then
+        return true
+    end
+
     local seq = mpc_api.sequencer
     local cmd = mpc_api.commandManager
 
@@ -485,10 +535,15 @@ function mpc_adapter:build_track_payload()
     end
     local current = tracks.currentTrack
     local track_index = clamp_int(read_value(current.Index, 0), 0, 255)
-    local flags = read_track_flags(current)
-    local vol_u8 = norm_float_to_u7(read_value(current.Volume, 0.0), 0.0)
-    local pan_u8 = norm_float_to_u7(read_value(current.Pan, 0.5), 0.5)
-    local name = read_string_field(current, { "Name" }, mpc_adapter.TRACK_NAME_BYTES_MAX)
+    local resolved = resolve_track(self.mpc, track_index)
+    local source = type(resolved) == "table" and resolved or current
+    local flags = read_track_flags(source)
+    local vol_u8 = norm_float_to_u7(read_value(source.Volume, 0.0), 0.0)
+    local pan_u8 = norm_float_to_u7(read_value(source.Pan, 0.5), 0.5)
+    local name, has_name = read_string_field(current, { "Name" }, mpc_adapter.TRACK_NAME_BYTES_MAX)
+    if not has_name or #name == 0 then
+        name = read_string_field(source, { "Name" }, mpc_adapter.TRACK_NAME_BYTES_MAX)
+    end
 
     local payload = string_char(track_index, flags, vol_u8, pan_u8, #name) .. name
     return payload, nil
@@ -561,8 +616,14 @@ function mpc_adapter:build_qlink_payload(qlink_index)
     end
 
     local raw_val, has_val = read_number_field(qlink, { "value", "Value" }, 0)
+    if not has_val and type(qlink.GetValue) == "function" then
+        local ok_val, fetched = pcall(qlink.GetValue)
+        if ok_val and type(fetched) == "number" then
+            raw_val, has_val = fetched, true
+        end
+    end
     local name, has_name = read_string_field(
-        qlink, { "name", "Name" }, mpc_adapter.QLINK_NAME_BYTES_MAX
+        qlink, { "TargetName", "name", "Name" }, mpc_adapter.QLINK_NAME_BYTES_MAX
     )
     if not has_val and not has_name then
         return nil, "missing_qlink_state"
@@ -892,7 +953,19 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
             if state.transport == nil then
                 return false, "not_loaded"
             end
-            local raw_data = type(arg2) == "string" and arg2 or arg1
+            local raw_data = (arg2 ~= nil) and arg2 or arg1
+            if type(raw_data) == "table" then
+                local chars = {}
+                local count = math.min(#raw_data, protocol.SYSEX_BYTES_MAX)
+                for idx = 1, count do
+                    local byte_val = raw_data[idx]
+                    if type(byte_val) ~= "number" then
+                        return false, protocol.ERR_BAD_TYPE
+                    end
+                    chars[idx] = string_char(clamp_int(byte_val, 0, 255))
+                end
+                raw_data = table.concat(chars)
+            end
             if type(raw_data) ~= "string" then
                 return false, protocol.ERR_BAD_TYPE
             end

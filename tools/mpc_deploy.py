@@ -516,7 +516,7 @@ def build_remote_prepare_script(*, remote_dir: str, stale_filenames: tuple[str, 
         )
     quoted_dir = shlex.quote(remote_dir)
     lines = [f"mkdir -p {quoted_dir}"]
-    for name in stale_filenames:
+    for name in stale_filenames + tuple(ARCH_EXECUTABLE_NAMES.values()):
         quoted_stale = shlex.quote(f"{remote_dir.rstrip('/')}/{name}")
         lines.append(f"rm -f {quoted_stale}")
     return " && ".join(lines)
