@@ -46,8 +46,13 @@ end
 -- Creates a send_sysex_fn compatible with MPC OS 3.11 midiOut.SendMIDISysex,
 -- which automatically wraps the provided body with leading 0xF0 and trailing 0xF7.
 function transport.mpc_sysex_sender(midi_out, port_index)
-    assert(type(midi_out) == "table", "midi_out must be a table")
-    assert(type(midi_out.SendMIDISysex) == "function", "midi_out.SendMIDISysex required")
+    local out_type = type(midi_out)
+    assert(out_type == "table" or out_type == "userdata", "midi_out must be a table or userdata")
+    local send_type = type(midi_out.SendMIDISysex)
+    assert(
+        send_type == "function" or send_type == "userdata",
+        "midi_out.SendMIDISysex required"
+    )
     assert(type(port_index) == "number", "port_index must be a number")
 
     return function(frame_bytes)

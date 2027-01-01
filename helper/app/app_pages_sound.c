@@ -9,6 +9,9 @@
 S61_STATIC_ASSERT(APP_FX_SLOT_COUNT == 4u, "FX slot count must match screens.h");
 S61_STATIC_ASSERT(APP_FX_PRESET_LABEL_COUNT == 3u, "FX preset label count must match screens.h");
 S61_STATIC_ASSERT(APP_LIST_LEFT_ROWS == 7u, "Left list rows must match S_FX_LIST");
+S61_STATIC_ASSERT(
+    APP_PROJECT_VISIBLE_ROWS == APP_LIST_LEFT_ROWS,
+    "Project visible rows must match screens.c page_question LIST_ROWS");
 S61_STATIC_ASSERT(APP_LIST_RIGHT_ROWS == 6u, "Right list rows must match S_FX_ITEM");
 S61_STATIC_ASSERT(APP_SOUND_KNOB_COUNT == 8u, "Sound knob count must match S_KNOB_NAME");
 S61_STATIC_ASSERT(

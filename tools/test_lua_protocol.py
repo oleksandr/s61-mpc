@@ -1237,6 +1237,164 @@ assert(
     "sequencer.songSteps fallback values mismatch"
 )
 end)()
+"""
+
+LUA_TEST_USERDATA_PROJECT_BODY: Final[str] = """
+-- MPC OS 3.11 C++ userdata compatibility + deferred HandleTimer project loading
+-- + resolve_project_path across projects / demos / templates.
+;(function()
+local real_type = type
+local real_dofile = dofile
+local function ud_obj(tbl)
+    return setmetatable(tbl, { __ud = true })
+end
+local function ud_fn(fn)
+    return setmetatable({}, {
+        __ud = true,
+        __call = function(_, ...) return fn(...) end,
+    })
+end
+
+local ok_ud, ud_err = pcall(function()
+    _G.type = function(v)
+        if real_type(v) == "table" then
+            local mt = getmetatable(v)
+            if mt and mt.__ud then
+                return "userdata"
+            end
+        end
+        return real_type(v)
+    end
+    _G.dofile = function(path)
+        if path == "/tmp/s61fx/projects.lua" then
+            return {
+                { "Song1", "/media/Song1.xpj" },
+                demos = { { "Demo1", "/media/Demo1.xpj" } },
+                templates = { { "Tpl1", "/media/Tpl1.xpj" } },
+            }
+        end
+        return real_dofile(path)
+    end
+
+    local ud_events = {}
+    local ud_sent = {}
+    local ud_timer_ms = nil
+    local ud_track0 = ud_obj({
+        Index = ud_obj({ value = 0 }),
+        Name = ud_obj({ value = "UD Track" }),
+        Volume = ud_obj({ value = 0.5 }),
+        Pan = ud_obj({ value = 0.5 }),
+        Mute = ud_obj({ value = false }),
+        Solo = ud_obj({ value = false }),
+        Armed = ud_obj({ value = true }),
+    })
+    local ud_mpc = ud_obj({
+        sequencer = ud_obj({
+            Playing = ud_obj({ value = false }),
+            RecordState = ud_obj({ value = 0 }),
+            OverdubState = ud_obj({ value = 0 }),
+            Loop = ud_obj({ value = false }),
+            MetronomeEnabled = ud_obj({ value = false }),
+            GetBPM = ud_fn(function() return 128.0 end),
+            PlayheadPosition = ud_fn(function() return 480 end),
+        }),
+        tracks = ud_obj({
+            currentTrack = ud_track0,
+            normalTracks = ud_obj({ Count = ud_obj({ value = 1 }), [0] = ud_track0 }),
+            masterTracks = ud_obj({ Count = ud_obj({ value = 0 }) }),
+        }),
+        engineMode = ud_obj({
+            CurrentPopup = ud_obj({ value = "New Project" }),
+            RequestModeChange = ud_fn(function(mode)
+                ud_events[#ud_events + 1] = "mode:" .. tostring(mode)
+            end),
+        }),
+        ui = ud_obj({
+            popups = ud_obj({
+                CloseCurrentPopup = ud_fn(function()
+                    ud_events[#ud_events + 1] = "close_popup"
+                end),
+            }),
+        }),
+        project = ud_obj({
+            New = ud_fn(function(arg)
+                ud_events[#ud_events + 1] = "New:" .. tostring(arg)
+            end),
+            Load = ud_fn(function(path)
+                ud_events[#ud_events + 1] = "Load:" .. tostring(path)
+            end),
+            Save = ud_fn(function()
+                ud_events[#ud_events + 1] = "Save"
+            end),
+        }),
+    })
+    local ud_midi_out = ud_obj({
+        SendMIDISysex = ud_fn(function(body, port)
+            ud_sent[#ud_sent + 1] = { body = body, port = port }
+        end),
+    })
+    local ud_timer = ud_obj({
+        Start = ud_fn(function(ms) ud_timer_ms = ms end),
+        Stop = ud_fn(function() ud_events[#ud_events + 1] = "timer.Stop" end),
+    })
+
+    -- Verify transport.mpc_sysex_sender accepts userdata midi_out & SendMIDISysex.
+    local ud_sender = transport.mpc_sysex_sender(ud_midi_out, 0)
+    ud_sender(assert(protocol.sysex_encode(protocol.MSG_HELLO, "")))
+    assert(#ud_sent == 1, "userdata mpc_sysex_sender failed")
+
+    local ud_globals = { mpc = ud_mpc, midiOut = ud_midi_out, timer = ud_timer }
+    mpc_adapter.attach_mpc_hooks(ud_globals, "0.9.3")
+    local ok_l, err_l = ud_globals.OnLoad()
+    assert(ok_l and err_l == nil, "userdata OnLoad failed: " .. tostring(err_l))
+    assert(ud_timer_ms == 40, "userdata timer.Start not called")
+    assert(ud_globals.HandleTimer() == 3, "userdata initial HandleTimer poll mismatch")
+
+    local function send_ud_cc(msg_type, payload)
+        local frame = assert(protocol.sysex_encode(msg_type, payload))
+        local packed = string.sub(frame, protocol.HEADER_BYTES + 1, #frame - protocol.FOOTER_BYTES)
+        local ck = protocol.cc_checksum(msg_type, packed)
+        assert(ud_globals.HandleMIDICC(0, protocol.CC_FRAME_START, msg_type))
+        for i = 1, #packed do
+            assert(ud_globals.HandleMIDICC(0, protocol.CC_FRAME_DATA, string.byte(packed, i)))
+        end
+        assert(ud_globals.HandleMIDICC(0, protocol.CC_FRAME_END, ck))
+    end
+
+    -- op 1 (New Project): must NOT execute inside HandleMIDICC, MUST run on HandleTimer.
+    send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(1, 0, 0))
+    assert(#ud_events == 0, "project.New must be deferred until HandleTimer")
+    ud_globals.HandleTimer()
+    assert(ud_events[1] == "New:true", "expected project.New(true), got " .. tostring(ud_events[1]))
+    assert(ud_events[2] == "close_popup", "expected CloseCurrentPopup")
+    assert(ud_events[3] == "mode:Main Mode", "expected RequestModeChange('Main Mode')")
+
+    -- op 2 (Load): projects[1], demos[1], templates[1] via resolve_project_path on HandleTimer.
+    local expected_paths = {
+        { 1, "/media/Song1.xpj" },
+        { 2, "/media/Demo1.xpj" },
+        { 3, "/media/Tpl1.xpj" },
+    }
+    for _, case in ipairs(expected_paths) do
+        local before = #ud_events
+        send_ud_cc(protocol.MSG_CMD_EFFECTS_RPC, string.char(2, case[1], 0))
+        assert(#ud_events == before, "project.Load must be deferred until HandleTimer")
+        ud_globals.HandleTimer()
+        assert(
+            ud_events[before + 1] == "Load:" .. case[2],
+            "expected Load:" .. case[2] .. ", got " .. tostring(ud_events[before + 1])
+        )
+        assert(ud_events[before + 2] == "close_popup", "expected CloseCurrentPopup after Load")
+        assert(ud_events[before + 3] == "mode:Main Mode", "expected Main Mode after Load")
+    end
+
+    ud_globals.OnUnload()
+    assert(ud_events[#ud_events] == "timer.Stop", "expected userdata timer.Stop on OnUnload")
+end)
+_G.type = real_type
+_G.dofile = real_dofile
+assert(ok_ud, tostring(ud_err))
+end)()
 
 print("LUA_ALL_TESTS_PASSED")
 """
@@ -1462,6 +1620,7 @@ def build_lua_test_script(vectors_lua: str) -> str:
         + LUA_TEST_TIER2C_BODY
         + LUA_TEST_MILESTONE2E_BODY
         + LUA_TEST_MILESTONE3C_BODY
+        + LUA_TEST_USERDATA_PROJECT_BODY
     )
 
 

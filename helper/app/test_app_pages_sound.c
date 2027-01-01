@@ -257,12 +257,54 @@ static void test_projects_selector_and_encoder(void)
     s61_assert(arg_a == 2u);
 }
 
+static void test_projects_catalog_scrolling_stays_on_screen(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+    app_pages_sound_open_projects(&state);
+
+    char catalog[20][APP_SOUND_TEXT_BYTES_MAX];
+    (void)snprintf(catalog[0], APP_SOUND_TEXT_BYTES_MAX, "Empty project");
+    for (uint8_t i = 1u; i < 20u; i++) {
+        (void)snprintf(catalog[i], APP_SOUND_TEXT_BYTES_MAX, "Proj %u", (unsigned)i);
+    }
+    app_pages_sound_set_projects(
+        &state,
+        (const char (*)[APP_SOUND_TEXT_BYTES_MAX])catalog,
+        20u);
+
+    for (uint8_t step = 0u; step < 25u; step++) {
+        s61_assert(state.list.left_cursor_row < APP_PROJECT_VISIBLE_ROWS);
+        test_capture_reset(&g_capture);
+        app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+        uint8_t expected_idx = (step < 20u) ? step : 19u;
+        s61_assert(strcmp(g_capture.slots[S_POPUP], catalog[expected_idx]) == 0);
+        s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    }
+    s61_assert(state.list.scroll_offset == (uint16_t)(20u - APP_PROJECT_VISIBLE_ROWS));
+    s61_assert(state.list.left_cursor_row == (uint8_t)(APP_PROJECT_VISIBLE_ROWS - 1u));
+
+    uint8_t op = 0u, arg_a = 0u, arg_b = 0u;
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
+    s61_assert(arg_a == 19u);
+
+    /* Scroll all the way back to top. */
+    for (uint8_t step = 0u; step < 25u; step++) {
+        s61_assert(app_pages_sound_encoder_turn(&state, -1) == APP_SOUND_OK);
+        s61_assert(state.list.left_cursor_row < APP_PROJECT_VISIBLE_ROWS);
+    }
+    s61_assert(state.list.scroll_offset == 0u);
+    s61_assert(state.list.left_cursor_row == 0u);
+}
+
 int main(void)
 {
     test_effects_slots_and_bounds();
     test_browser_list_empty_and_scrolling();
     test_sound_knobs_and_focus();
     test_projects_selector_and_encoder();
+    test_projects_catalog_scrolling_stays_on_screen();
     (void)printf("test_app_pages_sound: all tests passed\n");
     return 0;
 }

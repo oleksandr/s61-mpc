@@ -730,8 +730,13 @@ end
 -- Creates a send_sysex_fn compatible with MPC OS 3.11 midiOut.SendMIDISysex,
 -- which automatically wraps the provided body with leading 0xF0 and trailing 0xF7.
 function transport.mpc_sysex_sender(midi_out, port_index)
-    assert(type(midi_out) == "table", "midi_out must be a table")
-    assert(type(midi_out.SendMIDISysex) == "function", "midi_out.SendMIDISysex required")
+    local out_type = type(midi_out)
+    assert(out_type == "table" or out_type == "userdata", "midi_out must be a table or userdata")
+    local send_type = type(midi_out.SendMIDISysex)
+    assert(
+        send_type == "function" or send_type == "userdata",
+        "midi_out.SendMIDISysex required"
+    )
     assert(type(port_index) == "number", "port_index must be a number")
 
     return function(frame_bytes)
@@ -1021,9 +1026,33 @@ local function clamp_int(value, min_val, max_val)
     return floored
 end
 
+local function is_obj(v)
+    local t = type(v)
+    return t == "table" or t == "userdata"
+end
+
+local function is_callable(v)
+    local t = type(v)
+    return t == "function" or t == "userdata"
+end
+
+local function safe_field(obj, key)
+    if not is_obj(obj) then
+        return nil
+    end
+    local ok, val = pcall(function() return obj[key] end)
+    if ok then
+        return val
+    end
+    return nil
+end
+
 local function read_value(node, fallback)
-    if type(node) == "table" and node.value ~= nil then
-        return node.value
+    if is_obj(node) then
+        local val = safe_field(node, "value")
+        if val ~= nil then
+            return val
+        end
     end
     return fallback
 end
@@ -1036,13 +1065,20 @@ local function norm_float_to_u7(value, default_val)
 end
 
 local function read_number_field(tbl, keys, fallback)
+    if not is_obj(tbl) then
+        return fallback, false
+    end
     for index = 1, #keys do
-        local field = tbl[keys[index]]
-        if type(field) == "table" and type(field.value) == "number" then
-            return field.value, true
-        elseif type(field) == "number" then
+        local field = safe_field(tbl, keys[index])
+        if is_obj(field) then
+            local val = safe_field(field, "value")
+            if type(val) == "number" then
+                return val, true
+            end
+        end
+        if type(field) == "number" then
             return field, true
-        elseif type(field) == "function" then
+        elseif is_callable(field) then
             local ok, val = pcall(field)
             if ok and type(val) == "number" then
                 return val, true
@@ -1053,10 +1089,16 @@ local function read_number_field(tbl, keys, fallback)
 end
 
 local function read_bool_field(tbl, keys, fallback)
+    if not is_obj(tbl) then
+        return fallback, false
+    end
     for index = 1, #keys do
-        local field = tbl[keys[index]]
-        if type(field) == "table" and type(field.value) == "boolean" then
-            return field.value, true
+        local field = safe_field(tbl, keys[index])
+        if is_obj(field) then
+            local val = safe_field(field, "value")
+            if type(val) == "boolean" then
+                return val, true
+            end
         elseif type(field) == "boolean" then
             return field, true
         end
@@ -1065,11 +1107,17 @@ local function read_bool_field(tbl, keys, fallback)
 end
 
 local function read_string_field(tbl, keys, max_bytes)
+    if not is_obj(tbl) then
+        return "", false
+    end
     for index = 1, #keys do
-        local field = tbl[keys[index]]
+        local field = safe_field(tbl, keys[index])
         local text = nil
-        if type(field) == "table" and type(field.value) == "string" then
-            text = field.value
+        if is_obj(field) then
+            local val = safe_field(field, "value")
+            if type(val) == "string" then
+                text = val
+            end
         elseif type(field) == "string" then
             text = field
         end
@@ -1085,13 +1133,15 @@ end
 
 local function read_track_flags(track)
     local flags = 0
-    if read_value(track.Mute, false) then
+    if read_value(safe_field(track, "Mute"), false) then
         flags = flags | mpc_adapter.TRACK_FLAG_MUTE
     end
-    if read_value(track.Solo, false) then
+    if read_value(safe_field(track, "Solo"), false) then
         flags = flags | mpc_adapter.TRACK_FLAG_SOLO
     end
-    if read_value(track.RecArm, false) or read_value(track.Armed, false) then
+    if read_value(safe_field(track, "RecArm"), false)
+        or read_value(safe_field(track, "Armed"), false)
+    then
         flags = flags | mpc_adapter.TRACK_FLAG_ARMED
     end
     return flags
@@ -1121,24 +1171,24 @@ local function decode_i8(byte_val)
 end
 
 local function resolve_track(mpc_api, track_index)
-    local tracks = mpc_api.tracks
-    if type(tracks) ~= "table" then
+    local tracks = safe_field(mpc_api, "tracks")
+    if not is_obj(tracks) then
         return nil
     end
-    local normal = tracks.normalTracks
-    if type(normal) ~= "table" then
+    local normal = safe_field(tracks, "normalTracks")
+    if not is_obj(normal) then
         return nil
     end
-    local normal_count = read_value(normal.Count, 0)
+    local normal_count = read_value(safe_field(normal, "Count"), 0)
     if track_index >= 0 and track_index < normal_count then
-        return normal[track_index]
+        return safe_field(normal, track_index)
     end
-    local masters = tracks.masterTracks
-    if type(masters) == "table" then
-        local master_count = read_value(masters.Count, 0)
+    local masters = safe_field(tracks, "masterTracks")
+    if is_obj(masters) then
+        local master_count = read_value(safe_field(masters, "Count"), 0)
         local master_index = track_index - normal_count
         if master_index >= 0 and master_index < master_count then
-            return masters[master_index]
+            return safe_field(masters, master_index)
         end
     end
     return nil
@@ -1183,18 +1233,42 @@ local WINDOW_ACTION_MODES = {
 }
 
 local function press_surface_button(surface, name, is_pressed)
-    if type(surface) ~= "table" then
+    if not is_obj(surface) then
         return false
     end
-    local btn = surface[name]
-    if type(btn) ~= "table" then
+    local btn = safe_field(surface, name)
+    if not is_obj(btn) then
         return false
     end
-    if is_pressed and type(btn.Hold) == "function" then
-        btn.Hold()
+    local hold_fn = safe_field(btn, "Hold")
+    local rel_fn = safe_field(btn, "Release")
+    if is_pressed and is_callable(hold_fn) then
+        hold_fn()
         return true
-    elseif not is_pressed and type(btn.Release) == "function" then
-        btn.Release()
+    elseif not is_pressed and is_callable(rel_fn) then
+        rel_fn()
+        return true
+    end
+    return false
+end
+
+local function press_surface_redo(surface, is_pressed)
+    if not is_obj(surface) then
+        return false
+    end
+    local shift_btn = safe_field(surface, "shift")
+    local undo_btn = safe_field(surface, "undo")
+    local sh_h = safe_field(shift_btn, "Hold")
+    local sh_r = safe_field(shift_btn, "Release")
+    local un_h = safe_field(undo_btn, "Hold")
+    local un_r = safe_field(undo_btn, "Release")
+    if is_callable(sh_h) and is_callable(sh_r) and is_callable(un_h) and is_callable(un_r) then
+        if is_pressed then
+            sh_h()
+            un_h()
+            un_r()
+            sh_r()
+        end
         return true
     end
     return false
@@ -1206,63 +1280,45 @@ local function dispatch_press_button(mpc_api, payload_bytes)
     end
     local button_id = string_byte(payload_bytes, 1)
     local is_pressed = string_byte(payload_bytes, 2) ~= 0
-    local surface = mpc_api.controlSurface
+    local surface = safe_field(mpc_api, "controlSurface")
 
     local surface_name = SURFACE_BUTTON_MAP[button_id]
     if surface_name ~= nil and press_surface_button(surface, surface_name, is_pressed) then
         return true
     end
-    if button_id == mpc_adapter.BTN_REDO
-        and type(surface) == "table"
-        and type(surface.shift) == "table"
-        and type(surface.undo) == "table"
-        and type(surface.shift.Hold) == "function"
-        and type(surface.shift.Release) == "function"
-        and type(surface.undo.Hold) == "function"
-        and type(surface.undo.Release) == "function"
-    then
-        if is_pressed then
-            surface.shift.Hold()
-            surface.undo.Hold()
-            surface.undo.Release()
-            surface.shift.Release()
-        end
+    if button_id == mpc_adapter.BTN_REDO and press_surface_redo(surface, is_pressed) then
         return true
     end
     if not is_pressed then
         return true
     end
 
-    local seq = mpc_api.sequencer
-    local cmd = mpc_api.commandManager
+    local seq = safe_field(mpc_api, "sequencer")
+    local cmd = safe_field(mpc_api, "commandManager")
 
-    if button_id == mpc_adapter.BTN_PLAY and type(seq) == "table" and seq.Play then
+    if button_id == mpc_adapter.BTN_PLAY and is_callable(safe_field(seq, "Play")) then
         seq.Play()
         return true
-    elseif button_id == mpc_adapter.BTN_STOP and type(seq) == "table" and seq.Stop then
+    elseif button_id == mpc_adapter.BTN_STOP and is_callable(safe_field(seq, "Stop")) then
         seq.Stop()
         return true
-    elseif button_id == mpc_adapter.BTN_RECORD and type(seq) == "table" and seq.Record then
+    elseif button_id == mpc_adapter.BTN_RECORD and is_callable(safe_field(seq, "Record")) then
         seq.Record()
         return true
-    elseif button_id == mpc_adapter.BTN_OVERDUB and type(seq) == "table" and seq.Overdub then
+    elseif button_id == mpc_adapter.BTN_OVERDUB and is_callable(safe_field(seq, "Overdub")) then
         seq.Overdub()
         return true
-    elseif button_id == mpc_adapter.BTN_UNDO and type(cmd) == "table" and cmd.Undo then
+    elseif button_id == mpc_adapter.BTN_UNDO and is_callable(safe_field(cmd, "Undo")) then
         cmd.Undo()
         return true
-    elseif button_id == mpc_adapter.BTN_REDO and type(cmd) == "table" and cmd.Redo then
+    elseif button_id == mpc_adapter.BTN_REDO and is_callable(safe_field(cmd, "Redo")) then
         cmd.Redo()
         return true
-    elseif button_id == mpc_adapter.BTN_LOOP
-        and type(seq) == "table"
-        and type(seq.Loop) == "table"
-    then
+    elseif button_id == mpc_adapter.BTN_LOOP and is_obj(safe_field(seq, "Loop")) then
         seq.Loop.value = not read_value(seq.Loop, false)
         return true
     elseif button_id == mpc_adapter.BTN_METRONOME
-        and type(seq) == "table"
-        and type(seq.MetronomeEnabled) == "table"
+        and is_obj(safe_field(seq, "MetronomeEnabled"))
     then
         seq.MetronomeEnabled.value = not read_value(seq.MetronomeEnabled, false)
         return true
@@ -1276,20 +1332,17 @@ local function dispatch_launch_clip(mpc_api, clip_aperture, payload_bytes)
     end
     local track_index = string_byte(payload_bytes, 1)
     local clip_row = string_byte(payload_bytes, 2)
-    local matrix = mpc_api.clipMatrix
+    local matrix = safe_field(mpc_api, "clipMatrix")
 
-    if clip_row == 0
-        and type(matrix) == "table"
-        and type(matrix.TriggerArrangeTrack) == "function"
-    then
+    if clip_row == 0 and is_callable(safe_field(matrix, "TriggerArrangeTrack")) then
         matrix.TriggerArrangeTrack(track_index)
         return true
     end
-    if type(clip_aperture) == "table" and type(clip_aperture.TriggerClip) == "function" then
+    if is_callable(safe_field(clip_aperture, "TriggerClip")) then
         clip_aperture.TriggerClip(track_index, clip_row)
         return true
     end
-    if type(matrix) == "table" and type(matrix.TriggerClip) == "function" then
+    if is_callable(safe_field(matrix, "TriggerClip")) then
         matrix.TriggerClip(track_index, clip_row)
         return true
     end
@@ -1298,12 +1351,14 @@ end
 
 local function dispatch_track_send(track, send_index, value_u8)
     local normalized = clamp_int(value_u8, 0, 127) / 127.0
-    if type(track.Sends) == "table" and type(track.Sends[send_index]) == "table" then
-        track.Sends[send_index].value = normalized
+    local sends = safe_field(track, "Sends")
+    local send_node = safe_field(sends, send_index)
+    if is_obj(send_node) then
+        send_node.value = normalized
         return true
     end
-    local send_field = track["Send" .. send_index]
-    if type(send_field) == "table" then
+    local send_field = safe_field(track, "Send" .. send_index)
+    if is_obj(send_field) then
         send_field.value = normalized
         return true
     end
@@ -1319,28 +1374,28 @@ local function dispatch_track_param(mpc_api, payload_bytes)
     local value_u8 = string_byte(payload_bytes, 3)
 
     local track = resolve_track(mpc_api, track_index)
-    if type(track) ~= "table" then
+    if not is_obj(track) then
         return false
     end
 
-    if param_id == mpc_adapter.PARAM_VOLUME and type(track.Volume) == "table" then
+    if param_id == mpc_adapter.PARAM_VOLUME and is_obj(safe_field(track, "Volume")) then
         track.Volume.value = clamp_int(value_u8, 0, 127) / 127.0
         return true
-    elseif param_id == mpc_adapter.PARAM_PAN and type(track.Pan) == "table" then
+    elseif param_id == mpc_adapter.PARAM_PAN and is_obj(safe_field(track, "Pan")) then
         track.Pan.value = clamp_int(value_u8, 0, 127) / 127.0
         return true
-    elseif param_id == mpc_adapter.PARAM_MUTE and type(track.Mute) == "table" then
+    elseif param_id == mpc_adapter.PARAM_MUTE and is_obj(safe_field(track, "Mute")) then
         track.Mute.value = (value_u8 ~= 0)
         return true
-    elseif param_id == mpc_adapter.PARAM_SOLO and type(track.Solo) == "table" then
+    elseif param_id == mpc_adapter.PARAM_SOLO and is_obj(safe_field(track, "Solo")) then
         track.Solo.value = (value_u8 ~= 0)
         return true
     elseif param_id == mpc_adapter.PARAM_MONITOR then
         local mode = clamp_int(value_u8, 0, 3)
-        if type(track.MonitorMode) == "table" then
+        if is_obj(safe_field(track, "MonitorMode")) then
             track.MonitorMode.value = mode
             return true
-        elseif type(track.Monitor) == "table" then
+        elseif is_obj(safe_field(track, "Monitor")) then
             track.Monitor.value = mode
             return true
         end
@@ -1397,15 +1452,14 @@ local function dispatch_rotate_qlink(mpc_api, payload_bytes)
     local delta_clicks = decode_i8(string_byte(payload_bytes, 2))
     local fine_mode = string_byte(payload_bytes, 3) ~= 0
 
-    local surface = mpc_api.controlSurface
-    if type(surface) ~= "table" or type(surface.qlinks) ~= "table" then
+    local surface = safe_field(mpc_api, "controlSurface")
+    local qlinks = safe_field(surface, "qlinks")
+    local qlink = safe_field(qlinks, qlink_index)
+    local twist_fn = safe_field(qlink, "Twist")
+    if not is_callable(twist_fn) then
         return false
     end
-    local qlink = surface.qlinks[qlink_index]
-    if type(qlink) ~= "table" or type(qlink.Twist) ~= "function" then
-        return false
-    end
-    qlink.Twist(delta_clicks, fine_mode)
+    twist_fn(delta_clicks, fine_mode)
     return true
 end
 
@@ -1416,11 +1470,13 @@ end
 
 local function count_available_tracks(tracks)
     local total = 0
-    if type(tracks.normalTracks) == "table" then
-        total = total + clamp_int(read_value(tracks.normalTracks.Count, 0), 0, 255)
+    local normal = safe_field(tracks, "normalTracks")
+    if is_obj(normal) then
+        total = total + clamp_int(read_value(safe_field(normal, "Count"), 0), 0, 255)
     end
-    if type(tracks.masterTracks) == "table" then
-        total = total + clamp_int(read_value(tracks.masterTracks.Count, 0), 0, 255)
+    local masters = safe_field(tracks, "masterTracks")
+    if is_obj(masters) then
+        total = total + clamp_int(read_value(safe_field(masters, "Count"), 0), 0, 255)
     end
     return total
 end
@@ -1429,11 +1485,10 @@ local function dispatch_select_track(mpc_api, payload_bytes)
     if #payload_bytes < layouts.CMD_SELECT_TRACK.header_bytes then
         return false
     end
-    local tracks = mpc_api.tracks
-    if type(tracks) ~= "table"
-        or type(tracks.currentTrack) ~= "table"
-        or type(tracks.currentTrack.Index) ~= "table"
-    then
+    local tracks = safe_field(mpc_api, "tracks")
+    local cur = safe_field(tracks, "currentTrack")
+    local idx_node = safe_field(cur, "Index")
+    if not is_obj(idx_node) then
         return false
     end
     local total_tracks = count_available_tracks(tracks)
@@ -1441,60 +1496,68 @@ local function dispatch_select_track(mpc_api, payload_bytes)
         return false
     end
     local req_index = string_byte(payload_bytes, 1)
-    tracks.currentTrack.Index.value = clamp_int(req_index, 0, total_tracks - 1)
+    idx_node.value = clamp_int(req_index, 0, total_tracks - 1)
     return true
 end
 
 local function dispatch_strip_roll(self, value_u8, pressed)
-    local seq = self.mpc.sequencer
-    if type(seq) ~= "table" then
+    local seq = safe_field(self.mpc, "sequencer")
+    if not is_obj(seq) then
         return false
     end
     local handled = false
-    if type(seq.arpeggiator) == "table" and type(seq.arpeggiator.SetEnabled) == "function" then
-        seq.arpeggiator.SetEnabled(pressed)
+    local arp = safe_field(seq, "arpeggiator")
+    local set_en = safe_field(arp, "SetEnabled")
+    if is_callable(set_en) then
+        set_en(pressed)
         self.strip_roll_active = pressed
         handled = true
     end
-    if type(seq.quantiser) == "table" and type(seq.quantiser.SetTimeDivision) == "function" then
+    local quant = safe_field(seq, "quantiser")
+    local set_div = safe_field(quant, "SetTimeDivision")
+    if is_callable(set_div) then
         local div_idx = clamp_int(math.floor(clamp_int(value_u8, 0, 127) * 7 / 127 + 0.5), 0, 7)
-        seq.quantiser.SetTimeDivision(div_idx)
+        set_div(div_idx)
         handled = true
     end
     return handled
 end
 
 local function dispatch_strip_fader(mpc_api, value_u8)
-    local tracks = mpc_api.tracks
-    if type(tracks) ~= "table" or type(tracks.currentTrack) ~= "table" then
+    local tracks = safe_field(mpc_api, "tracks")
+    local cur = safe_field(tracks, "currentTrack")
+    if not is_obj(cur) then
         return false
     end
-    local idx = clamp_int(read_value(tracks.currentTrack.Index, 0), 0, 255)
+    local idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
     local target = resolve_track(mpc_api, idx)
-    if type(target) ~= "table" or type(target.Volume) ~= "table" then
-        target = tracks.currentTrack
+    local vol_node = safe_field(target, "Volume")
+    if not is_obj(vol_node) then
+        vol_node = safe_field(cur, "Volume")
     end
-    if type(target.Volume) ~= "table" then
+    if not is_obj(vol_node) then
         return false
     end
-    target.Volume.value = clamp_int(value_u8, 0, 127) / 127.0
+    vol_node.value = clamp_int(value_u8, 0, 127) / 127.0
     return true
 end
 
 local function dispatch_strip_scrub(mpc_api, value_u8)
-    local seq = mpc_api.sequencer
-    if type(seq) ~= "table" or type(seq.JumpToPulse) ~= "function" then
+    local seq = safe_field(mpc_api, "sequencer")
+    local jump_fn = safe_field(seq, "JumpToPulse")
+    if not is_callable(jump_fn) then
         return false
     end
     local total_pulses = 0
-    if type(seq.GetEndOrLoop) == "function" then
-        local ok_len, end_val = pcall(seq.GetEndOrLoop)
+    local end_fn = safe_field(seq, "GetEndOrLoop")
+    if is_callable(end_fn) then
+        local ok_len, end_val = pcall(end_fn)
         if ok_len and type(end_val) == "number" and end_val > 0 then
             total_pulses = end_val
         end
     end
     local target_pulse = math.floor((clamp_int(value_u8, 0, 127) / 127.0) * total_pulses + 0.5)
-    seq.JumpToPulse(target_pulse)
+    jump_fn(target_pulse)
     return true
 end
 
@@ -1514,12 +1577,11 @@ local function dispatch_strip_action(self, payload_bytes)
         return dispatch_strip_scrub(self.mpc, value_u8)
     elseif mode == mpc_adapter.STRIP_MODE_OFF then
         if self.strip_roll_active then
-            local seq = self.mpc.sequencer
-            if type(seq) == "table"
-                and type(seq.arpeggiator) == "table"
-                and type(seq.arpeggiator.SetEnabled) == "function"
-            then
-                seq.arpeggiator.SetEnabled(false)
+            local seq = safe_field(self.mpc, "sequencer")
+            local arp = safe_field(seq, "arpeggiator")
+            local set_en = safe_field(arp, "SetEnabled")
+            if is_callable(set_en) then
+                set_en(false)
             end
             self.strip_roll_active = false
         end
@@ -1529,22 +1591,23 @@ local function dispatch_strip_action(self, payload_bytes)
 end
 
 local function finish_project_open(mpc_api)
-    local engine_mode = mpc_api.engineMode
-    if type(engine_mode) ~= "table" then
+    local engine_mode = safe_field(mpc_api, "engineMode")
+    if not is_obj(engine_mode) then
         return
     end
-    local popup = read_value(engine_mode.CurrentPopup, "")
-    local ui = mpc_api.ui
-    if popup == "New Project"
-        and type(ui) == "table"
-        and type(ui.popups) == "table"
-        and type(ui.popups.CloseCurrentPopup) == "function"
-    then
-        pcall(ui.popups.CloseCurrentPopup)
+    local popup = read_value(safe_field(engine_mode, "CurrentPopup"), "")
+    if popup == "New Project" then
+        local ui = safe_field(mpc_api, "ui")
+        local popups = safe_field(ui, "popups")
+        local close_fn = safe_field(popups, "CloseCurrentPopup")
+        if is_callable(close_fn) then
+            pcall(close_fn)
+        end
     end
-    if type(engine_mode.RequestModeChange) == "function" then
-        pcall(engine_mode.RequestModeChange, "Main Mode")
-    elseif type(engine_mode.CurrentMode) == "table" then
+    local req_fn = safe_field(engine_mode, "RequestModeChange")
+    if is_callable(req_fn) then
+        pcall(req_fn, "Main Mode")
+    elseif is_obj(safe_field(engine_mode, "CurrentMode")) then
         engine_mode.CurrentMode.value = "Main Mode"
     end
 end
@@ -1557,9 +1620,30 @@ local function resolve_project_path(project_index)
     if not ok or type(projects) ~= "table" then
         return nil
     end
-    local entry = projects[project_index]
-    if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
-        return entry[2]
+    local idx = project_index
+    if idx <= #projects then
+        local entry = projects[idx]
+        if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+            return entry[2]
+        end
+        return nil
+    end
+    idx = idx - #projects
+    if type(projects.demos) == "table" then
+        if idx <= #projects.demos then
+            local entry = projects.demos[idx]
+            if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+                return entry[2]
+            end
+            return nil
+        end
+        idx = idx - #projects.demos
+    end
+    if type(projects.templates) == "table" and idx <= #projects.templates then
+        local entry = projects.templates[idx]
+        if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
+            return entry[2]
+        end
     end
     return nil
 end
@@ -1573,65 +1657,85 @@ local function dispatch_window_action(mpc_api, payload_bytes)
     if mode_name == nil then
         return false
     end
-    local engine_mode = mpc_api.engineMode
-    if type(engine_mode) ~= "table" then
+    local engine_mode = safe_field(mpc_api, "engineMode")
+    if not is_obj(engine_mode) then
         return false
     end
-    if type(engine_mode.RequestModeChange) == "function" then
-        pcall(engine_mode.RequestModeChange, mode_name)
+    local req_fn = safe_field(engine_mode, "RequestModeChange")
+    if is_callable(req_fn) then
+        pcall(req_fn, mode_name)
         return true
     end
-    if type(engine_mode.CurrentMode) == "table" then
-        engine_mode.CurrentMode.value = mode_name
+    local cur_mode = safe_field(engine_mode, "CurrentMode")
+    if is_obj(cur_mode) then
+        cur_mode.value = mode_name
         return true
     end
     return false
 end
 
 local function dispatch_project_rpc(mpc_api, op, arg_a)
-    local project = mpc_api.project
+    local project = safe_field(mpc_api, "project")
     if op == 1 then
-        if type(project) == "table" and type(project.New) == "function" then
-            pcall(project.New, true)
+        local new_fn = safe_field(project, "New")
+        if is_callable(new_fn) then
+            pcall(new_fn, true)
             finish_project_open(mpc_api)
             return true
         end
-        local ui = mpc_api.ui
-        if type(ui) == "table" and type(ui.OpenEmptyProject) == "function" then
-            pcall(ui.OpenEmptyProject)
+        local ui = safe_field(mpc_api, "ui")
+        local open_empty = safe_field(ui, "OpenEmptyProject")
+        if is_callable(open_empty) then
+            pcall(open_empty)
             finish_project_open(mpc_api)
             return true
         end
-        local surface = mpc_api.controlSurface
-        if type(surface) == "table" and type(surface.emptyProject) == "table" then
-            local btn = surface.emptyProject
-            if type(btn.Hold) == "function" and type(btn.Release) == "function" then
-                pcall(btn.Hold)
-                pcall(btn.Release)
-                return true
-            end
+        local surface = safe_field(mpc_api, "controlSurface")
+        local btn = safe_field(surface, "emptyProject")
+        local hold_fn = safe_field(btn, "Hold")
+        local rel_fn = safe_field(btn, "Release")
+        if is_callable(hold_fn) and is_callable(rel_fn) then
+            pcall(hold_fn)
+            pcall(rel_fn)
+            return true
         end
     elseif op == 2 then
-        if type(project) == "table" and type(project.Load) == "function" then
+        local load_fn = safe_field(project, "Load")
+        if is_callable(load_fn) then
             local path = resolve_project_path(arg_a)
             if path ~= nil then
-                pcall(project.Load, path)
+                pcall(load_fn, path)
                 finish_project_open(mpc_api)
                 return true
             end
         end
-        if type(project) == "table" and type(project.Open) == "function" then
-            pcall(project.Open, arg_a)
+        local open_fn = safe_field(project, "Open")
+        if is_callable(open_fn) then
+            pcall(open_fn, arg_a)
             finish_project_open(mpc_api)
             return true
         end
     elseif op == 3 then
-        if type(project) == "table" and type(project.Save) == "function" then
-            pcall(project.Save)
+        local save_fn = safe_field(project, "Save")
+        if is_callable(save_fn) then
+            pcall(save_fn)
             return true
         end
     end
     return false
+end
+
+local function execute_effects_rpc(mpc_api, op, arg_a, arg_b)
+    local handled = dispatch_project_rpc(mpc_api, op, arg_a)
+    if not handled then
+        local effects = safe_field(mpc_api, "effects")
+        local dispatch_fn = safe_field(effects, "Dispatch")
+        if is_callable(dispatch_fn) then
+            pcall(dispatch_fn, op, arg_a, arg_b)
+            return true
+        end
+    end
+    return handled
 end
 
 local function dispatch_effects_rpc(self, payload_bytes)
@@ -1644,22 +1748,29 @@ local function dispatch_effects_rpc(self, payload_bytes)
     if op < mpc_adapter.EFFECTS_RPC_OP_MIN or op > mpc_adapter.EFFECTS_RPC_OP_MAX then
         return false
     end
-    local handled = dispatch_project_rpc(self.mpc, op, arg_a)
-    if not handled then
-        local effects = self.mpc.effects
-        if type(effects) == "table" and type(effects.Dispatch) == "function" then
-            pcall(effects.Dispatch, op, arg_a, arg_b)
-        end
+    if self.defer_project_rpc and (op == 1 or op == 2 or op == 3) then
+        self.pending_project_job = { op = op, arg_a = arg_a, arg_b = arg_b }
+    else
+        execute_effects_rpc(self.mpc, op, arg_a, arg_b)
     end
     self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
     return true
+end
+
+function mpc_adapter:run_pending_jobs()
+    local job = self.pending_project_job
+    if job == nil then
+        return false
+    end
+    self.pending_project_job = nil
+    return execute_effects_rpc(self.mpc, job.op, job.arg_a, job.arg_b)
 end
 
 function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
     assert(type(transport_inst) == "table", "transport_inst must be a table")
     assert(type(transport_inst.send) == "function", "transport_inst.send required")
     assert(type(transport_inst.on_message) == "function", "transport_inst.on_message required")
-    assert(type(mpc_api) == "table", "mpc_api must be a table")
+    assert(is_obj(mpc_api), "mpc_api must be a table or userdata")
 
     local instance = setmetatable({
         transport = transport_inst,
@@ -1668,6 +1779,8 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         mixer_first_track = 0,
         options = {},
         strip_roll_active = false,
+        defer_project_rpc = false,
+        pending_project_job = nil,
         last_effects_rpc = nil,
         last_transport_payload = nil,
         last_track_payload = nil,
@@ -1697,31 +1810,45 @@ function mpc_adapter:send_hello(api_version, flags)
 end
 
 function mpc_adapter:build_transport_payload()
-    local seq = self.mpc.sequencer
-    if type(seq) ~= "table" then
+    local seq = safe_field(self.mpc, "sequencer")
+    if not is_obj(seq) then
         return nil, "missing_sequencer"
     end
 
     local flags = 0
-    if read_value(seq.Playing, false) then
+    if read_value(safe_field(seq, "Playing"), false) then
         flags = flags | mpc_adapter.FLAG_PLAYING
     end
-    if read_value(seq.RecordState, 0) ~= 0 then
+    if read_value(safe_field(seq, "RecordState"), 0) ~= 0 then
         flags = flags | mpc_adapter.FLAG_RECORDING
     end
-    if read_value(seq.OverdubState, 0) ~= 0 then
+    if read_value(safe_field(seq, "OverdubState"), 0) ~= 0 then
         flags = flags | mpc_adapter.FLAG_OVERDUB
     end
-    if read_value(seq.Loop, false) then
+    if read_value(safe_field(seq, "Loop"), false) then
         flags = flags | mpc_adapter.FLAG_LOOP
     end
-    if read_value(seq.MetronomeEnabled, false) then
+    if read_value(safe_field(seq, "MetronomeEnabled"), false) then
         flags = flags | mpc_adapter.FLAG_METRONOME
     end
 
-    local bpm = type(seq.GetBPM) == "function" and seq.GetBPM() or 120.0
+    local bpm = 120.0
+    local get_bpm = safe_field(seq, "GetBPM")
+    if is_callable(get_bpm) then
+        local ok_bpm, val_bpm = pcall(get_bpm)
+        if ok_bpm and type(val_bpm) == "number" then
+            bpm = val_bpm
+        end
+    end
     local bpm_x100 = clamp_int(math.floor(bpm * 100 + 0.5), 0, mpc_adapter.BPM_X100_MAX)
-    local ticks = type(seq.PlayheadPosition) == "function" and seq.PlayheadPosition() or 0
+    local ticks = 0
+    local get_pos = safe_field(seq, "PlayheadPosition")
+    if is_callable(get_pos) then
+        local ok_pos, val_pos = pcall(get_pos)
+        if ok_pos and type(val_pos) == "number" then
+            ticks = val_pos
+        end
+    end
     local payload = string_char(flags) .. encode_u16_le(bpm_x100) .. encode_u32_le(ticks)
     return payload, nil
 end
@@ -1739,17 +1866,17 @@ function mpc_adapter:send_transport_state()
 end
 
 function mpc_adapter:build_track_payload()
-    local tracks = self.mpc.tracks
-    if type(tracks) ~= "table" or type(tracks.currentTrack) ~= "table" then
+    local tracks = safe_field(self.mpc, "tracks")
+    local current = safe_field(tracks, "currentTrack")
+    if not is_obj(current) then
         return nil, "missing_current_track"
     end
-    local current = tracks.currentTrack
-    local track_index = clamp_int(read_value(current.Index, 0), 0, 255)
+    local track_index = clamp_int(read_value(safe_field(current, "Index"), 0), 0, 255)
     local resolved = resolve_track(self.mpc, track_index)
-    local source = type(resolved) == "table" and resolved or current
+    local source = is_obj(resolved) and resolved or current
     local flags = read_track_flags(source)
-    local vol_u8 = norm_float_to_u7(read_value(source.Volume, 0.0), 0.0)
-    local pan_u8 = norm_float_to_u7(read_value(source.Pan, 0.5), 0.5)
+    local vol_u8 = norm_float_to_u7(read_value(safe_field(source, "Volume"), 0.0), 0.0)
+    local pan_u8 = norm_float_to_u7(read_value(safe_field(source, "Pan"), 0.5), 0.5)
     local name, has_name = read_string_field(current, { "Name" }, mpc_adapter.TRACK_NAME_BYTES_MAX)
     if not has_name or #name == 0 then
         name = read_string_field(source, { "Name" }, mpc_adapter.TRACK_NAME_BYTES_MAX)
@@ -1772,8 +1899,8 @@ function mpc_adapter:send_track_state()
 end
 
 function mpc_adapter:build_mixer_payload(first_track)
-    local tracks = self.mpc.tracks
-    if type(tracks) ~= "table" then
+    local tracks = safe_field(self.mpc, "tracks")
+    if not is_obj(tracks) then
         return nil, "missing_tracks"
     end
     local base_track = clamp_int(
@@ -1784,19 +1911,19 @@ function mpc_adapter:build_mixer_payload(first_track)
 
     for offset = 0, mpc_adapter.MIXER_TRACKS_MAX - 1 do
         local track = resolve_track(self.mpc, base_track + offset)
-        if type(track) ~= "table" then
+        if not is_obj(track) then
             break
         end
         local flags = read_track_flags(track)
-        local vol_u8 = norm_float_to_u7(read_value(track.Volume, 0.0), 0.0)
-        local pan_u8 = norm_float_to_u7(read_value(track.Pan, 0.5), 0.5)
+        local vol_u8 = norm_float_to_u7(read_value(safe_field(track, "Volume"), 0.0), 0.0)
+        local pan_u8 = norm_float_to_u7(read_value(safe_field(track, "Pan"), 0.5), 0.5)
         track_count = track_count + 1
         records[track_count] = string_char(flags, vol_u8, pan_u8)
     end
 
     if track_count == 0 then
         local total_tracks = count_available_tracks(tracks)
-        if total_tracks == 0 and type(tracks.normalTracks) == "table" then
+        if total_tracks == 0 and is_obj(safe_field(tracks, "normalTracks")) then
             return string_char(0, 0), nil
         end
         return nil, "missing_tracks"
@@ -1824,18 +1951,20 @@ function mpc_adapter:build_qlink_payload(qlink_index)
         return nil, "bad_qlink_index"
     end
     local idx = math.floor(qlink_index)
-    local surface = self.mpc.controlSurface
-    if type(surface) ~= "table" or type(surface.qlinks) ~= "table" then
+    local surface = safe_field(self.mpc, "controlSurface")
+    local qlinks = safe_field(surface, "qlinks")
+    if not is_obj(qlinks) then
         return nil, "missing_qlinks"
     end
-    local qlink = surface.qlinks[idx]
-    if type(qlink) ~= "table" then
+    local qlink = safe_field(qlinks, idx)
+    if not is_obj(qlink) then
         return nil, "missing_qlink"
     end
 
     local raw_val, has_val = read_number_field(qlink, { "value", "Value" }, 0)
-    if not has_val and type(qlink.GetValue) == "function" then
-        local ok_val, fetched = pcall(qlink.GetValue)
+    local get_val = safe_field(qlink, "GetValue")
+    if not has_val and is_callable(get_val) then
+        local ok_val, fetched = pcall(get_val)
         if ok_val and type(fetched) == "number" then
             raw_val, has_val = fetched, true
         end
@@ -1848,14 +1977,16 @@ function mpc_adapter:build_qlink_payload(qlink_index)
     end
 
     local value_u8
-    if type(qlink.value) ~= "number"
-        and type(qlink.Value) == "table"
-        and type(qlink.Value.value) == "number"
-        and math.type(qlink.Value.value) == "float"
-        and qlink.Value.value >= 0.0
-        and qlink.Value.value <= 1.0
+    local qval_node = safe_field(qlink, "Value")
+    local qval_inner = read_value(qval_node, nil)
+    if type(safe_field(qlink, "value")) ~= "number"
+        and is_obj(qval_node)
+        and type(qval_inner) == "number"
+        and math.type(qval_inner) == "float"
+        and qval_inner >= 0.0
+        and qval_inner <= 1.0
     then
-        value_u8 = norm_float_to_u7(qlink.Value.value, 0.0)
+        value_u8 = norm_float_to_u7(qval_inner, 0.0)
     else
         value_u8 = clamp_int(math.floor(raw_val + 0.5), 0, 127)
     end
@@ -1865,8 +1996,8 @@ function mpc_adapter:build_qlink_payload(qlink_index)
 end
 
 function mpc_adapter:build_timeline_payload()
-    local seq = self.mpc.sequencer
-    if type(seq) ~= "table" then
+    local seq = safe_field(self.mpc, "sequencer")
+    if not is_obj(seq) then
         return nil, "missing_sequencer"
     end
 
@@ -1916,30 +2047,34 @@ function mpc_adapter:build_timeline_payload()
 end
 
 local function resolve_active_sequence(mpc_api)
-    local seq = mpc_api.sequencer
-    if type(seq) == "table" and type(seq.currentSequence) == "table" then
-        return seq.currentSequence
+    local seq = safe_field(mpc_api, "sequencer")
+    local cur_seq = safe_field(seq, "currentSequence")
+    if is_obj(cur_seq) then
+        return cur_seq
     end
-    local seqs = mpc_api.sequences
-    if type(seqs) ~= "table" then
+    local seqs = safe_field(mpc_api, "sequences")
+    if not is_obj(seqs) then
         return nil
     end
-    if type(seqs.currentSequence) == "table" then
-        return seqs.currentSequence
+    local seqs_cur = safe_field(seqs, "currentSequence")
+    if is_obj(seqs_cur) then
+        return seqs_cur
     end
     local active_idx, has_idx = read_number_field(seqs, { "ActiveIndex", "activeIndex" }, 0)
-    if has_idx and type(seqs[active_idx]) == "table" then
-        return seqs[active_idx]
+    local active_seq = has_idx and safe_field(seqs, active_idx) or nil
+    if is_obj(active_seq) then
+        return active_seq
     end
-    if type(seqs[0]) == "table" then
-        return seqs[0]
+    local first_seq = safe_field(seqs, 0)
+    if is_obj(first_seq) then
+        return first_seq
     end
     return nil
 end
 
 function mpc_adapter:build_sequence_payload()
     local current_seq = resolve_active_sequence(self.mpc)
-    if type(current_seq) ~= "table" then
+    if not is_obj(current_seq) then
         return nil, "missing_sequence"
     end
 
@@ -2008,16 +2143,17 @@ local function poll_single_delta(self, msg_type, payload, cache_key)
 end
 
 function mpc_adapter:build_track_meta_payload(track_index)
-    local tracks = self.mpc.tracks
-    if type(tracks) ~= "table" then
+    local tracks = safe_field(self.mpc, "tracks")
+    if not is_obj(tracks) then
         return nil, "missing_tracks"
     end
+    local cur = safe_field(tracks, "currentTrack")
     local idx = track_index
     if idx == nil then
-        if type(tracks.currentTrack) ~= "table" then
+        if not is_obj(cur) then
             return nil, "missing_current_track"
         end
-        idx = clamp_int(read_value(tracks.currentTrack.Index, 0), 0, 255)
+        idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
     elseif type(idx) ~= "number" or idx < 0 or idx > 255 then
         return nil, "bad_track_index"
     else
@@ -2025,8 +2161,8 @@ function mpc_adapter:build_track_meta_payload(track_index)
     end
 
     local resolved = resolve_track(self.mpc, idx)
-    local source = type(resolved) == "table" and resolved or tracks.currentTrack
-    if type(source) ~= "table" then
+    local source = is_obj(resolved) and resolved or cur
+    if not is_obj(source) then
         return nil, "missing_track"
     end
 
@@ -2067,15 +2203,16 @@ function mpc_adapter:build_clip_payload(col, row)
         return nil, "bad_clip_coord"
     end
     local aperture = self.clip_aperture
-    if type(aperture) ~= "table" or type(aperture.clipProperties) ~= "table" then
+    local props = safe_field(aperture, "clipProperties")
+    if not is_obj(props) then
         return nil, "missing_clip_properties"
     end
-    local col_tbl = aperture.clipProperties[col_i]
-    if type(col_tbl) ~= "table" then
+    local col_tbl = safe_field(props, col_i)
+    if not is_obj(col_tbl) then
         return nil, "missing_clip"
     end
-    local clip = col_tbl[row_i]
-    if type(clip) ~= "table" then
+    local clip = safe_field(col_tbl, row_i)
+    if not is_obj(clip) then
         return nil, "missing_clip"
     end
 
@@ -2111,29 +2248,31 @@ function mpc_adapter:build_clip_payload(col, row)
 end
 
 function mpc_adapter:build_key_lights_payload()
-    local tracks = self.mpc.tracks
-    if type(tracks) ~= "table" or type(tracks.currentTrack) ~= "table" then
+    local tracks = safe_field(self.mpc, "tracks")
+    local cur = safe_field(tracks, "currentTrack")
+    if not is_obj(cur) then
         return nil, "missing_current_track"
     end
-    local idx = clamp_int(read_value(tracks.currentTrack.Index, 0), 0, 255)
+    local idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
     local resolved = resolve_track(self.mpc, idx)
-    local source = type(resolved) == "table" and resolved or tracks.currentTrack
+    local source = is_obj(resolved) and resolved or cur
     local track_type = read_string_field(source, { "Type" }, 32)
     if string.find(string.lower(track_type), "drum", 1, true) == nil then
         return nil, "not_drum_track"
     end
 
-    local surface = self.mpc.controlSurface
-    if type(surface) ~= "table" or type(surface.pads) ~= "table" then
+    local surface = safe_field(self.mpc, "controlSurface")
+    local pads = safe_field(surface, "pads")
+    if not is_obj(pads) then
         return nil, "missing_pads"
     end
 
     local pad_bytes = {}
     local any_pad = false
     for pad_idx = 0, mpc_adapter.KEY_LIGHTS_PADS_COUNT - 1 do
-        local pad = surface.pads[pad_idx]
+        local pad = safe_field(pads, pad_idx)
         local color_val = 0
-        if type(pad) == "table" then
+        if is_obj(pad) then
             any_pad = true
             color_val = read_number_field(pad, { "Colour", "Color" }, 0)
         end
@@ -2153,23 +2292,25 @@ function mpc_adapter:build_key_lights_payload()
 end
 
 local function resolve_song_steps(mpc_api)
-    local song = mpc_api.song
-    if type(song) == "table" and type(song.steps) == "table" then
-        return song.steps
+    local song = safe_field(mpc_api, "song")
+    local song_steps = safe_field(song, "steps")
+    if is_obj(song_steps) then
+        return song_steps
     end
-    local seq = mpc_api.sequencer
-    if type(seq) == "table" and type(seq.songSteps) == "table" then
-        return seq.songSteps
+    local seq = safe_field(mpc_api, "sequencer")
+    local seq_steps = safe_field(seq, "songSteps")
+    if is_obj(seq_steps) then
+        return seq_steps
     end
     return nil
 end
 
 function mpc_adapter:build_song_payload()
     local steps = resolve_song_steps(self.mpc)
-    if type(steps) ~= "table" then
+    if not is_obj(steps) then
         return nil, "missing_song"
     end
-    local zero_based = type(steps[0]) == "table"
+    local zero_based = is_obj(safe_field(steps, 0))
     local count_val, has_count = read_number_field(steps, { "Count", "count" }, 0)
     local max_steps = mpc_adapter.SONG_STEPS_MAX
     local limit = has_count and clamp_int(count_val, 0, max_steps) or max_steps
@@ -2177,8 +2318,8 @@ function mpc_adapter:build_song_payload()
     local step_count = 0
 
     for idx = 0, limit - 1 do
-        local step = zero_based and steps[idx] or steps[idx + 1]
-        if type(step) ~= "table" then
+        local step = zero_based and safe_field(steps, idx) or safe_field(steps, idx + 1)
+        if not is_obj(step) then
             break
         end
         local seq_idx = clamp_int(
@@ -2212,12 +2353,13 @@ function mpc_adapter:build_sound_knob_payload(knob_index)
         return nil, "bad_sound_knob_index"
     end
     local idx = math.floor(knob_index)
-    local sound = self.mpc.sound
-    if type(sound) ~= "table" or type(sound.knobs) ~= "table" then
+    local sound = safe_field(self.mpc, "sound")
+    local knobs = safe_field(sound, "knobs")
+    if not is_obj(knobs) then
         return nil, "missing_sound_knobs"
     end
-    local knob = sound.knobs[idx]
-    if type(knob) ~= "table" then
+    local knob = safe_field(knobs, idx)
+    if not is_obj(knob) then
         return nil, "missing_sound_knob"
     end
 
@@ -2267,8 +2409,9 @@ function mpc_adapter:build_sound_knob_payload(knob_index)
 end
 
 local function poll_sound_knob_deltas(self)
-    local sound = self.mpc.sound
-    if type(sound) ~= "table" or type(sound.knobs) ~= "table" then
+    local sound = safe_field(self.mpc, "sound")
+    local knobs = safe_field(sound, "knobs")
+    if not is_obj(knobs) then
         return 0
     end
     local sent_count = 0
@@ -2285,9 +2428,7 @@ local function poll_sound_knob_deltas(self)
 end
 
 local function poll_clip_deltas(self)
-    if type(self.clip_aperture) ~= "table"
-        or type(self.clip_aperture.clipProperties) ~= "table"
-    then
+    if not is_obj(safe_field(self.clip_aperture, "clipProperties")) then
         return 0
     end
     local sent_count = 0
@@ -2404,22 +2545,24 @@ end
 
 local function resolve_mpc_context(globals)
     local ctrl = globals.kompleteKontrolS61Controls
-    local midi_out = (type(ctrl) == "table" and ctrl.midiOut) or globals.midiOut
-    local timer = (type(ctrl) == "table" and ctrl.timer) or globals.timer
-    local aperture = (type(ctrl) == "table" and ctrl.clipMatrixAperture)
+    local midi_out = (is_obj(ctrl) and safe_field(ctrl, "midiOut")) or globals.midiOut
+    local timer = (is_obj(ctrl) and safe_field(ctrl, "timer")) or globals.timer
+    local aperture = (is_obj(ctrl) and safe_field(ctrl, "clipMatrixAperture"))
         or globals.clipMatrixAperture
     return globals.mpc, midi_out, timer, aperture
 end
 
 local function stop_timer_if_present(timer)
-    if type(timer) == "table" and type(timer.Stop) == "function" then
-        timer.Stop()
+    local stop_fn = safe_field(timer, "Stop")
+    if is_callable(stop_fn) then
+        stop_fn()
     end
 end
 
 local function start_timer_if_present(timer, interval_ms)
-    if type(timer) == "table" and type(timer.Start) == "function" then
-        timer.Start(interval_ms)
+    local start_fn = safe_field(timer, "Start")
+    if is_callable(start_fn) then
+        start_fn(interval_ms)
     end
 end
 
@@ -2429,15 +2572,16 @@ end
 local function create_on_load_handler(globals, state)
     return function()
         local mpc_api, midi_out, timer, aperture = resolve_mpc_context(globals)
-        if type(mpc_api) ~= "table"
-            or type(midi_out) ~= "table"
-            or type(midi_out.SendMIDISysex) ~= "function"
+        if not is_obj(mpc_api)
+            or not is_obj(midi_out)
+            or not is_callable(safe_field(midi_out, "SendMIDISysex"))
         then
             return false, "missing_mpc_runtime"
         end
         local sender = transport_midi.mpc_sysex_sender(midi_out, mpc_adapter.HELPER_PORT_INDEX)
         local tr = transport_midi.new(sender)
         local adapter = mpc_adapter.new(tr, mpc_api, aperture)
+        adapter.defer_project_rpc = true
         local ok_seen, err_seen = tr:on_message(function()
             state.helper_seen = true
         end)
@@ -2485,7 +2629,7 @@ local function create_handle_midi_cc(state)
             return false, "not_loaded"
         end
         local channel, cc, value
-        if type(arg1) == "table" then
+        if is_obj(arg1) then
             channel, cc, value = arg2, arg3, arg4
         else
             channel, cc, value = arg1, arg2, arg3
@@ -2501,10 +2645,14 @@ local function create_handle_timer(state)
         end
         local tick = state.tick_count
         state.tick_count = tick + 1
-        if not state.helper_seen and (tick % mpc_adapter.IDLE_POLL_DIVISOR) ~= 0 then
+        local has_job = state.adapter.pending_project_job ~= nil
+        if not has_job and not state.helper_seen
+            and (tick % mpc_adapter.IDLE_POLL_DIVISOR) ~= 0
+        then
             return 0
         end
         state.in_timer = true
+        pcall(state.adapter.run_pending_jobs, state.adapter)
         local ok, sent = pcall(state.adapter.poll_state_deltas, state.adapter)
         state.in_timer = false
         return ok and sent or 0

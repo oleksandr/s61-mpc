@@ -71,7 +71,7 @@ discover: ## Discover standalone MPCs on the local network
 probe-abi: ## Probe MPC Lua C-ABI symbol exports over SSH (HOST=<ip>)
 	$(PYTHON) tools/mpc_deploy.py --host $(HOST) --probe-abi
 
-deploy: ## Deploy to MPC over SSH, preserving options.txt/samples.txt (HOST=<ip>)
+deploy: bundle-lua ## Deploy to MPC over SSH, preserving options.txt/samples.txt (HOST=<ip>)
 	$(PYTHON) tools/mpc_deploy.py --host $(HOST) --deploy --restart
 
 deploy-dry: ## Dry-run deployment check against MPC (HOST=<ip>)
