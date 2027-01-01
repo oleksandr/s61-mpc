@@ -56,8 +56,97 @@ static int read_size = READ_SIZE;            /* at least one packet */
 static _Alignas(struct usbdevfs_urb) unsigned char
     reads_storage[READS][sizeof(struct usbdevfs_urb)];
 static unsigned char read_data[READS][READ_MAX];
+static unsigned char usb_descriptors[USB_DESCRIPTORS_MAX];
 static int waiting;                          /* how many URBs the kernel holds */
 static long long first_error, last_error;    /* since the last good report, or 0 */
+static unsigned failed_reads;                /* failed reads since last reset */
+static const usb_io_ops_t *io_ops = NULL;    /* NULL uses real Linux sysfs/usbdevfs backend */
+static void *io_ctx = NULL;
+
+void usb_set_io_ops(const usb_io_ops_t *ops, void *ctx) {
+    io_ops = ops;
+    io_ctx = (ops != NULL) ? ctx : NULL;
+}
+
+void usb_reset_state(void) {
+    keyboard_model = &models[0];
+    interface = -1;
+    in = 0;
+    out = 0;
+    read_size = READ_SIZE;
+    memset(reads_storage, 0, sizeof(reads_storage));
+    memset(read_data, 0, sizeof(read_data));
+    memset(usb_descriptors, 0, sizeof(usb_descriptors));
+    waiting = 0;
+    first_error = 0;
+    last_error = 0;
+    failed_reads = 0;
+    io_ops = NULL;
+    io_ctx = NULL;
+}
+
+static int do_open_device(const char *path) {
+    s61_assert(path != NULL);
+    const usb_io_ops_t *ops = io_ops;
+    if (ops != NULL && ops->open_device != NULL) {
+        return ops->open_device(io_ctx, path);
+    }
+    return open(path, O_RDWR | O_CLOEXEC);
+}
+
+static int do_close_device(int fd) {
+    s61_assert(fd >= 0);
+    const usb_io_ops_t *ops = io_ops;
+    if (ops != NULL && ops->close_device != NULL) {
+        return ops->close_device(io_ctx, fd);
+    }
+    return close(fd);
+}
+
+static ssize_t do_read_descriptors(int fd, void *buf, size_t cap) {
+    s61_assert(fd >= 0);
+    s61_assert(buf != NULL);
+    s61_assert(cap > 0U);
+    const usb_io_ops_t *ops = io_ops;
+    if (ops != NULL && ops->read_descriptors != NULL) {
+        return ops->read_descriptors(io_ctx, fd, buf, cap);
+    }
+    return read(fd, buf, cap);
+}
+
+/* Signal-safe when io_ops == NULL (production). */
+static int do_ioctl(int fd, unsigned long request, void *arg) {
+    const usb_io_ops_t *ops = io_ops;
+    if (ops != NULL && ops->ioctl_cmd != NULL) {
+        return ops->ioctl_cmd(io_ctx, fd, request, arg);
+    }
+    return ioctl(fd, request, arg);
+}
+
+static long long do_monotonic_ms(void) {
+    const usb_io_ops_t *ops = io_ops;
+    if (ops != NULL && ops->monotonic_ms != NULL) {
+        long long now = ops->monotonic_ms(io_ctx);
+        s61_assert(now > 0);
+        return now;
+    }
+    struct timespec t;
+    int rc = clock_gettime(CLOCK_MONOTONIC, &t);
+    s61_assert(rc == 0);
+    (void)rc;
+    long long now = (long long)t.tv_sec * 1000LL + (long long)(t.tv_nsec / 1000000L) + 1;
+    s61_assert(now > 0);
+    return now;
+}
+
+static void do_sleep_us(unsigned int usec) {
+    const usb_io_ops_t *ops = io_ops;
+    if (ops != NULL && ops->sleep_us != NULL) {
+        ops->sleep_us(io_ctx, usec);
+        return;
+    }
+    (void)usleep(usec);
+}
 
 static struct usbdevfs_urb *urb_at(int index) {
     s61_assert(index >= 0);
@@ -111,14 +200,11 @@ static int number_of(const char *folder, const char *name, int base) {
     return number;
 }
 
-static const struct keyboard_model *model_of(const char *folder) {
-    s61_assert(folder != NULL);
+static const struct keyboard_model *model_for_ids(int vendor, int product) {
     s61_assert(sizeof(models) / sizeof(models[0]) > 0U);
-
-    if (number_of(folder, "idVendor", 16) != VENDOR) {
+    if (vendor != VENDOR) {
         return NULL;
     }
-    int product = number_of(folder, "idProduct", 16);
     for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
         if (models[i].product == product) {
             return &models[i];
@@ -127,21 +213,61 @@ static const struct keyboard_model *model_of(const char *folder) {
     return NULL;
 }
 
-int usb_open(char *path, size_t n) {
+static const struct keyboard_model *model_of(const char *folder) {
+    s61_assert(folder != NULL);
+    int vendor = number_of(folder, "idVendor", 16);
+    int product = number_of(folder, "idProduct", 16);
+    return model_for_ids(vendor, product);
+}
+
+static int usb_open_injected(char *path, size_t n) {
+    s61_assert(path != NULL);
+    s61_assert(n > 0U);
+    s61_assert(io_ops != NULL && io_ops->find_device != NULL);
+
+    int fd = -1;
+    int error = ENODEV;
+    for (size_t i = 0; i < USB_DIR_ENTRIES_MAX && fd < 0; i++) {
+        usb_device_entry_t entry;
+        memset(&entry, 0, sizeof(entry));
+        int rc = io_ops->find_device(io_ctx, i, &entry);
+        if (rc < 0) {
+            return -1;
+        }
+        if (rc == 0) {
+            break;
+        }
+        const struct keyboard_model *model = model_for_ids(entry.vendor, entry.product);
+        if (model == NULL || entry.bus < 0 || entry.device < 0) {
+            continue;
+        }
+        int written = snprintf(path, n, "/dev/bus/usb/%03d/%03d", entry.bus, entry.device);
+        if (written < 0 || (size_t)written >= n) {
+            continue;
+        }
+        fd = do_open_device(path);
+        error = errno;
+        if (fd >= 0) {
+            keyboard_model = model;
+        }
+    }
+    errno = error;
+    return fd;
+}
+
+static int usb_open_sysfs(char *path, size_t n) {
     s61_assert(path != NULL);
     s61_assert(n > 0U);
 
-    path[0] = '\0';
     DIR *d = opendir(DEVICES);
     if (d == NULL) {
         return -1;
     }
 
-    struct dirent *e = NULL;
     int fd = -1;
     int error = ENODEV;
     for (int entries = 0; entries < USB_DIR_ENTRIES_MAX && fd < 0; entries++) {
-        e = readdir(d);
+        struct dirent *e = readdir(d);
         if (e == NULL) {
             break;
         }
@@ -158,7 +284,7 @@ int usb_open(char *path, size_t n) {
         if (written < 0 || (size_t)written >= n) {
             continue;
         }
-        fd = open(path, O_RDWR | O_CLOEXEC);
+        fd = do_open_device(path);
         error = errno;
         if (fd >= 0) {
             keyboard_model = model;
@@ -167,6 +293,17 @@ int usb_open(char *path, size_t n) {
     (void)closedir(d);
     errno = error;
     return fd;
+}
+
+int usb_open(char *path, size_t n) {
+    s61_assert(path != NULL);
+    s61_assert(n > 0U);
+
+    path[0] = '\0';
+    if (io_ops != NULL && io_ops->find_device != NULL) {
+        return usb_open_injected(path, n);
+    }
+    return usb_open_sysfs(path, n);
 }
 
 // Find the HID interface and its two interrupt endpoints in the device's descriptors.
@@ -187,6 +324,7 @@ static int find_controls(const unsigned char *d, size_t length) {
             hid = (d[i + 5] == 3 && d[i + 3] == 0) ? (int)d[i + 2] : -1;
             ep_in = 0;
             ep_out = 0;
+            packet_size = READ_SIZE;
         }
         if (d[i + 1] != 5 || d[i] < 7 || hid < 0 || (d[i + 3] & 3) != 3) {
             continue;
@@ -222,7 +360,7 @@ static int start_read(int fd, struct usbdevfs_urb *request) {
     request->endpoint = (unsigned char)in;
     request->buffer = read_data[i];
     request->buffer_length = read_size;
-    if (ioctl(fd, USBDEVFS_SUBMITURB, request) != 0) {
+    if (do_ioctl(fd, USBDEVFS_SUBMITURB, request) != 0) {
         return -1;
     }
     waiting++;
@@ -233,12 +371,7 @@ static int start_read(int fd, struct usbdevfs_urb *request) {
 
 // Whether the reads have failed for too long. A bad cable or interference passes.
 static int fails_for_good(void) {
-    struct timespec t;
-    int rc = clock_gettime(CLOCK_MONOTONIC, &t);
-    s61_assert(rc == 0);
-    (void)rc;
-
-    long long now = (long long)t.tv_sec * 1000LL + (long long)(t.tv_nsec / 1000000L) + 1;
+    long long now = do_monotonic_ms();
     s61_assert(now > 0);
     if (first_error == 0 || now - last_error > ERROR_GAP_MS) {
         first_error = now;
@@ -257,14 +390,14 @@ void keyboard_release(int fd) {
         .ifno = (int)iface,
         .ioctl_code = USBDEVFS_CONNECT,
     };
-    (void)ioctl(fd, USBDEVFS_RELEASEINTERFACE, &number);
-    (void)ioctl(fd, USBDEVFS_IOCTL, &connect);
+    (void)do_ioctl(fd, USBDEVFS_RELEASEINTERFACE, &number);
+    (void)do_ioctl(fd, USBDEVFS_IOCTL, &connect);
 }
 
 void keyboard_close(int fd) {
     s61_assert(fd >= 0);
     keyboard_release(fd);
-    int rc = close(fd);
+    int rc = do_close_device(fd);
     (void)rc;
 }
 
@@ -272,13 +405,12 @@ void keyboard_close(int fd) {
 static int claim(int fd) {
     s61_assert(fd >= 0);
 
-    static unsigned char descriptors[USB_DESCRIPTORS_MAX];
-    ssize_t length = read(fd, descriptors, sizeof(descriptors));
+    ssize_t length = do_read_descriptors(fd, usb_descriptors, sizeof(usb_descriptors));
     if (length < 0) {
         return -1;
     }
-    s61_assert((size_t)length <= sizeof(descriptors));
-    if (!find_controls(descriptors, (size_t)length)) {
+    s61_assert((size_t)length <= sizeof(usb_descriptors));
+    if (!find_controls(usb_descriptors, (size_t)length)) {
         errno = ENXIO;
         return -1;
     }
@@ -291,7 +423,7 @@ static int claim(int fd) {
         .flags = USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER,
         .driver = "usbfs",
     };
-    if (ioctl(fd, USBDEVFS_DISCONNECT_CLAIM, &wanted) != 0) {
+    if (do_ioctl(fd, USBDEVFS_DISCONNECT_CLAIM, &wanted) != 0) {
         return -1;
     }
     waiting = 0;
@@ -317,7 +449,7 @@ int keyboard_open(char *path, size_t n) {
         return fd;
     }
     int error = errno;
-    (void)close(fd);
+    (void)do_close_device(fd);
     errno = error;
     return -1;
 }
@@ -328,14 +460,13 @@ ssize_t keyboard_read(int fd, void *data, size_t size) {
     s61_assert(size > 0U);
 
     struct usbdevfs_urb *done = NULL;
-    if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &done) != 0) {
+    if (do_ioctl(fd, USBDEVFS_REAPURBNDELAY, &done) != 0) {
         return -1;
     }
     s61_assert(done != NULL);
     (void)urb_index(done);
     s61_assert(waiting > 0);
 
-    static unsigned failed;
     waiting--;
     int status = done->status;
     int length = done->actual_length;
@@ -353,10 +484,10 @@ ssize_t keyboard_read(int fd, void *data, size_t size) {
         }
         unsigned endpoint = (unsigned)in;
         if (status == -EPIPE) {
-            (void)ioctl(fd, USBDEVFS_CLEAR_HALT, &endpoint);
+            (void)do_ioctl(fd, USBDEVFS_CLEAR_HALT, &endpoint);
         }
-        if (++failed % READS == 0) {
-            (void)usleep(ERROR_REST_MS * 1000);
+        if (++failed_reads % READS == 0) {
+            do_sleep_us(ERROR_REST_MS * 1000U);
         }
     }
     if (start_read(fd, done) != 0 && waiting == 0) {
@@ -381,10 +512,10 @@ ssize_t keyboard_write(int fd, const void *data, size_t size) {
         .timeout = WRITE_MS,
         .data = (void *)(uintptr_t)data,
     };
-    int sent = ioctl(fd, USBDEVFS_BULK, &report);
+    int sent = do_ioctl(fd, USBDEVFS_BULK, &report);
     if (sent < 0 && errno == EPIPE) {
         unsigned endpoint = (unsigned)ep_out;
-        (void)ioctl(fd, USBDEVFS_CLEAR_HALT, &endpoint);
+        (void)do_ioctl(fd, USBDEVFS_CLEAR_HALT, &endpoint);
         errno = EPIPE;
     }
     return sent;

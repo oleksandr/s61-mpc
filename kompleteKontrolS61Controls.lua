@@ -670,7 +670,12 @@ mpc_adapter.API_VERSION = 0x01
 mpc_adapter.HELPER_PORT_INDEX = 0
 mpc_adapter.TIMER_INTERVAL_MS = 40
 mpc_adapter.TRACK_NAME_BYTES_MAX = layouts.STATE_TRACK.text_bytes_max
+mpc_adapter.MIXER_TRACKS_MAX = layouts.STATE_MIXER.record_count_max
 mpc_adapter.QLINK_INDEX_MAX = 15
+mpc_adapter.QLINK_NAME_BYTES_MAX = layouts.STATE_QLINK.text_bytes_max
+mpc_adapter.SEQUENCE_NAME_BYTES_MAX = layouts.STATE_SEQUENCE.text_bytes_max
+mpc_adapter.SETUP_OPTIONS_MAX = layouts.SETUP_OPTIONS_SYNC.opaque_bytes_max
+mpc_adapter.SETUP_SYNC_VERSION = 1
 mpc_adapter.BPM_X100_MAX = 65535
 mpc_adapter.PLAYHEAD_TICKS_MAX = 0xFFFFFFFF
 
@@ -681,10 +686,16 @@ mpc_adapter.FLAG_OVERDUB = layouts.transport_flag.OVERDUB
 mpc_adapter.FLAG_LOOP = layouts.transport_flag.LOOP
 mpc_adapter.FLAG_METRONOME = layouts.transport_flag.METRONOME
 
--- Track state flag bits (MSG_STATE_TRACK byte 1).
+-- Track state flag bits (MSG_STATE_TRACK byte 1 / MSG_STATE_MIXER record byte 0).
 mpc_adapter.TRACK_FLAG_MUTE = layouts.track_flag.MUTE
 mpc_adapter.TRACK_FLAG_SOLO = layouts.track_flag.SOLO
 mpc_adapter.TRACK_FLAG_ARMED = layouts.track_flag.ARMED
+
+-- Timeline and sequence flag bits.
+mpc_adapter.TIMELINE_FLAG_LOOP = layouts.timeline_flag.LOOP
+mpc_adapter.TIMELINE_FLAG_PUNCH = layouts.timeline_flag.PUNCH
+mpc_adapter.SEQUENCE_FLAG_USED = layouts.sequence_flag.USED
+mpc_adapter.SEQUENCE_FLAG_ACTIVE = layouts.sequence_flag.ACTIVE
 
 -- Button IDs (MSG_CMD_PRESS_BUTTON byte 0).
 mpc_adapter.BTN_PLAY = layouts.mpc_button.PLAY
@@ -701,9 +712,18 @@ mpc_adapter.PARAM_VOLUME = layouts.track_param.VOLUME
 mpc_adapter.PARAM_PAN = layouts.track_param.PAN
 mpc_adapter.PARAM_MUTE = layouts.track_param.MUTE
 mpc_adapter.PARAM_SOLO = layouts.track_param.SOLO
+mpc_adapter.PARAM_MONITOR = layouts.track_param.MONITOR
+mpc_adapter.PARAM_SEND_1 = layouts.track_param.SEND_1
+mpc_adapter.PARAM_SEND_2 = layouts.track_param.SEND_2
+mpc_adapter.PARAM_SEND_3 = layouts.track_param.SEND_3
+mpc_adapter.PARAM_SEND_4 = layouts.track_param.SEND_4
 
 assert(mpc_adapter.TRACK_NAME_BYTES_MAX <= 64, "TRACK_NAME_BYTES_MAX out of bound")
+assert(mpc_adapter.MIXER_TRACKS_MAX == 8, "MIXER_TRACKS_MAX must be 8")
 assert(mpc_adapter.QLINK_INDEX_MAX == 15, "QLINK_INDEX_MAX must match 16 Q-Links")
+assert(mpc_adapter.QLINK_NAME_BYTES_MAX <= 64, "QLINK_NAME_BYTES_MAX out of bound")
+assert(mpc_adapter.SEQUENCE_NAME_BYTES_MAX <= 64, "SEQUENCE_NAME_BYTES_MAX out of bound")
+assert(mpc_adapter.SETUP_OPTIONS_MAX == 20, "SETUP_OPTIONS_MAX must be 20")
 assert(mpc_adapter.TIMER_INTERVAL_MS >= 10, "TIMER_INTERVAL_MS below lower bound")
 assert(mpc_adapter.TIMER_INTERVAL_MS <= 1000, "TIMER_INTERVAL_MS exceeds upper bound")
 
@@ -729,6 +749,75 @@ local function read_value(node, fallback)
         return node.value
     end
     return fallback
+end
+
+local function norm_float_to_u7(value, default_val)
+    if type(value) ~= "number" then
+        value = default_val
+    end
+    return clamp_int(math.floor(value * 127 + 0.5), 0, 127)
+end
+
+local function read_number_field(tbl, keys, fallback)
+    for index = 1, #keys do
+        local field = tbl[keys[index]]
+        if type(field) == "table" and type(field.value) == "number" then
+            return field.value, true
+        elseif type(field) == "number" then
+            return field, true
+        elseif type(field) == "function" then
+            local ok, val = pcall(field)
+            if ok and type(val) == "number" then
+                return val, true
+            end
+        end
+    end
+    return fallback, false
+end
+
+local function read_bool_field(tbl, keys, fallback)
+    for index = 1, #keys do
+        local field = tbl[keys[index]]
+        if type(field) == "table" and type(field.value) == "boolean" then
+            return field.value, true
+        elseif type(field) == "boolean" then
+            return field, true
+        end
+    end
+    return fallback, false
+end
+
+local function read_string_field(tbl, keys, max_bytes)
+    for index = 1, #keys do
+        local field = tbl[keys[index]]
+        local text = nil
+        if type(field) == "table" and type(field.value) == "string" then
+            text = field.value
+        elseif type(field) == "string" then
+            text = field
+        end
+        if text ~= nil then
+            if #text > max_bytes then
+                return string.sub(text, 1, max_bytes), true
+            end
+            return text, true
+        end
+    end
+    return "", false
+end
+
+local function read_track_flags(track)
+    local flags = 0
+    if read_value(track.Mute, false) then
+        flags = flags | mpc_adapter.TRACK_FLAG_MUTE
+    end
+    if read_value(track.Solo, false) then
+        flags = flags | mpc_adapter.TRACK_FLAG_SOLO
+    end
+    if read_value(track.Armed, false) then
+        flags = flags | mpc_adapter.TRACK_FLAG_ARMED
+    end
+    return flags
 end
 
 local function encode_u16_le(value)
@@ -850,8 +939,22 @@ local function dispatch_launch_clip(mpc_api, clip_aperture, payload_bytes)
     return false
 end
 
+local function dispatch_track_send(track, send_index, value_u8)
+    local normalized = clamp_int(value_u8, 0, 127) / 127.0
+    if type(track.Sends) == "table" and type(track.Sends[send_index]) == "table" then
+        track.Sends[send_index].value = normalized
+        return true
+    end
+    local send_field = track["Send" .. send_index]
+    if type(send_field) == "table" then
+        send_field.value = normalized
+        return true
+    end
+    return false
+end
+
 local function dispatch_track_param(mpc_api, payload_bytes)
-    if #payload_bytes < 3 then
+    if #payload_bytes < layouts.CMD_TRACK_PARAM.header_bytes then
         return false
     end
     local track_index = string_byte(payload_bytes, 1)
@@ -875,8 +978,55 @@ local function dispatch_track_param(mpc_api, payload_bytes)
     elseif param_id == mpc_adapter.PARAM_SOLO and type(track.Solo) == "table" then
         track.Solo.value = (value_u8 ~= 0)
         return true
+    elseif param_id == mpc_adapter.PARAM_MONITOR then
+        local mode = clamp_int(value_u8, 0, 3)
+        if type(track.MonitorMode) == "table" then
+            track.MonitorMode.value = mode
+            return true
+        elseif type(track.Monitor) == "table" then
+            track.Monitor.value = mode
+            return true
+        end
+    elseif param_id >= mpc_adapter.PARAM_SEND_1 and param_id <= mpc_adapter.PARAM_SEND_4 then
+        local send_index = param_id - mpc_adapter.PARAM_SEND_1 + 1
+        return dispatch_track_send(track, send_index, value_u8)
     end
     return false
+end
+
+local function dispatch_setup_option_set(options_tbl, payload_bytes)
+    if #payload_bytes < layouts.SETUP_OPTION_SET.header_bytes then
+        return false
+    end
+    local option_index = string_byte(payload_bytes, 1)
+    local value_u8 = string_byte(payload_bytes, 2)
+    if option_index >= mpc_adapter.SETUP_OPTIONS_MAX then
+        return false
+    end
+    options_tbl[option_index] = value_u8
+    return true
+end
+
+local function dispatch_setup_options_sync(options_tbl, payload_bytes)
+    local hdr_len = layouts.SETUP_OPTIONS_SYNC.header_bytes
+    if #payload_bytes < hdr_len then
+        return false
+    end
+    local sync_version = string_byte(payload_bytes, 1)
+    local option_count = string_byte(payload_bytes, 2)
+    if sync_version ~= mpc_adapter.SETUP_SYNC_VERSION then
+        return false
+    end
+    if option_count == 0 or option_count > mpc_adapter.SETUP_OPTIONS_MAX then
+        return false
+    end
+    if #payload_bytes ~= hdr_len + option_count then
+        return false
+    end
+    for index = 0, option_count - 1 do
+        options_tbl[index] = string_byte(payload_bytes, hdr_len + 1 + index)
+    end
+    return true
 end
 
 local function dispatch_rotate_qlink(mpc_api, payload_bytes)
@@ -912,8 +1062,14 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         transport = transport_inst,
         mpc = mpc_api,
         clip_aperture = clip_aperture,
+        mixer_first_track = 0,
+        options = {},
         last_transport_payload = nil,
         last_track_payload = nil,
+        last_mixer_payload = nil,
+        last_qlink_payloads = {},
+        last_timeline_payload = nil,
+        last_sequence_payload = nil,
     }, mpc_adapter)
 
     local ok, err_code = transport_inst:on_message(function(msg_type, payload_bytes)
@@ -979,29 +1135,10 @@ function mpc_adapter:build_track_payload()
     end
     local current = tracks.currentTrack
     local track_index = clamp_int(read_value(current.Index, 0), 0, 255)
-    local flags = 0
-    if read_value(current.Mute, false) then
-        flags = flags | mpc_adapter.TRACK_FLAG_MUTE
-    end
-    if read_value(current.Solo, false) then
-        flags = flags | mpc_adapter.TRACK_FLAG_SOLO
-    end
-    if read_value(current.Armed, false) then
-        flags = flags | mpc_adapter.TRACK_FLAG_ARMED
-    end
-
-    local vol_f = read_value(current.Volume, 0.0)
-    local pan_f = read_value(current.Pan, 0.5)
-    local vol_u8 = clamp_int(math.floor(vol_f * 127 + 0.5), 0, 127)
-    local pan_u8 = clamp_int(math.floor(pan_f * 127 + 0.5), 0, 127)
-
-    local name = read_value(current.Name, "")
-    if type(name) ~= "string" then
-        name = ""
-    end
-    if #name > mpc_adapter.TRACK_NAME_BYTES_MAX then
-        name = string.sub(name, 1, mpc_adapter.TRACK_NAME_BYTES_MAX)
-    end
+    local flags = read_track_flags(current)
+    local vol_u8 = norm_float_to_u7(read_value(current.Volume, 0.0), 0.0)
+    local pan_u8 = norm_float_to_u7(read_value(current.Pan, 0.5), 0.5)
+    local name = read_string_field(current, { "Name" }, mpc_adapter.TRACK_NAME_BYTES_MAX)
 
     local payload = string_char(track_index, flags, vol_u8, pan_u8, #name) .. name
     return payload, nil
@@ -1019,27 +1156,259 @@ function mpc_adapter:send_track_state()
     return ok, send_err
 end
 
+function mpc_adapter:build_mixer_payload(first_track)
+    local base_track = clamp_int(
+        first_track ~= nil and first_track or self.mixer_first_track, 0, 255
+    )
+    local records = {}
+    local track_count = 0
+
+    for offset = 0, mpc_adapter.MIXER_TRACKS_MAX - 1 do
+        local track = resolve_track(self.mpc, base_track + offset)
+        if type(track) ~= "table" then
+            break
+        end
+        local flags = read_track_flags(track)
+        local vol_u8 = norm_float_to_u7(read_value(track.Volume, 0.0), 0.0)
+        local pan_u8 = norm_float_to_u7(read_value(track.Pan, 0.5), 0.5)
+        track_count = track_count + 1
+        records[track_count] = string_char(flags, vol_u8, pan_u8)
+    end
+
+    if track_count == 0 then
+        return nil, "missing_tracks"
+    end
+    local payload = string_char(base_track, track_count) .. table.concat(records)
+    return payload, nil
+end
+
+function mpc_adapter:send_mixer_state(first_track)
+    local payload, err_code = self:build_mixer_payload(first_track)
+    if err_code ~= nil then
+        return false, err_code
+    end
+    local ok, send_err = self.transport:send(protocol.MSG_STATE_MIXER, payload)
+    if ok then
+        self.last_mixer_payload = payload
+    end
+    return ok, send_err
+end
+
+function mpc_adapter:build_qlink_payload(qlink_index)
+    if type(qlink_index) ~= "number" or qlink_index < 0
+        or qlink_index > mpc_adapter.QLINK_INDEX_MAX
+    then
+        return nil, "bad_qlink_index"
+    end
+    local idx = math.floor(qlink_index)
+    local surface = self.mpc.controlSurface
+    if type(surface) ~= "table" or type(surface.qlinks) ~= "table" then
+        return nil, "missing_qlinks"
+    end
+    local qlink = surface.qlinks[idx]
+    if type(qlink) ~= "table" then
+        return nil, "missing_qlink"
+    end
+
+    local raw_val, has_val = read_number_field(qlink, { "value", "Value" }, 0)
+    local name, has_name = read_string_field(
+        qlink, { "name", "Name" }, mpc_adapter.QLINK_NAME_BYTES_MAX
+    )
+    if not has_val and not has_name then
+        return nil, "missing_qlink_state"
+    end
+
+    local value_u8
+    if type(qlink.value) ~= "number"
+        and type(qlink.Value) == "table"
+        and type(qlink.Value.value) == "number"
+        and math.type(qlink.Value.value) == "float"
+        and qlink.Value.value >= 0.0
+        and qlink.Value.value <= 1.0
+    then
+        value_u8 = norm_float_to_u7(qlink.Value.value, 0.0)
+    else
+        value_u8 = clamp_int(math.floor(raw_val + 0.5), 0, 127)
+    end
+
+    local payload = string_char(idx, value_u8, #name) .. name
+    return payload, nil
+end
+
+function mpc_adapter:build_timeline_payload()
+    local seq = self.mpc.sequencer
+    if type(seq) ~= "table" then
+        return nil, "missing_sequencer"
+    end
+
+    local song_len_raw, has_len = read_number_field(
+        seq, { "SongLengthBars", "SongLength", "LengthBars", "BarCount" }, 1
+    )
+    local playhead_raw, has_ph = read_number_field(seq, { "PlayheadBar", "CurrentBar" }, 1)
+    local loop_start_raw, has_ls = read_number_field(seq, { "LoopStartBar", "LoopStart" }, 1)
+    local loop_end_raw, has_le = read_number_field(
+        seq, { "LoopEndBar", "LoopEnd" }, song_len_raw
+    )
+    local punch_in_raw, has_pi = read_number_field(seq, { "PunchInBar", "PunchIn" }, 1)
+    local punch_out_raw, has_po = read_number_field(
+        seq, { "PunchOutBar", "PunchOut" }, song_len_raw
+    )
+    local punch_on, has_punch = read_bool_field(
+        seq, { "PunchEnabled", "Punch", "AutoPunch" }, false
+    )
+
+    if not (has_len or has_ph or has_ls or has_le or has_pi or has_po or has_punch) then
+        return nil, "missing_timeline"
+    end
+
+    local flags = 0
+    if read_bool_field(seq, { "Loop" }, false) then
+        flags = flags | mpc_adapter.TIMELINE_FLAG_LOOP
+    end
+    if punch_on then
+        flags = flags | mpc_adapter.TIMELINE_FLAG_PUNCH
+    end
+
+    local song_len = clamp_int(song_len_raw, 1, 0xFFFF)
+    local playhead = clamp_int(playhead_raw, 1, song_len)
+    local loop_start = clamp_int(loop_start_raw, 1, song_len)
+    local loop_end = clamp_int(loop_end_raw, loop_start, song_len)
+    local punch_in = clamp_int(punch_in_raw, 1, song_len)
+    local punch_out = clamp_int(punch_out_raw, punch_in, song_len)
+
+    local payload = string_char(flags)
+        .. encode_u16_le(song_len)
+        .. encode_u16_le(playhead)
+        .. encode_u16_le(loop_start)
+        .. encode_u16_le(loop_end)
+        .. encode_u16_le(punch_in)
+        .. encode_u16_le(punch_out)
+    return payload, nil
+end
+
+local function resolve_active_sequence(mpc_api)
+    local seq = mpc_api.sequencer
+    if type(seq) == "table" and type(seq.currentSequence) == "table" then
+        return seq.currentSequence
+    end
+    local seqs = mpc_api.sequences
+    if type(seqs) ~= "table" then
+        return nil
+    end
+    if type(seqs.currentSequence) == "table" then
+        return seqs.currentSequence
+    end
+    local active_idx, has_idx = read_number_field(seqs, { "ActiveIndex", "activeIndex" }, 0)
+    if has_idx and type(seqs[active_idx]) == "table" then
+        return seqs[active_idx]
+    end
+    if type(seqs[0]) == "table" then
+        return seqs[0]
+    end
+    return nil
+end
+
+function mpc_adapter:build_sequence_payload()
+    local current_seq = resolve_active_sequence(self.mpc)
+    if type(current_seq) ~= "table" then
+        return nil, "missing_sequence"
+    end
+
+    local seq_index = clamp_int(read_number_field(current_seq, { "Index", "index" }, 0), 0, 255)
+    local bar_count = clamp_int(
+        read_number_field(current_seq, { "BarCount", "Bars", "Length", "bar_count" }, 0),
+        0,
+        0xFFFF
+    )
+    local name = read_string_field(
+        current_seq, { "Name", "name" }, mpc_adapter.SEQUENCE_NAME_BYTES_MAX
+    )
+    local used, has_used = read_bool_field(current_seq, { "Used", "used" }, false)
+    if not has_used then
+        used = (#name > 0 and bar_count > 0)
+    end
+    local active, has_active = read_bool_field(current_seq, { "Active", "active" }, used)
+    if not has_active then
+        active = used
+    end
+    if active and not used then
+        active = false
+    end
+
+    local flags = 0
+    if used then
+        flags = flags | mpc_adapter.SEQUENCE_FLAG_USED
+    end
+    if active then
+        flags = flags | mpc_adapter.SEQUENCE_FLAG_ACTIVE
+    end
+
+    local payload = string_char(seq_index, flags)
+        .. encode_u16_le(bar_count)
+        .. string_char(#name)
+        .. name
+    return payload, nil
+end
+
+function mpc_adapter:send_setup_option(option_index, value)
+    if type(option_index) ~= "number" or option_index < 0
+        or option_index >= mpc_adapter.SETUP_OPTIONS_MAX
+    then
+        return false, "bad_option_index"
+    end
+    local idx = math.floor(option_index)
+    local val = clamp_int(value, 0, 255)
+    local payload = string_char(idx, val)
+    local ok, err_code = self.transport:send(protocol.MSG_SETUP_OPTION_SET, payload)
+    if ok then
+        self.options[idx] = val
+    end
+    return ok, err_code
+end
+
+local function poll_single_delta(self, msg_type, payload, cache_key)
+    if payload == nil or payload == self[cache_key] then
+        return 0
+    end
+    local ok = self.transport:send(msg_type, payload)
+    if ok then
+        self[cache_key] = payload
+        return 1
+    end
+    return 0
+end
+
 function mpc_adapter:poll_state_deltas()
     local sent_count = 0
-
-    local transport_payload = self:build_transport_payload()
-    if transport_payload ~= nil and transport_payload ~= self.last_transport_payload then
-        local ok = self.transport:send(protocol.MSG_STATE_TRANSPORT, transport_payload)
-        if ok then
-            self.last_transport_payload = transport_payload
-            sent_count = sent_count + 1
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_TRANSPORT, self:build_transport_payload(),
+        "last_transport_payload"
+    )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_TRACK, self:build_track_payload(),
+        "last_track_payload"
+    )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_MIXER, self:build_mixer_payload(self.mixer_first_track),
+        "last_mixer_payload"
+    )
+    for qlink_index = 0, mpc_adapter.QLINK_INDEX_MAX do
+        local qlink_payload = self:build_qlink_payload(qlink_index)
+        if qlink_payload ~= nil and qlink_payload ~= self.last_qlink_payloads[qlink_index] then
+            if self.transport:send(protocol.MSG_STATE_QLINK, qlink_payload) then
+                self.last_qlink_payloads[qlink_index] = qlink_payload
+                sent_count = sent_count + 1
+            end
         end
     end
-
-    local track_payload = self:build_track_payload()
-    if track_payload ~= nil and track_payload ~= self.last_track_payload then
-        local ok = self.transport:send(protocol.MSG_STATE_TRACK, track_payload)
-        if ok then
-            self.last_track_payload = track_payload
-            sent_count = sent_count + 1
-        end
-    end
-
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_TIMELINE, self:build_timeline_payload(),
+        "last_timeline_payload"
+    )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_SEQUENCE, self:build_sequence_payload(),
+        "last_sequence_payload"
+    )
     return sent_count
 end
 
@@ -1058,6 +1427,10 @@ function mpc_adapter:handle_message(msg_type, payload_bytes)
         return dispatch_track_param(self.mpc, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_ROTATE_QLINK then
         return dispatch_rotate_qlink(self.mpc, payload_bytes)
+    elseif msg_type == protocol.MSG_SETUP_OPTION_SET then
+        return dispatch_setup_option_set(self.options, payload_bytes)
+    elseif msg_type == protocol.MSG_SETUP_OPTIONS_SYNC then
+        return dispatch_setup_options_sync(self.options, payload_bytes)
     end
     return false
 end

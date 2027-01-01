@@ -319,9 +319,30 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         uses_screens_obj=False,
         optional=False,
     ),
+    TigerCTestSpec(
+        name="test_file_parsers_pbt",
+        primary_source="helper/test_file_parsers_pbt.c",
+        extra_sources=(
+            "helper/library.c",
+            "helper/notes.c",
+        ),
+        extra_cflags=("-D_GNU_SOURCE=",),
+        link_flags=("-ldl",),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_usb",
+        primary_source="helper/test_usb.c",
+        extra_sources=("helper/usb.c",),
+        extra_cflags=("-D_GNU_SOURCE=",),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 12, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 14, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)

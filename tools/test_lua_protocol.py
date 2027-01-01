@@ -344,19 +344,230 @@ assert(ok_hook_load and err_hook_load == nil, "hook OnLoad failed")
 assert(hook_timer_ms == 40, "hook timer interval mismatch")
 assert(#hook_sent == 1 and hook_sent[1].port == 0, "hook MSG_HELLO mismatch")
 
-assert(mock_globals.HandleTimer() == 2 and #hook_sent == 3, "hook first timer tick mismatch")
-assert(mock_globals.HandleTimer() == 0 and #hook_sent == 3, "hook unchanged timer tick mismatch")
+assert(mock_globals.HandleTimer() == 3 and #hook_sent == 4, "hook first timer tick mismatch")
+assert(mock_globals.HandleTimer() == 0 and #hook_sent == 4, "hook unchanged timer tick mismatch")
 mock_track0.Mute.value = false
-assert(mock_globals.HandleTimer() == 1 and #hook_sent == 4, "hook track delta mismatch")
+assert(mock_globals.HandleTimer() == 2 and #hook_sent == 6, "hook track+mixer delta mismatch")
 
 local stripped_ping = string.sub(ping_frame, 2, #ping_frame - 1)
 assert(mock_globals.HandleMIDISysex(stripped_ping), "1-arg stripped HandleMIDISysex failed")
-assert(#hook_sent == 5, "expected pong for 1-arg stripped sysex")
+assert(#hook_sent == 7, "expected pong for 1-arg stripped sysex")
 assert(mock_globals.HandleMIDISysex(0, ping_frame), "2-arg framed HandleMIDISysex failed")
-assert(#hook_sent == 6, "expected pong for 2-arg framed sysex")
+assert(#hook_sent == 8, "expected pong for 2-arg framed sysex")
 
 mock_globals.OnUnload()
 assert(hook_timer_stopped == true, "hook OnUnload did not stop timer")
+"""
+
+LUA_TEST_TIER2C_BODY: Final[str] = """
+local function read_u16_le(raw, pos)
+    local lo, hi = string.byte(raw, pos, pos + 1)
+    return lo + (hi << 8)
+end
+
+-- 1. Track param: MONITOR (MonitorMode & Monitor fallback) and SEND_1..4.
+local track_a = {
+    Index = { value = 0 },
+    Name = { value = "Drums" },
+    Volume = { value = 0.5 },
+    Pan = { value = 0.5 },
+    Mute = { value = false },
+    Solo = { value = false },
+    Armed = { value = true },
+    MonitorMode = { value = 0 },
+    Sends = {
+        [1] = { value = 0.0 },
+        [2] = { value = 0.0 },
+        [3] = { value = 0.0 },
+        [4] = { value = 0.0 },
+    },
+}
+local track_b = {
+    Index = { value = 1 },
+    Name = { value = "Bass" },
+    Volume = { value = 1.0 },
+    Pan = { value = 0.0 },
+    Mute = { value = true },
+    Solo = { value = false },
+    Armed = { value = false },
+    Monitor = { value = 0 },
+    Send1 = { value = 0.0 },
+    Send2 = { value = 0.0 },
+    Send3 = { value = 0.0 },
+    Send4 = { value = 0.0 },
+}
+local master_0 = {
+    Index = { value = 2 },
+    Name = { value = "Master" },
+    Volume = { value = 0.75 },
+    Pan = { value = 0.5 },
+    Mute = { value = false },
+    Solo = { value = true },
+    Armed = { value = false },
+}
+
+local tier2c_mpc = {
+    sequencer = {
+        Playing = { value = true },
+        RecordState = { value = 0 },
+        OverdubState = { value = 0 },
+        Loop = { value = true },
+        MetronomeEnabled = { value = false },
+        GetBPM = function() return 120.0 end,
+        PlayheadPosition = function() return 0 end,
+        SongLengthBars = { value = 32 },
+        PlayheadBar = { value = 8 },
+        LoopStartBar = { value = 4 },
+        LoopEndBar = { value = 12 },
+        PunchEnabled = { value = true },
+        PunchInBar = { value = 2 },
+        PunchOutBar = { value = 10 },
+        currentSequence = {
+            Index = { value = 3 },
+            Name = { value = string.rep("S", 40) },
+            BarCount = { value = 16 },
+            Used = { value = true },
+            Active = { value = true },
+        },
+    },
+    tracks = {
+        currentTrack = track_a,
+        normalTracks = { Count = { value = 2 }, [0] = track_a, [1] = track_b },
+        masterTracks = { Count = { value = 1 }, [0] = master_0 },
+    },
+    controlSurface = {
+        qlinks = {
+            [0] = { value = 99, name = string.rep("Q", 40) },
+            [15] = { Value = { value = 0.5 }, Name = { value = "Cutoff" } },
+        },
+    },
+}
+
+local t2_out = {}
+local t2_tr = transport.new(function(raw) t2_out[#t2_out + 1] = raw end)
+local t2_adapter = mpc_adapter.new(t2_tr, tier2c_mpc, nil)
+
+assert(t2_adapter:handle_message(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(0, mpc_adapter.PARAM_MONITOR, 9)
+))
+assert(track_a.MonitorMode.value == 3, "MonitorMode clamp failed")
+assert(t2_adapter:handle_message(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(1, mpc_adapter.PARAM_MONITOR, 2)
+))
+assert(track_b.Monitor.value == 2, "Monitor fallback failed")
+
+for s = 1, 4 do
+    local pid = mpc_adapter.PARAM_SEND_1 + (s - 1)
+    assert(t2_adapter:handle_message(protocol.MSG_CMD_TRACK_PARAM, string.char(0, pid, 127)))
+    assert(math.abs(track_a.Sends[s].value - 1.0) < 0.001, "Sends[" .. s .. "] failed")
+    assert(t2_adapter:handle_message(protocol.MSG_CMD_TRACK_PARAM, string.char(1, pid, 64)))
+    assert(math.abs(track_b["Send" .. s].value - (64 / 127.0)) < 0.001, "Send" .. s .. " failed")
+end
+assert(not t2_adapter:handle_message(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(2, mpc_adapter.PARAM_SEND_1, 64)
+))
+assert(not t2_adapter:handle_message(
+    protocol.MSG_CMD_TRACK_PARAM, string.char(2, mpc_adapter.PARAM_MONITOR, 1)
+))
+
+-- 2. Mixer bank payload (normalTracks + masterTracks).
+local mx_pl, mx_err = t2_adapter:build_mixer_payload(0)
+assert(mx_err == nil and #mx_pl == 2 + 3 * 3, "mixer payload len mismatch")
+assert(string.byte(mx_pl, 1) == 0 and string.byte(mx_pl, 2) == 3, "mixer header mismatch")
+assert(string.byte(mx_pl, 3) == mpc_adapter.TRACK_FLAG_ARMED, "mixer track0 flags mismatch")
+assert(string.byte(mx_pl, 6) == mpc_adapter.TRACK_FLAG_MUTE, "mixer track1 flags mismatch")
+assert(string.byte(mx_pl, 7) == 127 and string.byte(mx_pl, 8) == 0, "mixer track1 vol/pan")
+assert(string.byte(mx_pl, 9) == mpc_adapter.TRACK_FLAG_SOLO, "mixer master0 flags mismatch")
+
+local ok_mx = t2_adapter:send_mixer_state(1)
+assert(ok_mx, "send_mixer_state failed")
+local mx_mt, mx_dec = protocol.sysex_decode(t2_out[#t2_out])
+assert(mx_mt == protocol.MSG_STATE_MIXER, "MSG_STATE_MIXER type mismatch")
+assert(string.byte(mx_dec, 1) == 1 and string.byte(mx_dec, 2) == 2, "mixer offset=1 mismatch")
+
+-- 3. Q-Link payload encoding & truncation.
+local ql0, ql0_err = t2_adapter:build_qlink_payload(0)
+assert(ql0_err == nil and #ql0 == 3 + 32, "qlink0 len mismatch")
+assert(string.byte(ql0, 1) == 0 and string.byte(ql0, 2) == 99 and string.byte(ql0, 3) == 32)
+local ql15, ql15_err = t2_adapter:build_qlink_payload(15)
+assert(ql15_err == nil and string.byte(ql15, 1) == 15 and string.byte(ql15, 2) == 64)
+assert(string.byte(ql15, 3) == 6 and string.sub(ql15, 4) == "Cutoff")
+local ql_bad, ql_bad_err = t2_adapter:build_qlink_payload(16)
+assert(ql_bad == nil and ql_bad_err == "bad_qlink_index")
+
+-- 4. Timeline payload encoding & clamping.
+local tl_pl, tl_err = t2_adapter:build_timeline_payload()
+assert(tl_err == nil and #tl_pl == 13, "timeline payload len mismatch")
+assert(string.byte(tl_pl, 1) == (mpc_adapter.TIMELINE_FLAG_LOOP | mpc_adapter.TIMELINE_FLAG_PUNCH))
+assert(read_u16_le(tl_pl, 2) == 32, "song_length_bars mismatch")
+assert(read_u16_le(tl_pl, 4) == 8, "playhead_bar mismatch")
+assert(read_u16_le(tl_pl, 6) == 4 and read_u16_le(tl_pl, 8) == 12, "loop bars mismatch")
+assert(read_u16_le(tl_pl, 10) == 2 and read_u16_le(tl_pl, 12) == 10, "punch bars mismatch")
+
+-- 5. Sequence payload encoding & fallback.
+local sq_pl, sq_err = t2_adapter:build_sequence_payload()
+assert(sq_err == nil and #sq_pl == 5 + 32, "sequence payload len mismatch")
+assert(string.byte(sq_pl, 1) == 3, "sequence_index mismatch")
+assert(
+    string.byte(sq_pl, 2) == (mpc_adapter.SEQUENCE_FLAG_USED | mpc_adapter.SEQUENCE_FLAG_ACTIVE)
+)
+assert(read_u16_le(sq_pl, 3) == 16 and string.byte(sq_pl, 5) == 32, "sequence bars/len mismatch")
+
+-- 6. Poll state deltas across all state types + delta suppression.
+local t2_poll_out = {}
+local t2_poll_tr = transport.new(function(raw) t2_poll_out[#t2_poll_out + 1] = raw end)
+local t2_poll = mpc_adapter.new(t2_poll_tr, tier2c_mpc, nil)
+-- transport + track + mixer + 2 qlinks + timeline + sequence = 7
+assert(t2_poll:poll_state_deltas() == 7 and #t2_poll_out == 7, "initial full poll count mismatch")
+assert(t2_poll:poll_state_deltas() == 0 and #t2_poll_out == 7, "delta suppression failed")
+
+tier2c_mpc.controlSurface.qlinks[0].value = 100
+tier2c_mpc.sequencer.PlayheadBar.value = 9
+tier2c_mpc.sequencer.currentSequence.BarCount.value = 24
+assert(t2_poll:poll_state_deltas() == 3 and #t2_poll_out == 10, "incremental delta count mismatch")
+assert(t2_poll:poll_state_deltas() == 0 and #t2_poll_out == 10, "post-delta suppression failed")
+
+-- 7. Setup option sync handling & send_setup_option.
+assert(t2_poll:handle_message(protocol.MSG_SETUP_OPTION_SET, string.char(6, 2)))
+assert(t2_poll.options[6] == 2, "MSG_SETUP_OPTION_SET store failed")
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTION_SET, string.char(20, 1)))
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTION_SET, string.char(0)))
+
+local sync_payload = string.char(1, 3, 2, 5, 1)
+assert(t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, sync_payload))
+assert(t2_poll.options[0] == 2 and t2_poll.options[1] == 5 and t2_poll.options[2] == 1)
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(2, 1, 0)))
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(1, 0)))
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(1, 21) .. string.rep("\\x00", 21)))
+assert(not t2_poll:handle_message(protocol.MSG_SETUP_OPTIONS_SYNC, string.char(1, 3, 0, 1)))
+
+local ok_opt, err_opt = t2_poll:send_setup_option(4, 7)
+assert(ok_opt and err_opt == nil and t2_poll.options[4] == 7, "send_setup_option failed")
+local opt_mt, opt_dec = protocol.sysex_decode(t2_poll_out[#t2_poll_out])
+assert(opt_mt == protocol.MSG_SETUP_OPTION_SET and opt_dec == string.char(4, 7))
+local bad_opt, bad_opt_err = t2_poll:send_setup_option(20, 1)
+assert(not bad_opt and bad_opt_err == "bad_option_index")
+
+-- 8. Negative-space safety with empty / partial mpc.* tables.
+local empty_out = {}
+local empty_tr = transport.new(function(raw) empty_out[#empty_out + 1] = raw end)
+local empty_adapter = mpc_adapter.new(empty_tr, {}, nil)
+assert(empty_adapter:poll_state_deltas() == 0 and #empty_out == 0, "empty mpc poll must be 0")
+assert(not empty_adapter:handle_message(protocol.MSG_CMD_TRACK_PARAM, string.char(0, 1, 64)))
+assert(not empty_adapter:handle_message(protocol.MSG_CMD_PRESS_BUTTON, string.char(1, 1)))
+assert(not empty_adapter:handle_message(protocol.MSG_CMD_LAUNCH_CLIP, string.char(0, 0)))
+assert(not empty_adapter:handle_message(protocol.MSG_CMD_ROTATE_QLINK, string.char(0, 1, 0)))
+
+-- Fallback sequences table lookup + active-without-used normalization.
+local seq_fallback_adapter = mpc_adapter.new(empty_tr, {
+    sequences = {
+        ActiveIndex = { value = 1 },
+        [1] = { Index = 1, Name = "Chorus", BarCount = 8, Used = false, Active = true },
+    },
+}, nil)
+local fb_pl, fb_err = seq_fallback_adapter:build_sequence_payload()
+assert(fb_err == nil and string.byte(fb_pl, 1) == 1 and string.byte(fb_pl, 2) == 0)
+
 print("LUA_ALL_TESTS_PASSED")
 """
 
@@ -559,6 +770,7 @@ def build_lua_test_script(vectors_lua: str) -> str:
         + LUA_TEST_PROTOCOL_BODY
         + LUA_TEST_TRANSPORT_BODY
         + LUA_TEST_ADAPTER_BODY
+        + LUA_TEST_TIER2C_BODY
     )
 
 

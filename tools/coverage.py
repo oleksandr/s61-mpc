@@ -30,6 +30,7 @@ DEFAULT_MIN_LINE_PCT: Final[float] = 80.0
 CORE_SOURCES: Final[tuple[str, ...]] = (
     "helper/protocol.c",
     "helper/transport_mem.c",
+    "helper/usb.c",
     "helper/app/app_options.c",
     "helper/app/app_lights.c",
     "helper/app/app_pages_sound.c",

@@ -411,6 +411,9 @@ int notes_command(int row) {
     for (const char *p = item(member(data, map_name)); p != NULL; p = next_item(p)) {
         long long key = number_at(member(p, "key"), -1);
         const char *clip = member(p, "value");
+        if (key < -1) {
+            continue;
+        }
         if (row != 0 && key != row) {
             continue;  // for the arrangement include all sequences, also empty ones
         }

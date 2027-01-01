@@ -770,7 +770,7 @@ void unescape(char *to, size_t size, const char *from, const char *end) {
         char c = *from;
         for (size_t i = 0; c == '&' && i < sizeof codes / sizeof codes[0]; i++) {
             size_t code = strlen(codes[i].code);
-            if (strncmp(from, codes[i].code, code) == 0) {
+            if ((size_t)(end - from) >= code && strncmp(from, codes[i].code, code) == 0) {
                 c = codes[i].c;
                 from += code - 1;
                 break;
