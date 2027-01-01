@@ -24,7 +24,6 @@ LUA_FILES: Final[tuple[Path, ...]] = (
     LUA_DIR / "layouts.lua",
     LUA_DIR / "transport_midi.lua",
     LUA_DIR / "mpc_adapter.lua",
-    REPO_ROOT / "kompleteKontrolS61.lua",
 )
 
 SYSEX_START: Final[int] = 0xF0
