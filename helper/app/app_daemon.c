@@ -399,6 +399,9 @@ void app_daemon_init(
     s61_assert(daemon != NULL);
     s61_assert(config != NULL);
     s61_assert(config->transport != NULL);
+    s61_assert(
+        config->key_count == APP_KEY_COUNT_S49 || config->key_count == APP_KEY_COUNT_S61);
+    s61_assert(config->base_midi_note < APP_MIDI_NOTE_COUNT);
 
     (void)memset(daemon, 0, sizeof(*daemon));
     daemon->transport = config->transport;
@@ -407,14 +410,7 @@ void app_daemon_init(
     daemon->hid_send = config->hid_send;
     daemon->hid_send_ctx = config->hid_send_ctx;
 
-    uint8_t key_count = (config->key_count == APP_KEY_COUNT_S49)
-        ? APP_KEY_COUNT_S49
-        : APP_KEY_COUNT_S61;
-    uint8_t base_note = (config->base_midi_note < APP_MIDI_NOTE_COUNT)
-        ? config->base_midi_note
-        : 36u;
-
-    app_controller_init(&daemon->controller, key_count, base_note);
+    app_controller_init(&daemon->controller, config->key_count, config->base_midi_note);
     app_daemon_reset_hid_state(daemon);
     daemon->slots_dirty = true;
     daemon->lights_force_flush = true;
@@ -469,6 +465,8 @@ app_daemon_status_t app_daemon_step(app_daemon_t *daemon)
     s61_assert(daemon != NULL);
     app_daemon_assert_invariants(daemon);
 
+    app_daemon_status_t transport_err = APP_DAEMON_OK;
+
     for (uint32_t msg_index = 0u; msg_index < APP_DAEMON_RECV_BUDGET_MAX; msg_index++) {
         transport_message_t rx_msg;
         transport_status_t rx_status = transport_recv(daemon->transport, &rx_msg);
@@ -477,7 +475,8 @@ app_daemon_status_t app_daemon_step(app_daemon_t *daemon)
             break;
         }
         if (rx_status == TRANSPORT_STATUS_DISCONNECTED || rx_status == TRANSPORT_STATUS_ERR_IO) {
-            return APP_DAEMON_ERR_TRANSPORT;
+            transport_err = APP_DAEMON_ERR_TRANSPORT;
+            break;
         }
         if (rx_status != TRANSPORT_STATUS_OK) {
             daemon->rx_messages_malformed++;
@@ -490,7 +489,8 @@ app_daemon_status_t app_daemon_step(app_daemon_t *daemon)
             daemon->rx_messages_handled++;
             daemon->slots_dirty = true;
         } else if (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) {
-            return APP_DAEMON_ERR_TRANSPORT;
+            transport_err = APP_DAEMON_ERR_TRANSPORT;
+            break;
         } else {
             daemon->rx_messages_malformed++;
         }
@@ -498,7 +498,7 @@ app_daemon_status_t app_daemon_step(app_daemon_t *daemon)
 
     app_daemon_status_t flush_status = app_daemon_flush_outputs(daemon);
     app_daemon_assert_invariants(daemon);
-    return flush_status;
+    return (transport_err != APP_DAEMON_OK) ? transport_err : flush_status;
 }
 
 app_daemon_status_t app_daemon_on_usb_reconnect(app_daemon_t *daemon)

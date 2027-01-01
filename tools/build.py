@@ -103,6 +103,7 @@ HELPER_SOURCES: Final[tuple[str, ...]] = (
     "app/app_pages_arrange.c",
     "app/app_feed.c",
     "app/app_daemon.c",
+    "app/app_runtime.c",
 )
 
 LAUNCHER_SOURCE: Final[str] = "s61launch.c"
@@ -131,7 +132,7 @@ ELF_MACHINE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Machine:\s+(.+?)\s*$",
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
 invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
 invariant(TIGER_TEST_TIMEOUT_SECONDS > 0, "TIGER_TEST_TIMEOUT_SECONDS must be positive")
-invariant(len(HELPER_SOURCES) == 23, "HELPER_SOURCES count mismatch")
+invariant(len(HELPER_SOURCES) == 24, "HELPER_SOURCES count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +264,26 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         optional=False,
     ),
     TigerCTestSpec(
+        name="test_app_runtime",
+        primary_source="helper/app/test_app_runtime.c",
+        extra_sources=(
+            "helper/app/app_runtime.c",
+            "helper/app/app_daemon.c",
+            "helper/app/app_controller.c",
+            "helper/app/app_feed.c",
+            "helper/app/app_pages_sound.c",
+            "helper/app/app_pages_arrange.c",
+            "helper/app/app_options.c",
+            "helper/app/app_lights.c",
+            "helper/protocol.c",
+            "helper/transport_mem.c",
+        ),
+        extra_cflags=(),
+        link_flags=(),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
         name="test_properties",
         primary_source="helper/test_properties.c",
         extra_sources=(
@@ -282,7 +303,7 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
     ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 10, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 11, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
