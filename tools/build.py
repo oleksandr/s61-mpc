@@ -128,6 +128,7 @@ GLIBC_SYM_RE: Final[re.Pattern[str]] = re.compile(r"GLIBC_([0-9]+(?:\.[0-9]+)+)"
 NEEDED_RE: Final[re.Pattern[str]] = re.compile(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]")
 ELF_CLASS_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Class:\s+(\S+)\s*$", re.MULTILINE)
 ELF_MACHINE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Machine:\s+(.+?)\s*$", re.MULTILINE)
+HEAP_SYM_RE: Final[re.Pattern[str]] = re.compile(r"\*UND\*.*\b(malloc|calloc|realloc|free)\b")
 
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
 invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
@@ -356,6 +357,7 @@ class ElfReport:
     glibc_versions: tuple[str, ...]
     glibc_version_max: str | None
     tool_available: bool
+    heap_symbols: tuple[str, ...] = ()
 
 
 TARGET_SPECS: Final[dict[str, TargetSpec]] = {
@@ -614,6 +616,7 @@ def inspect_elf_binary(
     elf_class, elf_machine = parse_readelf_header(header_res.output)
     needed_libs = tuple(parse_readelf_needed(dynamic_res.output))
     glibc_versions = tuple(extract_glibc_versions(dynsym_res.output))
+    heap_symbols = tuple(sorted(set(HEAP_SYM_RE.findall(dynsym_res.output))))
     return ElfReport(
         binary_path=binary_path,
         size_bytes=size_bytes,
@@ -623,6 +626,7 @@ def inspect_elf_binary(
         glibc_versions=glibc_versions,
         glibc_version_max=max_glibc_version(glibc_versions),
         tool_available=True,
+        heap_symbols=heap_symbols,
     )
 
 
@@ -660,6 +664,9 @@ def verify_elf_report(
         if observed > glibc_version_max_allowed:
             limit_str = ".".join(str(x) for x in glibc_version_max_allowed)
             errors.append(f"{name}: max GLIBC_{report.glibc_version_max} exceeds GLIBC_{limit_str}")
+    if report.heap_symbols:
+        joined = ", ".join(report.heap_symbols)
+        errors.append(f"{name}: forbidden libc heap symbols imported: {joined}")
     return errors
 
 

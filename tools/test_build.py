@@ -162,6 +162,7 @@ class TestElfParsingAndVerification(unittest.TestCase):
             glibc_versions=("2.34",),
             glibc_version_max="2.34",
             tool_available=True,
+            heap_symbols=("malloc",),
         )
         errors = build.verify_elf_report(
             report=bad,
@@ -171,7 +172,7 @@ class TestElfParsingAndVerification(unittest.TestCase):
             forbidden_needed=("libasound.so.2",),
             glibc_version_max_allowed=(2, 31),
         )
-        self.assertEqual(len(errors), 5)
+        self.assertEqual(len(errors), 6)
 
 
 class TestHelperSourcesAndExportsMap(unittest.TestCase):

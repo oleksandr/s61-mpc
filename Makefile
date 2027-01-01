@@ -8,7 +8,7 @@ HOST      ?= mpc.local
 OUT_DIR   ?= helper/out
 BUNDLE    ?= kompleteKontrolS61Controls.lua
 
-.PHONY: help lint test test-legacy test-all build build-native build-arm32 build-arm64 \
+.PHONY: help lint test test-legacy test-all coverage build build-native build-arm32 build-arm64 \
         verify bundle-lua discover probe-abi deploy deploy-dry manual manual-html clean
 
 .DEFAULT_GOAL := help
@@ -38,6 +38,9 @@ test-legacy: ## Run legacy helper/test.sh suite
 	sh helper/test.sh
 
 test-all: test test-legacy ## Run both TigerStyle and legacy test suites
+
+coverage: ## Measure gcov line and branch coverage for the TigerStyle C core
+	$(PYTHON) tools/coverage.py
 
 build: ## Cross-compile arm32 + arm64 binaries (TOOLCHAIN=zig|gcc)
 	$(PYTHON) tools/build.py --target all --toolchain $(TOOLCHAIN) --out-dir $(OUT_DIR)
