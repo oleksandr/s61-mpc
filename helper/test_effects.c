@@ -55,20 +55,20 @@ static int next_has(const char *part) {
     char *data = read_file(NEXT);
     int found = data && strstr(data, part) != NULL;
     if (!found) printf("      no \"%s\" in %s\n", part, data ? data : "nothing");
-    free(data);
+    lib_free(data);
     return found;
 }
 static int next_lacks(const char *part) {
     char *data = read_file(NEXT);
     int lacks = data && !strstr(data, part);
-    free(data);
+    lib_free(data);
     return lacks;
 }
 // next.xfx as the MPC would load it and save it again.
 static void take_next(void) {
     char *data = read_file(NEXT);
     put_file(NOW, data, 1);
-    free(data);
+    lib_free(data);
     send('N', 0, 0);
 }
 
@@ -92,7 +92,7 @@ static int file_is(const char *path, const char *expected) {
         else text[n++] = *p;
     }
     text[n] = 0;
-    free(data);
+    lib_free(data);
     if (strcmp(text, expected) == 0) return 1;
     printf("      %s: %s\n", path, text);
     return 0;
@@ -279,14 +279,14 @@ int main(void) {
     unlink("kept");
     bad += expect("broken files and missing ones are told and not changed", fine && send('N', 0, 0) == EFFECTS_UNREAD && is(S_FX_NAME, " ") && send('G', 0, 0) == EFFECTS_FAILED);
     // Every beginning of a real file.
-    char *good = strdup(FILE_OF(UNKNOWN "," REVERB));
+    char *good = lib_strdup(FILE_OF(UNKNOWN "," REVERB));
     Chain c;
     for (size_t n = strlen(good); n > 0; n--) {
-        char *part = strndup(good, n - 1);
+        char *part = lib_strndup(good, n - 1);
         fine = fine && !find_chain(part, &c);
-        free(part);
+        lib_free(part);
     }
-    free(good);
+    lib_free(good);
     srand(1);
     for (int i = 0; i < 4000; i++) {
         static const char letters[] = "XNKKKOOTTTTTFFRRLLPPGC";
@@ -309,7 +309,7 @@ int main(void) {
         char xml[400];
         snprintf(xml, sizeof xml, "<a><state64>%s</state64></a>", same[i][0]);
         alike = alike && put_state(&t, xml) && t.data && strcmp(t.data, same[i][1]) == 0;
-        free(t.data);
+        lib_free(t.data);
     }
     Text none = {0};
     alike = alike && !put_state(&none, "<state64>AB?D</state64>") && !put_state(&none, "<state>3.\n</state>") && !put_state(&none, "<a/>");
@@ -361,7 +361,7 @@ int main(void) {
         keys = keys && send('D', 0, 0) == EFFECTS_SOUND;
         char *told = read_file(SOUND);
         keys = keys && told && strstr(told, KEYS_LAYER("\"\\065\"", "false", "61")) && strstr(told, KEYS_LAYER("\"\\066\"", "true", "0"));
-        free(told);
+        lib_free(told);
     }
     bad += expect("the samples of keygroups, with their keys", keys);
     put_file(TRACK, "ACVS\nx\n{\"data\": {\"program\": {\"drum\": {\"instruments\": [" PART("A", "false", "Sine", "") "]}, \"keygroup\": {\"legacyMode\": false, "
@@ -394,7 +394,7 @@ int main(void) {
     char *rack = read_file(PAD_FILE);
     bad += expect("a rack among the user's has the change and the rest as it was", packs && rack && strstr(rack, "ACVS\n3.11.0.12\nSerialisableInsertStripData\njson\nLinux\n{\"data\": ") == rack &&
         strstr(rack, UNKNOWN) && strstr(rack, REVERB) && strstr(rack, "{\"index\": 1, ") && strstr(rack, "\"state\": \"3.RV0\""));
-    free(rack);
+    lib_free(rack);
     put_file("root/storage/MPC Documents/FX Racks/- Mine.xfx", "x", 0);
     put_file("root/storage/MPC Documents/FX Racks/0 A/x.xfx", "x", 0);
     put_file("root/storage/MPC Documents/FX Racks/00.xfx", "x", 0);
@@ -434,7 +434,7 @@ int main(void) {
         tells = tells && send('U', 0, 0) == EFFECTS_STRIPS;
         char *strips = read_file(STRIPS);
         tells = tells && strips && strcmp(strips, mixer_shown ? "return { \"t12\", \"\", \"s1\", \"s2\", \"r1\", \"r2\", \"o1\", \"o10\", }\n" : "return { }\n") == 0;
-        free(strips);
+        lib_free(strips);
     }
     bad += expect("the columns of the MPC's mixer", tells);
 

@@ -18,6 +18,15 @@
 
 void logf_(const char *fmt, ...);
 
+// ---------------------------------------------------------------- static arena
+void *lib_alloc(size_t bytes);
+void *lib_calloc(size_t count, size_t elem_bytes);
+void *lib_realloc(void *ptr, size_t bytes);
+char *lib_strdup(const char *text);
+char *lib_strndup(const char *text, size_t max_bytes);
+void lib_free(void *ptr);
+size_t lib_arena_used_bytes(void);
+
 // ---------------------------------------------------------------- files
 int load_zlib(void);                         /* before any of the rest; 0 if it is missing */
 int is_folder(const char *path);

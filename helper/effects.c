@@ -293,7 +293,7 @@ static void keep_pad(const char *data, int number, const char *part) {
     s61_assert(number >= 0);
     if (!part) {
         for (int i = 0; i < PADS; i++) {
-            free(pads.text[i]);
+            lib_free(pads.text[i]);
             pads.text[i] = NULL;
         }
         const char *version = data ? strchr(data, '\n') : NULL;
@@ -315,7 +315,7 @@ static void keep_pad(const char *data, int number, const char *part) {
     if (*space(first + 1) == ']' && true_at(member(text, "insertsEnabled"))) return;
     size_t len = (size_t)(end - text);
     if (len > PAD_TEXT_BYTES_MAX) return;
-    pads.text[number] = malloc(len + 1);
+    pads.text[number] = lib_alloc(len + 1);
     if (pads.text[number] != NULL) copy(pads.text[number], len + 1, text, len);
 }
 
@@ -330,7 +330,7 @@ static char *pad_file(void) {
     put(&t, pads.text[pad] ? pads.text[pad] : "{\"insertsEnabled\": true, \"effects\": []}");
     put(&t, "}}\n");
     if (t.failed) {
-        free(t.data);
+        lib_free(t.data);
         return NULL;
     }
     return t.data;
@@ -381,7 +381,7 @@ static int read_slots(void) {
         string_at(member(plugin, "presetName"), slots[i].preset, sizeof slots[i].preset);
     }
     if (!good) logf_("effects: no list in " NOW);
-    free(data);
+    lib_free(data);
     match_slots();
     int answer = EFFECTS_SHOWN;
     for (int i = 0; i < SLOTS; i++) answer += slots[i].used << i;
@@ -578,7 +578,7 @@ static void read_rack(Entry *rack) {
             string_at(member(desc, "name"), list.chain[i], NAME);
         }
     }
-    free(data);
+    lib_free(data);
 }
 
 static void show_list_right(int count, int e) {
@@ -665,7 +665,7 @@ static int put_state64(Text *t, const char *p, const char *end) {
         ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
     size_t span = (size_t)(end - p);
     if (span == 0 || span > STATE64_BYTES_MAX) return 0;
-    unsigned char *bytes = malloc(span);
+    unsigned char *bytes = lib_alloc(span);
     if (!bytes) return 0;
     size_t size = 0;
     unsigned held = 0, bits = 0;
@@ -673,7 +673,7 @@ static int put_state64(Text *t, const char *p, const char *end) {
         if (*p == ' ' || (*p >= '\t' && *p <= '\r')) continue;
         const char *at = strchr(common, *p);
         if (!at) {
-            free(bytes);
+            lib_free(bytes);
             return 0;
         }
         held = (held << 6 | (unsigned)(at - common)) & 0xFFFFu;
@@ -697,7 +697,7 @@ static int put_state64(Text *t, const char *p, const char *end) {
         held >>= 6;
         bits = bits > 6 ? bits - 6 : 0;
     }
-    free(bytes);
+    lib_free(bytes);
     return 1;
 }
 
@@ -732,9 +732,9 @@ static int put_effect(Text *t, int slot, const Effect *e, const Entry *preset, i
     char *xml = preset ? read_file(preset->path) : NULL;
     Text state = {0};
     if (preset && (!xml || !put_state(&state, xml) || state.failed)) {
-        free(state.data);
+        lib_free(state.data);
         logf_("effects: cannot read %s", preset->path);
-        free(xml);
+        lib_free(xml);
         return 0;
     }
     put(t, "{\"index\": ");
@@ -757,7 +757,7 @@ static int put_effect(Text *t, int slot, const Effect *e, const Entry *preset, i
     put(t, ", \"isInstrument\": false, \"numInputChannels\": 2, "
            "\"numOutputChannels\": 2}, \"state\": \"");
     if (state.data) put(t, state.data);
-    free(state.data);
+    lib_free(state.data);
     put(t, "\", \"programNumber\": ");
     int prog = preset && strcmp(e->format, "MPC") == 0 ? (int)(preset - e->presets.entry) : 0;
     snprintf(number, sizeof number, "%d", prog);
@@ -766,7 +766,7 @@ static int put_effect(Text *t, int slot, const Effect *e, const Entry *preset, i
     put_string(t, preset ? preset->name : "");
     put(t, ", \"presetEdited\": false}, \"enable\": ");
     put(t, on ? "true}" : "false}");
-    free(xml);
+    lib_free(xml);
     return 1;
 }
 
@@ -835,7 +835,7 @@ static int make_change(int choice) {
     char *data = read_chain();
     Chain c;
     if (!data || !find_chain(data, &c)) {
-        free(data);
+        lib_free(data);
         return EFFECTS_FAILED;
     }
     Text t = {0};
@@ -853,13 +853,13 @@ static int make_change(int choice) {
     }
     put(&t, "\n");
     put(&t, c.close);
-    free(data);
+    lib_free(data);
     int answer = EFFECTS_FAILED;
     if (good && !t.failed) {
         if (!changed) answer = EFFECTS_CHANGED;
         else if (write_chain(t.data, t.size)) answer = EFFECTS_LOAD;
     }
-    free(t.data);
+    lib_free(t.data);
     if (answer == EFFECTS_LOAD) apply_loaded_change(choice);
     s61_assert(answer == EFFECTS_LOAD || answer == EFFECTS_CHANGED || answer == EFFECTS_FAILED);
     return answer;
@@ -871,7 +871,7 @@ static int take_rack(const Entry *rack) {
     s61_assert(rack->path != NULL);
     char *data = read_file(rack->path);
     int good = data && write_chain(data, strlen(data));
-    free(data);
+    lib_free(data);
     return good ? EFFECTS_LOAD : EFFECTS_FAILED;
 }
 
@@ -936,7 +936,7 @@ static int any_effects(void) {
     for (int i = 0; i < SLOTS && answer == INSTRUMENTS_NO_EFFECTS; i++) {
         if (c.from[i]) answer = INSTRUMENTS_EFFECTS;
     }
-    free(data);
+    lib_free(data);
     s61_assert(answer == INSTRUMENTS_EFFECTS || answer == INSTRUMENTS_NO_EFFECTS ||
                answer == INSTRUMENTS_FAILED);
     return answer;
@@ -982,7 +982,7 @@ static void put_pages(FILE *f, const char *folder) {
             if (*p != ',') break;
         }
     }
-    free(data);
+    lib_free(data);
 }
 
 // The track that the MPC has saved to TRACK, which is then deleted. Returns where its JSON
@@ -997,7 +997,7 @@ static const char *read_track(char **data) {
         if (tries) usleep(50000);
         if (stat(TRACK, &now) != 0 || same_file(&before, &now)) continue;
         before = now;
-        free(*data);
+        lib_free(*data);
         *data = read_file(TRACK);
         p = *data && strncmp(*data, "ACVS\n", 5) == 0 ? strstr(*data, "\n{") : NULL;
         p = p && behind(p + 1) ? p + 1 : NULL;
@@ -1029,7 +1029,7 @@ static int tell_pages(int which) {
             string_at(member(desc, "name"), name, sizeof name);
             id = (unsigned)number_at(member(desc, "uid"), 0);
         }
-        free(data);
+        lib_free(data);
         if (!instruments) find_effects();
         all = instruments;
         count = instrument_count;
@@ -1242,7 +1242,7 @@ static void put_inserts(FILE *f) {
             fprintf(f, "%s[%d] = { %d, %d, %s }, ",
                 some++ ? "" : "inserts = { ", pad, used, on, en);
         }
-        free(data);
+        lib_free(data);
     }
     if (some) fputs("},\n", f);
     pad = before;
@@ -1278,7 +1278,7 @@ static int tell_sound(void) {
         put_inserts(f);
         fputs("}\n", f);
     }
-    free(data);
+    lib_free(data);
     return f && fclose(f) == 0 && rename(SOUND ".new", SOUND) == 0
         ? EFFECTS_SOUND : EFFECTS_FAILED;
 }

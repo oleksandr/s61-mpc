@@ -11,11 +11,264 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+
+#define LIB_ARENA_BYTES_MAX ((size_t)64 << 20)
+#define LIB_ALIGN_BYTES ((size_t)16)
+#define LIB_BLOCK_HDR_BYTES ((size_t)32)
+#define LIB_BLOCK_FTR_BYTES ((size_t)16)
+#define LIB_BLOCK_MAGIC 0x53363141u
+#define LIB_ARENA_WALK_MAX 65536u
+
+typedef struct LibBlock {
+    uint32_t magic;
+    uint32_t is_free;
+    size_t payload_bytes;
+    struct LibBlock *prev_free;
+    struct LibBlock *next_free;
+} LibBlock;
+
+typedef struct {
+    size_t payload_bytes;
+    uint32_t magic;
+    uint32_t is_free;
+} LibFooter;
+
+S61_STATIC_ASSERT(sizeof(LibBlock) <= LIB_BLOCK_HDR_BYTES, "LibBlock exceeds 32-byte header");
+S61_STATIC_ASSERT(sizeof(LibFooter) <= LIB_BLOCK_FTR_BYTES, "LibFooter exceeds 16-byte footer");
+S61_STATIC_ASSERT(LIB_BLOCK_HDR_BYTES % LIB_ALIGN_BYTES == 0, "header must be 16-byte aligned");
+S61_STATIC_ASSERT(LIB_BLOCK_FTR_BYTES % LIB_ALIGN_BYTES == 0, "footer must be 16-byte aligned");
+S61_STATIC_ASSERT(LIB_ARENA_BYTES_MAX % LIB_ALIGN_BYTES == 0, "arena size must be 16-byte aligned");
+
+static _Alignas(16) unsigned char g_lib_arena[LIB_ARENA_BYTES_MAX];
+static LibBlock *g_lib_free_head;
+static size_t g_lib_arena_used;
+static int g_lib_arena_inited;
+
+static size_t lib_align_up(size_t bytes) {
+    size_t min_bytes = bytes > 0 ? bytes : LIB_ALIGN_BYTES;
+    return (min_bytes + LIB_ALIGN_BYTES - 1u) & ~(LIB_ALIGN_BYTES - 1u);
+}
+
+static size_t lib_block_span(const LibBlock *b) {
+    s61_assert(b != NULL);
+    return LIB_BLOCK_HDR_BYTES + b->payload_bytes + LIB_BLOCK_FTR_BYTES;
+}
+
+static LibFooter *lib_block_footer(LibBlock *b) {
+    s61_assert(b != NULL);
+    unsigned char *raw = (unsigned char *)b + LIB_BLOCK_HDR_BYTES + b->payload_bytes;
+    return (LibFooter *)(void *)raw;
+}
+
+static void lib_block_write_footer(LibBlock *b) {
+    s61_assert(b != NULL);
+    s61_assert(b->magic == LIB_BLOCK_MAGIC);
+    LibFooter *f = lib_block_footer(b);
+    f->payload_bytes = b->payload_bytes;
+    f->magic = LIB_BLOCK_MAGIC;
+    f->is_free = b->is_free;
+}
+
+static LibBlock *lib_block_next(LibBlock *b) {
+    s61_assert(b != NULL);
+    unsigned char *next = (unsigned char *)b + lib_block_span(b);
+    if (next >= g_lib_arena + LIB_ARENA_BYTES_MAX) return NULL;
+    LibBlock *nb = (LibBlock *)(void *)next;
+    s61_assert(nb->magic == LIB_BLOCK_MAGIC);
+    return nb;
+}
+
+static LibBlock *lib_block_prev(LibBlock *b) {
+    s61_assert(b != NULL);
+    unsigned char *raw = (unsigned char *)b;
+    if (raw == g_lib_arena) return NULL;
+    s61_assert(raw >= g_lib_arena + LIB_BLOCK_HDR_BYTES + LIB_BLOCK_FTR_BYTES);
+    LibFooter *f = (LibFooter *)(void *)(raw - LIB_BLOCK_FTR_BYTES);
+    s61_assert(f->magic == LIB_BLOCK_MAGIC);
+    unsigned char *prev = raw - LIB_BLOCK_FTR_BYTES - f->payload_bytes - LIB_BLOCK_HDR_BYTES;
+    s61_assert(prev >= g_lib_arena);
+    LibBlock *pb = (LibBlock *)(void *)prev;
+    s61_assert(pb->magic == LIB_BLOCK_MAGIC);
+    return pb;
+}
+
+static void lib_free_list_push(LibBlock *b) {
+    s61_assert(b != NULL);
+    s61_assert(b->is_free == 1u);
+    b->prev_free = NULL;
+    b->next_free = g_lib_free_head;
+    if (g_lib_free_head != NULL) g_lib_free_head->prev_free = b;
+    g_lib_free_head = b;
+}
+
+static void lib_free_list_remove(LibBlock *b) {
+    s61_assert(b != NULL);
+    if (b->prev_free != NULL) {
+        b->prev_free->next_free = b->next_free;
+    } else {
+        g_lib_free_head = b->next_free;
+    }
+    if (b->next_free != NULL) b->next_free->prev_free = b->prev_free;
+    b->prev_free = NULL;
+    b->next_free = NULL;
+}
+
+static void lib_arena_init(void) {
+    if (g_lib_arena_inited) return;
+    LibBlock *first = (LibBlock *)(void *)g_lib_arena;
+    first->magic = LIB_BLOCK_MAGIC;
+    first->is_free = 1u;
+    first->payload_bytes = LIB_ARENA_BYTES_MAX - LIB_BLOCK_HDR_BYTES - LIB_BLOCK_FTR_BYTES;
+    first->prev_free = NULL;
+    first->next_free = NULL;
+    lib_block_write_footer(first);
+    g_lib_free_head = first;
+    g_lib_arena_used = 0;
+    g_lib_arena_inited = 1;
+}
+
+static LibBlock *lib_block_from_ptr(void *ptr) {
+    s61_assert(ptr != NULL);
+    unsigned char *raw = (unsigned char *)ptr;
+    s61_assert(raw >= g_lib_arena + LIB_BLOCK_HDR_BYTES);
+    s61_assert(raw < g_lib_arena + LIB_ARENA_BYTES_MAX);
+    LibBlock *b = (LibBlock *)(void *)(raw - LIB_BLOCK_HDR_BYTES);
+    s61_assert(b->magic == LIB_BLOCK_MAGIC);
+    s61_assert(b->is_free == 0u);
+    return b;
+}
+
+static void lib_block_split(LibBlock *b, size_t want) {
+    s61_assert(b != NULL);
+    s61_assert(b->magic == LIB_BLOCK_MAGIC);
+    s61_assert(b->payload_bytes >= want);
+    size_t split_min = LIB_BLOCK_HDR_BYTES + LIB_ALIGN_BYTES + LIB_BLOCK_FTR_BYTES;
+    if (b->payload_bytes >= want + split_min) {
+        size_t rem_payload = b->payload_bytes - want - LIB_BLOCK_HDR_BYTES - LIB_BLOCK_FTR_BYTES;
+        b->payload_bytes = want;
+        b->is_free = 0u;
+        lib_block_write_footer(b);
+        unsigned char *rem_raw = (unsigned char *)b + lib_block_span(b);
+        LibBlock *rem = (LibBlock *)(void *)rem_raw;
+        rem->magic = LIB_BLOCK_MAGIC;
+        rem->is_free = 1u;
+        rem->payload_bytes = rem_payload;
+        lib_block_write_footer(rem);
+        lib_free_list_push(rem);
+    } else {
+        b->is_free = 0u;
+        lib_block_write_footer(b);
+    }
+}
+
+void *lib_alloc(size_t bytes) {
+    lib_arena_init();
+    if (bytes > LIB_ARENA_BYTES_MAX - LIB_BLOCK_HDR_BYTES - LIB_BLOCK_FTR_BYTES) return NULL;
+    size_t want = lib_align_up(bytes);
+    LibBlock *cur = g_lib_free_head;
+    for (unsigned step = 0; cur != NULL && step < LIB_ARENA_WALK_MAX; step++) {
+        s61_assert(cur->magic == LIB_BLOCK_MAGIC);
+        s61_assert(cur->is_free == 1u);
+        if (cur->payload_bytes >= want) {
+            lib_free_list_remove(cur);
+            lib_block_split(cur, want);
+            g_lib_arena_used += cur->payload_bytes;
+            return (unsigned char *)cur + LIB_BLOCK_HDR_BYTES;
+        }
+        cur = cur->next_free;
+    }
+    return NULL;
+}
+
+void *lib_calloc(size_t count, size_t elem_bytes) {
+    if (count > 0 && elem_bytes > LIB_ARENA_BYTES_MAX / count) return NULL;
+    size_t total = count * elem_bytes;
+    void *ptr = lib_alloc(total);
+    if (ptr != NULL && total > 0) memset(ptr, 0, total);
+    return ptr;
+}
+
+void lib_free(void *ptr) {
+    if (ptr == NULL) return;
+    s61_assert(g_lib_arena_inited != 0);
+    LibBlock *b = lib_block_from_ptr(ptr);
+    s61_assert(g_lib_arena_used >= b->payload_bytes);
+    g_lib_arena_used -= b->payload_bytes;
+    b->is_free = 1u;
+    LibBlock *next = lib_block_next(b);
+    if (next != NULL && next->is_free == 1u) {
+        lib_free_list_remove(next);
+        b->payload_bytes += lib_block_span(next);
+    }
+    LibBlock *prev = lib_block_prev(b);
+    if (prev != NULL && prev->is_free == 1u) {
+        lib_free_list_remove(prev);
+        prev->payload_bytes += lib_block_span(b);
+        b = prev;
+    }
+    lib_block_write_footer(b);
+    lib_free_list_push(b);
+}
+
+void *lib_realloc(void *ptr, size_t bytes) {
+    if (ptr == NULL) return lib_alloc(bytes);
+    if (bytes == 0) {
+        lib_free(ptr);
+        return NULL;
+    }
+    if (bytes > LIB_ARENA_BYTES_MAX - LIB_BLOCK_HDR_BYTES - LIB_BLOCK_FTR_BYTES) return NULL;
+    LibBlock *b = lib_block_from_ptr(ptr);
+    size_t want = lib_align_up(bytes);
+    if (b->payload_bytes >= want) return ptr;
+    size_t grow = want;
+    if (b->payload_bytes <= (LIB_ARENA_BYTES_MAX / 4u) && grow < b->payload_bytes * 2u) {
+        grow = b->payload_bytes * 2u;
+    }
+    LibBlock *next = lib_block_next(b);
+    if (next != NULL && next->is_free == 1u && b->payload_bytes + lib_block_span(next) >= want) {
+        size_t old_payload = b->payload_bytes;
+        lib_free_list_remove(next);
+        b->payload_bytes += lib_block_span(next);
+        lib_block_split(b, b->payload_bytes >= grow ? grow : want);
+        g_lib_arena_used += b->payload_bytes - old_payload;
+        return ptr;
+    }
+    void *copy_ptr = lib_alloc(grow);
+    if (copy_ptr == NULL && grow > want) copy_ptr = lib_alloc(want);
+    if (copy_ptr == NULL) return NULL;
+    memcpy(copy_ptr, ptr, b->payload_bytes < bytes ? b->payload_bytes : bytes);
+    lib_free(ptr);
+    return copy_ptr;
+}
+
+char *lib_strdup(const char *text) {
+    s61_assert(text != NULL);
+    size_t len = strlen(text);
+    char *dup = lib_alloc(len + 1u);
+    if (dup != NULL) memcpy(dup, text, len + 1u);
+    return dup;
+}
+
+char *lib_strndup(const char *text, size_t max_bytes) {
+    s61_assert(text != NULL);
+    size_t len = strnlen(text, max_bytes);
+    char *dup = lib_alloc(len + 1u);
+    if (dup != NULL) {
+        if (len > 0) memcpy(dup, text, len);
+        dup[len] = '\0';
+    }
+    return dup;
+}
+
+size_t lib_arena_used_bytes(void) {
+    return g_lib_arena_used;
+}
 
 #define SYNTHS EFFECTS_ROOT "/usr/share/Akai/Content/Synths"
 #define DRIVES EFFECTS_ROOT "/media"
@@ -139,7 +392,7 @@ char *read_file(const char *path) {
 
     size_t size = 0;
     size_t room = LIBRARY_READ_CHUNK_INIT_BYTES;
-    char *data = malloc(room + 1);
+    char *data = lib_alloc(room + 1);
     if (!data) {
         (void)gz_close(f);
         return NULL;
@@ -166,7 +419,7 @@ char *read_file(const char *path) {
         if (size < room) continue;
         size_t next_room = room <= LIBRARY_FILE_BYTES_MAX / 2 ?
             room * 2 : LIBRARY_FILE_BYTES_MAX + 1;
-        char *more = realloc(data, next_room + 1);
+        char *more = lib_realloc(data, next_room + 1);
         if (!more) {
             failed = 1;
             break;
@@ -176,7 +429,7 @@ char *read_file(const char *path) {
     }
     (void)gz_close(f);
     if (failed || !eof) {
-        free(data);
+        lib_free(data);
         return NULL;
     }
     s61_assert(size <= LIBRARY_FILE_BYTES_MAX);
@@ -266,7 +519,7 @@ void put_n(Text *t, const char *s, size_t n) {
     size_t needed = t->size + n + 1;
     if (needed > t->room) {
         size_t room = needed <= LIBRARY_TEXT_BYTES_MAX / 2 ? needed * 2 : LIBRARY_TEXT_BYTES_MAX;
-        char *more = realloc(t->data, room);
+        char *more = lib_realloc(t->data, room);
         if (!more) {
             t->failed = 1;
             return;
@@ -436,10 +689,10 @@ void clear_list(List *l) {
     s61_assert(l != NULL);
     s61_assert(l->count >= 0);
     for (int i = 0; i < l->count; i++) {
-        free(l->entry[i].name);
-        free(l->entry[i].path);
+        lib_free(l->entry[i].name);
+        lib_free(l->entry[i].path);
     }
-    free(l->entry);
+    lib_free(l->entry);
     *l = (List){0};
 }
 
@@ -476,14 +729,14 @@ void read_list(List *l, const char *folder, const char *ending, int deeper) {
             name += digits + 1;
             n -= digits + 1;
         }
-        Entry *more = realloc(l->entry, (size_t)(l->count + 1) * sizeof *more);
+        Entry *more = lib_realloc(l->entry, (size_t)(l->count + 1) * sizeof *more);
         if (!more) break;
         l->entry = more;
-        char *dup_name = strndup(name, n - tail);
-        char *dup_path = strdup(path);
+        char *dup_name = lib_strndup(name, n - tail);
+        char *dup_path = lib_strdup(path);
         if (!dup_name || !dup_path) {
-            free(dup_name);
-            free(dup_path);
+            lib_free(dup_name);
+            lib_free(dup_path);
             break;
         }
         l->entry[l->count++] = (Entry){dup_name, dup_path};
@@ -557,7 +810,7 @@ static void add_to(Effect **all, int *count, const Effect *e) {
     for (int i = 0; i < *count; i++) {
         if ((*all)[i].id == e->id && strcmp((*all)[i].name, e->name) == 0) return;
     }
-    Effect *more = realloc(*all, (size_t)(*count + 1) * sizeof *more);
+    Effect *more = lib_realloc(*all, (size_t)(*count + 1) * sizeof *more);
     if (!more) return;
     *all = more;
     more[(*count)++] = *e;
@@ -620,7 +873,7 @@ static void look_at_synth(const char *folder) {
         }
         if (effect_count + instrument_count > before) presets = NULL; // list belongs to it now
     }
-    free(xml);
+    lib_free(xml);
     if (presets) clear_list(presets);
 }
 
@@ -661,7 +914,7 @@ static void look_at_plugin(const char *folder) {
             }
         }
     }
-    free(json);
+    lib_free(json);
 }
 
 void look_in(const char *folder, void (*look)(const char *)) {
@@ -700,7 +953,7 @@ static void forget_all(Effect **all, int *count) {
     s61_assert(count != NULL);
     s61_assert(*count >= 0);
     for (int i = 0; i < *count; i++) clear_list(&(*all)[i].presets);
-    free(*all);
+    lib_free(*all);
     *all = NULL;
     *count = 0;
 }

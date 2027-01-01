@@ -74,7 +74,7 @@ static const char *told(void) {
     n = 0;
     for (unsigned c; after && sscanf(after + 3 + 4 * n, "\\%3u", &c) == 1;) told_name[n++] = (char)c;
     told_name[n] = 0;
-    free(hex);
+    lib_free(hex);
     unlink(PATH_FILE);
     return path;
 }
@@ -88,7 +88,7 @@ static int tells(const char *path) {
 // projects.lua with its numbers as letters again.
 static char *lua_text(const char *file) {
     char *text = read_file(file), *to = text;
-    if (!text) return strdup("");
+    if (!text) return lib_strdup("");
     unlink(file);
     for (const char *p = text; *p;) {
         unsigned c;
@@ -114,7 +114,7 @@ static int file_is(const char *path, const char *want) {
     char *text = read_file(path);
     int same = text && strcmp(text, want) == 0;
     if (!same) printf("%s: %s", path, text ? text : "not there\n");
-    free(text);
+    lib_free(text);
     return same;
 }
 
@@ -190,7 +190,7 @@ static const char *told_sample(void) {       // "path name", as sample.lua tells
     text[n] = 0;
     if (*p) sscanf(p, "\", %lld, %d", &told_frames, &number);
     told_number = number;
-    free(lua);
+    lib_free(lua);
     unlink(SAMPLE_FILE);
     return text;
 }
@@ -283,8 +283,8 @@ static int test_samples(void) {
     copy(want, sizeof want, name, strlen(name));
     send('P', 1);
     send('a', 0);
-    while (disks.depth > 0) free(disks.path[--disks.depth]);
-    while (other_disks.depth > 0) free(other_disks.path[--other_disks.depth]);
+    while (disks.depth > 0) lib_free(disks.path[--disks.depth]);
+    while (other_disks.depth > 0) lib_free(other_disks.path[--other_disks.depth]);
     use_disks(KITS);
     memset(other_disks.row, 0, sizeof other_disks.row);
     samples_remember("fx/samples.txt");
@@ -356,11 +356,11 @@ int main(void) {
     bad += expect("a clip's notes", lua && strstr(lua, "{type=0,pads={36,38,-1,") && strstr(lua, "names={3,\"\\065\\032\\034\\049\\034\",}") &&
         strstr(lua, "clips={{key=70,from=0,to=7680,loopFrom=0,loopTo=3840,beats=3,beat=960,\nnotes={960,61,0.30000001192092896,240,90,2,\"0=0.5;\",\n}") &&
         strstr(lua, "automation={0,2,257,7,0.75,1,\n},others=1}") && access(TRACK_FILE, F_OK) != 0);
-    free(lua);
+    lib_free(lua);
     put_file(TRACK_FILE, track, 1);
     lua = notes_command(0) == NOTES_READ ? read_file(NOTES_FILE) : NULL;
     bad += expect("the arrangement's sequences", lua && strstr(lua, "{key=0,") && strstr(lua, "{key=1,") && strstr(lua, "{key=2,") && strstr(lua, "0,60,0.5,240,90,2,0,\n"));
-    free(lua);
+    lib_free(lua);
     // What plays: of all clips, without muted notes, which count as events.
     {
         const char *data = member(strchr(track, '{'), "data");
@@ -369,11 +369,11 @@ int main(void) {
         bad += expect("what plays", lua && !strncmp(lua, "return {drum=true,clips={\n{row=0,sequence=0,from=0,to=7680,loopFrom=0,loopTo=3840,notes={},count=0},\n", 96) &&
             strstr(lua, "{row=0,sequence=2,from=0,to=7680,loopFrom=0,loopTo=3840,notes={0,60,240,},count=1},\n") &&
             strstr(lua, "{row=70,from=0,to=7680,loopFrom=0,loopTo=3840,notes={960,61,240,},count=3},\n}}\n"));
-        free(lua);
+        lib_free(lua);
         notes_play("{\"program\": {\"type\": 3}, \"sharedClipMap\": [{\"key\": 1, \"value\": {\"eventList\": {\"events\": [{\"time\": 5, \"muted\": true, \"note\": {\"note\": 60, \"length\": 9}}]}}}]}");
         lua = read_file(PLAY_FILE);
         bad += expect("a muted note does not", lua && !strcmp(lua, "return {drum=false,clips={\n{row=1,from=0,to=0,loopFrom=0,loopTo=0,notes={},count=1},\n}}\n"));
-        free(lua);
+        lib_free(lua);
         notes_play(NULL);
         bad += expect("nothing plays without a file", access(PLAY_FILE, F_OK) != 0);
     }
@@ -394,15 +394,15 @@ int main(void) {
         put_file(TRACK_FILE, one, 1);
         lua = notes_command(70) == NOTES_READ ? read_file(NOTES_FILE) : NULL;
         bad += expect("a note's modifiers", lua && strstr(lua, kinds[i].want));
-        free(lua);
+        lib_free(lua);
     }
     put_file(TRACK_FILE, track, 1);
     bad += expect("no such clip", notes_command(3) == NOTES_FAILED && access(NOTES_FILE, F_OK) != 0);
-    char *half = strdup(track);
+    char *half = lib_strdup(track);
     half[sizeof track - 40] = 0;
     put_file(TRACK_FILE, half, 1);
     bad += expect("half a file", notes_command(70) == NOTES_FAILED);
-    free(half);
+    lib_free(half);
 
     // Instruments.
     bad += expect("the instruments open", send('I', 0) == INSTRUMENTS_TAB + SYNTH && instruments_open());
@@ -422,7 +422,7 @@ int main(void) {
     bad += expect("a preset file is written for it", send('P', 0) == INSTRUMENTS_LOAD && tells(PRESET_FILE));
     char *xml = read_file(PRESET_FILE);
     bad += expect("with its name and id", xml && strstr(xml, "name=\"Keys &#34;A&#34; &#38; B\"") && strstr(xml, "file=\"VST:Keys &#34;") && strstr(xml, "manufacturer=\"me &#60;x&#62;\"") && strstr(xml, "uid=\"41634b79\"") && strstr(xml, "<state64>AAAAAA=="));
-    free(xml);
+    lib_free(xml);
     send('C', 0);
     bad += expect("closed", !instruments_open());
     send('I', 0);
@@ -449,7 +449,7 @@ int main(void) {
     int types_good = send('Y', 5) == INSTRUMENTS_WRITTEN && send('Y', 0) == INSTRUMENTS_WRITTEN;
     char *type_file = read_file(EFFECTS_FOLDER "/Audio.xpm");
     bad += expect("an empty track of a type", types_good && type_file && strstr(type_file, "<Program type=\"Audio\">") && access(EFFECTS_FOLDER "/Drum.xpm", R_OK) == 0);
-    free(type_file);
+    lib_free(type_file);
     bad += expect("no type that there is not", send('Y', 6) == INSTRUMENTS_FAILED && send('Y', -1) == INSTRUMENTS_FAILED);
     bad += expect("the keygroups open", send('I', 1) == INSTRUMENTS_TAB + EXPANSIONS && is(S_FX_KIND, "wait") & is(S_FX_ROW, "-1"));
     finish();
@@ -555,7 +555,7 @@ int main(void) {
     int pieces = 0;
     while (reading.path[0]) read_facts_on(), pieces++;
     bad += expect("a long kit is read in pieces", facts.samples == 700 && pieces == (int)(big.size / PIECE) + 2);
-    free(big.data);
+    lib_free(big.data);
     start_facts(PACK "com.x.drums/Huge.xpm");
     read_facts_on();
     start_facts(PACK "com.x.drums/More/New.xpm");
@@ -629,7 +629,7 @@ int main(void) {
     bad += expect("the next version is one that nothing has", third && strstr(third, "\"/sdcard/Songs/Alpha 8.xpj\"") < last && last && strstr(last, "\"/sdcard/Songs/Alpha 8.xpj\""));
     bad += expect("a number is only a version after a name", strstr(all, "\"/sdcard/Songs/808 2.xpj\"") && strstr(all, "\"/sdcard/Songs/Alphabet 10.xpj\"") && strstr(all, "new\" 2.xpj\""));
     bad += expect("an old note of the open project does not count", !strstr(all, "now =") && !strstr(all, "unsaved"));
-    free(all);
+    lib_free(all);
 
     // Expansions: many new projects of a course do not push out the user's own, and demos and templates have their own lists.
     for (int i = 0; i < 25; i++) {
@@ -656,7 +656,7 @@ int main(void) {
     bad += expect("your own are from none", strstr(mine, "from = ") > lesson && !strstr(strstr(all, "\"My Demo\""), "from = \"Songs"));
     bad += expect("templates have one too", templates && strstr(templates, "\"House Template\", \"/storage/Expansions/Demos/Templates/House Template.xpj\""));
     bad += expect("a folder Demos of your own is no expansion", strstr(all, "\"My Demo\"") && strstr(all, "\"My Demo\"") < demos);
-    free(all);
+    lib_free(all);
     if (system("rm -r root/sdcard/Expansions/A\\ Course root/sdcard/Expansions/Keys\\ Demos\\ and\\ Templates root/storage/Expansions/Demos root/sdcard/Songs/Demos") != 0) return 1;
 
     // A card that takes far longer to go through than there is time: the usual places come first.
@@ -679,7 +679,7 @@ int main(void) {
     demos = strstr(all, "demos = {");
     bad += expect("a slow card shows your own projects and the demos in time", listed && took < USUAL_MS + 1000 && strstr(all, "\"My Song\"") &&
                   strstr(all, "\"My Other Song\"") && demos && strstr(demos, "\"Pack Demo\""));
-    free(all);
+    lib_free(all);
     if (system("rm -r root/sdcard/Many* root/sdcard/Projects root/sdcard/Expansions/A\\ Pack root/sdcard/Expansions/Many*") != 0) return 1;
     put_file("root/data/Settings/MPC/CurrentProject", "<VALUE name=\"lastProjectPath\" val=\"/storage/MPC Documents/Projects/Old &amp; &quot;new&quot;.xpj\"/>", 0);
     struct timespec later[2] = {{1900000000, 0}, {1900000000, 0}};
@@ -687,7 +687,7 @@ int main(void) {
     send('J', 0);
     all = projects_text();
     bad += expect("the open project is told", strstr(all, "now = { \"Old & \"new\"\"") && !strstr(all, "unsaved"));
-    free(all);
+    lib_free(all);
     put_file("root/sdcard/Songs/Full 9998.xpj", "x", 0);
     put_file("root/sdcard/Songs/Full 9999.xpj", "x", 0);
     send('J', 0);
@@ -696,14 +696,14 @@ int main(void) {
     bad += expect("no version rather than one that is there", full && strstr(full, ", \"\", "));
     unlink("root/sdcard/Songs/Full 9998.xpj");
     unlink("root/sdcard/Songs/Full 9999.xpj");
-    free(all);
+    lib_free(all);
     put_file("root/data/Settings/MPC/CurrentProject", "<VALUE name=\"lastProjectPath\" val=\"\"/>", 0);
     later[0].tv_sec = later[1].tv_sec = 1900000060;
     if (utimensat(AT_FDCWD, "root/data/Settings/MPC/CurrentProject", later, 0) != 0) return 1;
     send('J', 0);
     all = projects_text();
     bad += expect("and that it has no file yet", !strstr(all, "now =") && strstr(all, "unsaved = true"));
-    free(all);
+    lib_free(all);
 
     // The folders of the drives, for the older ones.
     put_file("root/sdcard/Songs/Old \\ 2024/Early.xpj", "x", 0);
@@ -716,27 +716,27 @@ int main(void) {
     all = lua_text(FOLDER_FILE);
     int card = folder_number(all, "SD card"), inside = folder_number(all, "Internal storage");
     bad += expect("the drives, each with a number", there && strstr(all, "number = 0,") && card > 0 && inside > 0 && card != inside);
-    free(all);
+    lib_free(all);
     there = send('S', card) == FOLDER_THERE;
     all = lua_text(FOLDER_FILE);
     int songs_number = folder_number(all, "Songs");
     bad += expect("a folder in a drive", there && songs_number > inside);
-    free(all);
+    lib_free(all);
     there = send('S', songs_number) == FOLDER_THERE;
     all = lua_text(FOLDER_FILE);
     const char *old = strstr(all, "\"Old \\ 2024\""), *song = strstr(all, "{ \"808\", \"/sdcard/Songs/808.xpj\", \"");
     bad += expect("folders first, then the projects with their paths", there && old && song && old < song && strstr(all, "\"Alpha 2\", \"/sdcard/Songs/Alpha 2.xpj\", \"Nov 14 2023, "));
     bad += expect("and nothing else", !strstr(all, "Not") && !strstr(all, "Link") && !strstr(all, "Loop") && !strstr(all, "Data") && !strstr(all, "AutoSave") && !strstr(all, "hidden"));
     int old_number = folder_number(all, "Old \\ 2024");
-    free(all);
+    lib_free(all);
     there = send('S', old_number) == FOLDER_THERE;
     all = lua_text(FOLDER_FILE);
     bad += expect("a folder in a folder", there && strstr(all, "\"/sdcard/Songs/Old \\ 2024/Early.xpj\""));
-    free(all);
+    lib_free(all);
     there = send('S', songs_number) == FOLDER_THERE;
     all = lua_text(FOLDER_FILE);
     bad += expect("a folder keeps its number", there && folder_number(all, "Old \\ 2024") == old_number);
-    free(all);
+    lib_free(all);
     if (unlink("root/sdcard/Songs/Old \\ 2024/Early.xpj") != 0 || rmdir("root/sdcard/Songs/Old \\ 2024") != 0) return 1;
     bad += expect("one that is gone", send('S', old_number) == FOLDER_FAILED && access(FOLDER_FILE, F_OK) != 0);
     char long_name[260];
@@ -745,17 +745,17 @@ int main(void) {
         put_file(long_name, "x", 0);
     }
     send('S', 0);
-    free(lua_text(FOLDER_FILE));
+    lib_free(lua_text(FOLDER_FILE));
     send('S', card);
     all = lua_text(FOLDER_FILE);
     int many = folder_number(all, "Many");
-    free(all);
+    lib_free(all);
     there = send('S', many) == FOLDER_THERE;
     all = lua_text(FOLDER_FILE);
     int found = 0;
     for (const char *p = all; (p = strstr(p, "/sdcard/Many/")) != NULL; p++) found++;
     bad += expect("a very full folder", there && found == FOLDER_ROWS);
-    free(all);
+    lib_free(all);
 
     // Whether a project is all there.
     char json[30000] = "ACVS\n3.11\nSerialisableProjectData\njson\nLinux\n{\n";
@@ -783,7 +783,7 @@ int main(void) {
     int gone = project_in(all, "Gone");
     if (unlink("root/sdcard/Kinds/Gone.xpj") != 0) return 1;
     bad += expect("and so is one that is gone", gone > 0 && send('s', gone) == FOLDER_THERE && send('s', 0) == FOLDER_THERE && send('s', 4000) == FOLDER_THERE);
-    free(all);
+    lib_free(all);
 
     // The scale of the project that is open.
     int time_now = 1900000100;
@@ -811,7 +811,7 @@ int main(void) {
     listed = send('J', 0) == PROJECTS_THERE;
     all = projects_text();
     int large = project_in(all, "Large"), other = project_in(all, "Other");
-    free(all);
+    lib_free(all);
     bad += expect("without a word about the memory there is no warning", made && listed && large > 0 && other > 0 && send('s', large) == FOLDER_THERE);
     put_file("root/proc/meminfo", "MemTotal: 2000000 kB\nMemFree: 1 kB\nMemAvailable:  1000000 kB\n", 0);
     bad += expect("nor if there is enough", send('s', large) == FOLDER_THERE);

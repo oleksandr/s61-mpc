@@ -149,11 +149,11 @@ static void add_drive(const char *name, const char *path) {
     for (int i = 0; i < n; i++) {
         if (drives.device[i] == s.st_dev && drives.inode[i] == s.st_ino) return;
     }
-    char *dup_name = strdup(name);
-    char *dup_path = strdup(path);
+    char *dup_name = lib_strdup(name);
+    char *dup_path = lib_strdup(path);
     if (!dup_name || !dup_path) {
-        free(dup_name);
-        free(dup_path);
+        lib_free(dup_name);
+        lib_free(dup_path);
         return;
     }
     drives.entry[n] = (Entry){dup_name, dup_path};
@@ -177,8 +177,8 @@ static void find_drives(void) {
     s61_assert(drives.count >= 0);
     s61_assert(drives.count <= DRIVES_MAX);
     for (int i = 0; i < drives.count; i++) {
-        free(drives.entry[i].name);
-        free(drives.entry[i].path);
+        lib_free(drives.entry[i].name);
+        lib_free(drives.entry[i].path);
     }
     drives.count = 0;
     add_drive("Internal storage", EFFECTS_ROOT "/storage");
@@ -234,7 +234,7 @@ static int open_project(char *path, size_t size) {
     const char *p = text ? strstr(text, key) : NULL;
     const char *end = p ? strchr(p + sizeof key - 1, '"') : NULL;
     if (end) unescape(path, size, p + sizeof key - 1, end);
-    free(text);
+    lib_free(text);
     return end != NULL;
 }
 
@@ -338,7 +338,7 @@ static void wait_in_row(int row, int drive, const char *path) {
     if (row > DEPTH || waiting_total >= WAITING_FOLDERS_MAX) return;
     size_t size = strlen(path) + 1;
     s61_assert(size <= PATH_MAX);
-    Waiting *w = malloc(sizeof *w + size);
+    Waiting *w = lib_alloc(sizeof *w + size);
     if (!w) return;
     w->next = NULL;
     w->drive = drive;
@@ -369,7 +369,7 @@ static void record_project(const char *path, int drive, time_t mtime) {
     int kind = after(inside, "/Demos/") ? 0 : after(inside, "/Templates/") ? 1 : -1;
     if (kind >= 0) {
         if (newest.starters[kind] == STARTERS) return;
-        char *dup = strdup(path);
+        char *dup = lib_strdup(path);
         if (!dup) return;
         newest.starter[kind][newest.starters[kind]].drive = drive;
         newest.starter[kind][newest.starters[kind]++].path = dup;
@@ -382,7 +382,7 @@ static void record_project(const char *path, int drive, time_t mtime) {
         at--;
     }
     if (at == PROJECTS) return;
-    char *dup = strdup(path);
+    char *dup = lib_strdup(path);
     if (!dup) return;
     memmove(&newest.project[at + 1], &newest.project[at],
         (size_t)(newest.count - at) * sizeof newest.project[0]);
@@ -390,7 +390,7 @@ static void record_project(const char *path, int drive, time_t mtime) {
     newest.project[at].at = mtime;
     newest.project[at].drive = drive;
     newest.project[at].bought = bought;
-    if (++newest.count > PROJECTS) free(newest.project[--newest.count].path);
+    if (++newest.count > PROJECTS) lib_free(newest.project[--newest.count].path);
 }
 
 static void look_for_projects(const char *folder, int drive, int row) {
@@ -437,7 +437,7 @@ static void look_on_all_drives(void) {
             } else {
                 left++;
             }
-            free(w);
+            lib_free(w);
         }
         s61_assert(waiting[row].first == NULL);
         s61_assert(waiting[row].last == NULL);
@@ -525,7 +525,7 @@ static int walk_to(const char *path) {
         if (strcmp(walked.path[i], path) == 0) return i;
     }
     if (walked.count == WALKED) return 0;
-    char *dup = strdup(path);
+    char *dup = lib_strdup(path);
     if (!dup) return 0;
     walked.path[++walked.count] = dup;
     return walked.count;
@@ -544,7 +544,7 @@ static void put_expansion(FILE *f, const char *path) {
     if (!name || strncmp(folder, path, n) != 0 || folder[n]) {
         memcpy(folder, path, n);
         folder[n] = 0;
-        free(name);
+        lib_free(name);
         name = name_of(folder, EXPANSIONS);
         if (!name) return;
     }
@@ -588,14 +588,14 @@ static int by_file(const void *a, const void *b) {
 static int tell_projects(void) {
     char now[PATH_MAX], path[PATH_MAX];
     struct stat s;
-    for (int i = 0; i < newest.count; i++) free(newest.project[i].path);
+    for (int i = 0; i < newest.count; i++) lib_free(newest.project[i].path);
     newest.count = 0;
     for (int kind = 0; kind < 2; kind++) {
         while (newest.starters[kind] > 0) {
-            free(newest.starter[kind][--newest.starters[kind]].path);
+            lib_free(newest.starter[kind][--newest.starters[kind]].path);
         }
     }
-    while (walked.count > 0) free(walked.path[walked.count--]);
+    while (walked.count > 0) lib_free(walked.path[walked.count--]);
     find_drives();
     look_on_all_drives();
     FILE *f = fopen(PROJECTS_FILE ".new", "w");
@@ -659,12 +659,12 @@ static void remember(uint64_t key) {
     if (2 * seen_count >= seen_room) {
         size_t room = seen_room ? 2 * seen_room : 1024;
         if (room > SEEN_ROOM_MAX) return;
-        uint64_t *more = calloc(room, sizeof *more);
+        uint64_t *more = lib_calloc(room, sizeof *more);
         if (!more) return;
         for (size_t i = 0; i < seen_room; i++) {
             if (seen[i]) *place_in(more, room, seen[i]) = seen[i];
         }
-        free(seen);
+        lib_free(seen);
         seen = more;
         seen_room = room;
     }
@@ -718,11 +718,11 @@ static void clear_place(Place *p) {
     s61_assert(p != NULL);
     s61_assert(p->count >= 0);
     for (int i = 0; i < p->count; i++) {
-        free(p->folder[i].name);
-        free(p->folder[i].path);
+        lib_free(p->folder[i].name);
+        lib_free(p->folder[i].path);
         clear_list(&p->folder[i].files);
     }
-    free(p->folder);
+    lib_free(p->folder);
     *p = (Place){0};
 }
 
@@ -750,14 +750,14 @@ static void visit_later(const char *path, const char *owner, int place, int dept
     s61_assert(path != NULL);
     s61_assert(owner != NULL);
     if (depth > DEPTH || look.count >= VISIT_COUNT_MAX) return;
-    Visit *more = realloc(look.visit, (size_t)(look.count + 1) * sizeof *more);
+    Visit *more = lib_realloc(look.visit, (size_t)(look.count + 1) * sizeof *more);
     if (!more) return;
     look.visit = more;
-    char *dup_path = strdup(path);
-    char *dup_owner = strdup(owner);
+    char *dup_path = lib_strdup(path);
+    char *dup_owner = lib_strdup(owner);
     if (!dup_path || !dup_owner) {
-        free(dup_path);
-        free(dup_owner);
+        lib_free(dup_path);
+        lib_free(dup_owner);
         return;
     }
     more[look.count++] = (Visit){dup_path, dup_owner, place, depth};
@@ -768,14 +768,14 @@ static void stop_looking(void) {
     if (!look.running) return;
     if (look.dir) {
         closedir(look.dir);
-        free(look.now.path);
-        free(look.now.owner);
+        lib_free(look.now.path);
+        lib_free(look.now.owner);
     }
     while (look.count > 0) {
-        free(look.visit[--look.count].path);
-        free(look.visit[look.count].owner);
+        lib_free(look.visit[--look.count].path);
+        lib_free(look.visit[look.count].owner);
     }
-    free(look.visit);
+    lib_free(look.visit);
     for (int k = 2 * KEYGROUPS; k < 2 * KINDS; k++) {
         clear_place(&look.found[k / 2][k % 2]);
         if (looked) continue;
@@ -818,7 +818,7 @@ static char *name_of(const char *path, int place) {
             if (end) unescape(name, sizeof name, p + 7, end);
         }
     }
-    return strdup(name[0] ? name : path_base(path));
+    return lib_strdup(name[0] ? name : path_base(path));
 }
 
 // Where a name belongs among the others.
@@ -838,11 +838,13 @@ static int ensure_owner_folder(int kind, const char *owner, int place, int visib
     while (at < p->count && strcmp(p->folder[at].path, owner) != 0) at++;
     if (at < p->count) return at;
     if (p->count >= PLACE_FOLDERS_MAX) return -1;
-    char *name = name_of(owner, place), *path = strdup(owner);
-    Folder *more = name && path ? realloc(p->folder, (size_t)(p->count + 1) * sizeof *more) : NULL;
+    char *name = name_of(owner, place), *path = lib_strdup(owner);
+    Folder *more = name && path
+        ? lib_realloc(p->folder, (size_t)(p->count + 1) * sizeof *more)
+        : NULL;
     if (!more) {
-        free(name);
-        free(path);
+        lib_free(name);
+        lib_free(path);
         return -1;
     }
     p->folder = more;
@@ -872,11 +874,13 @@ static void found_file(int kind, const char *owner, int place, const char *file)
     const char *start = path_base(file);
     size_t start_len = strlen(start);
     s61_assert(start_len >= 4);
-    char *name = strndup(start, start_len - 4), *path = strdup(file);
-    Entry *more = name && path ? realloc(l->entry, (size_t)(l->count + 1) * sizeof *more) : NULL;
+    char *name = lib_strndup(start, start_len - 4), *path = lib_strdup(file);
+    Entry *more = name && path
+        ? lib_realloc(l->entry, (size_t)(l->count + 1) * sizeof *more)
+        : NULL;
     if (!more) {
-        free(name);
-        free(path);
+        lib_free(name);
+        lib_free(path);
         return;
     }
     l->entry = more;
@@ -925,7 +929,7 @@ static void finish_looking(void) {
         *shown = *found;
         *found = (Place){0};
     }
-    free(look.visit);
+    lib_free(look.visit);
     look.visit = NULL;
     look.running = 0;
     looked = 1;
@@ -946,8 +950,8 @@ static void look_on(void) {
     if (!e) {
         if (look.dir) closedir(look.dir);
         look.dir = NULL;
-        free(look.now.path);
-        free(look.now.owner);
+        lib_free(look.now.path);
+        lib_free(look.now.owner);
         return;
     }
     char path[PATH_MAX];
@@ -1057,13 +1061,13 @@ static void add_entry(List *l, const char *mark, const char *name, size_t n, con
     s61_assert(name != NULL);
     s61_assert(path != NULL);
     if (l->count >= LIST_ENTRIES_MAX || n >= PATH_MAX) return;
-    Entry *more = realloc(l->entry, (size_t)(l->count + 1) * sizeof *more);
+    Entry *more = lib_realloc(l->entry, (size_t)(l->count + 1) * sizeof *more);
     if (!more) return;
     l->entry = more;
-    Entry item = {malloc(n + 2), strdup(path)};
+    Entry item = {lib_alloc(n + 2), lib_strdup(path)};
     if (!item.name || !item.path) {
-        free(item.name);
-        free(item.path);
+        lib_free(item.name);
+        lib_free(item.path);
         return;
     }
     snprintf(item.name, n + 2, "%s%.*s", mark, (int)n, name);
@@ -1135,7 +1139,7 @@ static void read_disks(void) {
     while (disks.depth > 0 && !is_folder(disks.path[disks.depth - 1])) {
         const char *gone = disks.path[disks.depth - 1];
         copy(disks.want, sizeof disks.want, gone, strlen(gone));
-        free(disks.path[--disks.depth]);
+        lib_free(disks.path[--disks.depth]);
     }
     if (disks.depth > 0) {
         disks.dir = opendir(disks.path[disks.depth - 1]);
@@ -1344,7 +1348,7 @@ static int read_project(const char *path, long long *memory) {
     if (n > 0) whole = -1;
     else whole = whole && size > 0 && last != 0 && (!ours || last == '}');
     if (whole) *memory = memory_for(path, &sdata, until);
-    free(sdata.text.data);
+    lib_free(sdata.text.data);
     return whole;
 }
 
@@ -1494,8 +1498,8 @@ static int by_name(const void *a, const void *b) {
 
 static void stop_facts(void) {
     if (reading.file) close_packed(reading.file);
-    for (int i = 0; i < reading.count; i++) free(reading.name[i]);
-    free(reading.name);
+    for (int i = 0; i < reading.count; i++) lib_free(reading.name[i]);
+    lib_free(reading.name);
     memset(&reading, 0, sizeof reading);
 }
 
@@ -1512,12 +1516,12 @@ static void add_sample(const char *name) {
     if (reading.count == reading.room) {
         int next_room = reading.room ? 2 * reading.room : 64;
         if (next_room > FACTS_SAMPLES_MAX) next_room = FACTS_SAMPLES_MAX;
-        char **more = realloc(reading.name, (size_t)next_room * sizeof *more);
+        char **more = lib_realloc(reading.name, (size_t)next_room * sizeof *more);
         if (!more) return;
         reading.name = more;
         reading.room = next_room;
     }
-    char *dup = strdup(name);
+    char *dup = lib_strdup(name);
     if (dup) reading.name[reading.count++] = dup;
 }
 
@@ -1655,7 +1659,7 @@ static int go_in(void) {
         list.at[list.kind][list.tab[list.kind]].row = 0;
         list.moved = 0;
     } else if (disks.depth < DISK_DEPTH) {
-        char *dup = strdup(path);
+        char *dup = lib_strdup(path);
         if (dup) {
             disks.path[disks.depth] = dup;
             disks.row[++disks.depth] = 0;
@@ -1677,7 +1681,7 @@ static int go_back(void) {
     int tab = list.tab[list.kind];
     if (tab == DISKS) {
         if (disks.depth == 0) return 0;
-        free(disks.path[--disks.depth]);
+        lib_free(disks.path[--disks.depth]);
         read_disks();
         return 1;
     }
@@ -1874,7 +1878,7 @@ void samples_remember(const char *file) {
     for (char *p = strchr(from, '/'); p && other_disks.depth < DISK_DEPTH;
          p = strchr(p + 1, '/')) {
         *p = 0;
-        char *dup = strdup(path);
+        char *dup = lib_strdup(path);
         if (dup) other_disks.path[other_disks.depth++] = dup;
         *p = '/';
     }

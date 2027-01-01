@@ -328,7 +328,7 @@ static const char *notes_read_track_file(char **file_out) {
             continue;
         }
         before = now;
-        free(file);
+        lib_free(file);
         file = read_file(TRACK_FILE);
         data = file != NULL ? strchr(file, '{') : NULL;
         if (data != NULL && behind(data) == NULL) {
@@ -392,7 +392,7 @@ void notes_play(const char *track) {
     if (!notes_write_atomic(PLAY_FILE, PLAY_FILE ".new", &t)) {
         logf_("notes: cannot write what plays");
     }
-    free(t.data);
+    lib_free(t.data);
 }
 
 int notes_command(int row) {
@@ -424,7 +424,7 @@ int notes_command(int row) {
     if (!good) {
         logf_("notes: %s", file != NULL ? "no such clip in the file" : "no file");
     }
-    free(t.data);
-    free(file);
+    lib_free(t.data);
+    lib_free(file);
     return good ? NOTES_READ : NOTES_FAILED;
 }
