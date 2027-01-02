@@ -2757,14 +2757,18 @@ local ok_s, err_s = pcall(function()
     assert(x_events[1] == "mode:Main Mode", "expected RequestModeChange('Main Mode')")
     -- MouseDown/MouseUp hold the tap for two ticks (baseline b1de36e13ac "Hold
     -- the taps on the MPC's screen for two ticks"): MouseUp is deferred, not
-    -- fired in the same tick as MouseDown.
-    assert(x_adp:poll_sequences_file() == true) -- tap: MouseDown + Twist(-100); MouseUp deferred
+    -- fired in the same tick as MouseDown. Both twists fire together in this
+    -- same tick, not staged across two (baseline's 76a5cb1c2 fix: a gap
+    -- between them would leave the sequence clamped at its minimum transpose
+    -- if something interrupted the job in between).
+    assert(x_adp:poll_sequences_file() == true) -- tap: MouseDown + both twists; MouseUp deferred
     assert(x_events[2] == "down:1110,253", "expected MouseDown at the TRANSPOSE field")
     assert(x_events[3] == "twist:-100", "expected the dial twisted hard down first")
-    assert(x_adp:poll_sequences_file() == true) -- twist: Twist(steps + bias), no widen: done
-    assert(x_events[4] == "twist:29", "expected the dial twisted up to +5 (5 + 24 bias)")
+    assert(x_events[4] == "twist:29", "expected the dial twisted up to +5 (5 + 24 bias), same tick")
     assert(x_adp.sequence_tool_job == nil, "job must clear once done, no widen/restore needed")
     assert(#x_events == 4, "MouseUp must not have fired yet, two ticks after MouseDown")
+    x_adp:poll_sequences_file() -- held one tick: not released yet
+    assert(#x_events == 4, "still held after only one tick since MouseDown")
     assert(x_adp:poll_sequences_file() == true) -- held two ticks: the deferred MouseUp fires now
     assert(x_events[5] == "up:1110,253", "expected the deferred MouseUp at the TRANSPOSE field")
 
@@ -2804,13 +2808,20 @@ local ok_s, err_s = pcall(function()
     x2_adp:poll_sequences_file() -- wait_narrow: now main, advance to tap
     assert(x2_events[2] == "up:150,150", "expected the deferred strip-icon MouseUp")
     assert(x2_adp.sequence_tool_job.stage == "tap", "expected tap once narrow")
-    x2_adp:poll_sequences_file() -- tap: MouseDown at the TRANSPOSE field (MouseUp deferred)
+    x2_adp:poll_sequences_file() -- tap: MouseDown at the TRANSPOSE field + both twists (same tick)
     assert(x2_events[3] == "down:1110,253", "expected MouseDown at the TRANSPOSE field")
-    x2_adp:poll_sequences_file() -- twist: widened, so restore is still needed
-    assert(x2_adp.sequence_tool_job.stage == "restore", "expected restore (job started wide)")
-    -- The TRANSPOSE-field tap's hold elapses here, same as the strip icon above.
-    x2_adp:poll_sequences_file() -- restore: taps the strip icon again, then clears
+    assert(x2_adp.sequence_tool_job.stage == "await_release", "expected await_release (job started wide)")
+    -- await_release holds the job here one tick longer than a narrow start needs, so the
+    -- TRANSPOSE-field tap still gets its own full two-tick hold before the strip-icon tap
+    -- below forces an early release (same baseline rule, b1de36e13ac, the first job above
+    -- already follows once no widen/restore is needed).
+    x2_adp:poll_sequences_file() -- await_release: one tick held, not released yet
+    assert(x2_adp.sequence_tool_job.stage == "await_release", "must keep waiting for the hold")
+    assert(#x2_events == 3, "the TRANSPOSE-field MouseUp must still be held")
+    x2_adp:poll_sequences_file() -- await_release: two ticks held, the deferred MouseUp fires now
     assert(x2_events[4] == "up:1110,253", "expected the deferred TRANSPOSE-field MouseUp")
+    assert(x2_adp.sequence_tool_job.stage == "restore", "expected restore once the hold is done")
+    x2_adp:poll_sequences_file() -- restore: taps the strip icon again, then clears
     assert(x2_events[5] == "down:150,150", "expected the strip-icon tap again, to go back wide")
     assert(x2_adp.sequence_tool_job == nil, "job must clear immediately after restore")
     assert(#x2_events == 5, "the second strip-icon MouseUp must still be held")
@@ -3065,10 +3076,13 @@ local ok_s, err_s = pcall(function()
     assert(ax_events[1] == "mode:Next Sequence", "expected Next Sequence shown first")
     assert(ax_adp:poll_sequences_file() == true) -- enter_main: sees "main"
     assert(ax_events[2] == "mode:Main Mode", "expected Main Mode next")
-    ax_adp:poll_sequences_file() -- tap
-    ax_adp:poll_sequences_file() -- twist: no widen, straight to restore_arrange
+    ax_adp:poll_sequences_file() -- tap: both twists same tick; no widen, straight to restore_arrange
     assert(ax_adp.sequence_tool_job.stage == "restore_arrange", "expected restore_arrange")
-    ax_adp:poll_sequences_file() -- restore_arrange
+    -- restore_arrange itself now waits for the TRANSPOSE-field tap's own two-tick hold to
+    -- release before changing pages out from under it (same rule as await_release above).
+    ax_adp:poll_sequences_file() -- restore_arrange: one tick held, waits for the release
+    assert(ax_adp.sequence_tool_job ~= nil, "must wait for the tap to release before Arrange")
+    ax_adp:poll_sequences_file() -- restore_arrange: two ticks held, releases, then Arrange fires
     assert(ax_events[#ax_events] == "mode:Arrange", "expected a return to Arrange at the end")
     assert(ax_adp.sequence_tool_job == nil, "job must clear once back in Arrange")
 

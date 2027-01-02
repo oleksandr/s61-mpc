@@ -1873,11 +1873,44 @@ end
 -- One stage of the transpose job per call: switch to Main Mode, go narrow if
 -- the channel strips are wide (the TRANSPOSE field is only where baseline
 -- put it, in the narrow layout), tap the field, twist the data dial hard
--- down then back up by `steps` (the field has no direct setter, only this
--- relative one -- same trick as baseline's `transpose`), and go back wide if
--- this job is the one that went narrow. `view` is this tick's sequences.lua
--- read (helper/sequences.c SEQ_MAIN/SEQ_MAIN_WIDE), or nil if it could not
--- be read; the job simply waits another tick rather than guess.
+-- down then back up by `steps` in the same tick (the field has no direct
+-- setter, only this relative one -- same trick as baseline's `transpose`),
+-- and go back wide if this job is the one that went narrow. `view` is this
+-- tick's sequences.lua read (helper/sequences.c SEQ_MAIN/SEQ_MAIN_WIDE), or
+-- nil if it could not be read; the job simply waits another tick rather
+-- than guess.
+--
+-- The hard-down clamp and the compensating twist below run back to back in
+-- one tick, not staged across two: baseline originally split them (one tick
+-- clamped to the minimum, the next compensated), and anything that cut the
+-- job off in between -- another RPC overwriting self.sequence_tool_job, the
+-- tick budget running out, the screen changing under it -- left the
+-- sequence clamped at its minimum transpose instead of its original value.
+-- Firing both in the same tick, after a fresh screen check, closes that
+-- window (baseline's own fix, commit 76a5cb1c2, "Interrupting a transpose
+-- leaves the sequence as it was").
+--
+-- Returns false, asking the caller to wait another tick, unless the screen is
+-- confirmed narrow right now: SEQUENCE_TRANSPOSE_FIELD is a fixed coordinate
+-- that is only the TRANSPOSE field in that layout, so "wide" must fail this
+-- check exactly like any other unconfirmed screen, not pass it -- re-checked
+-- here too, not just at the stage that led here, since a popup, a page
+-- change, or the strips going wide again can still land in the single tick
+-- between that check and this one.
+local function run_sequence_transpose_tap(self, job, screen)
+    if screen ~= "main" then
+        return false
+    end
+    tap_screen_point(self, SEQUENCE_TRANSPOSE_FIELD)
+    local twist_fn = safe_field(safe_field(self.mpc, "controlSurface"), "dataDial")
+    twist_fn = safe_field(twist_fn, "Twist")
+    if is_callable(twist_fn) then
+        pcall(twist_fn, -100)
+        pcall(twist_fn, job.steps + mpc_adapter.SEQUENCE_TRANSPOSE_STEPS_MAX)
+    end
+    return true
+end
+
 local function advance_sequence_tool_job(self, view)
     -- Ticked every call, job or no job: a deferred MouseUp (see
     -- tap_screen_point above) must still fire on schedule even after the job
@@ -1914,28 +1947,29 @@ local function advance_sequence_tool_job(self, view)
             job.stage = "tap"
         end
     elseif job.stage == "tap" then
-        tap_screen_point(self, SEQUENCE_TRANSPOSE_FIELD)
-        local twist_fn = safe_field(safe_field(self.mpc, "controlSurface"), "dataDial")
-        twist_fn = safe_field(twist_fn, "Twist")
-        if is_callable(twist_fn) then
-            pcall(twist_fn, -100)
-        end
-        job.stage = "twist"
-    elseif job.stage == "twist" then
-        local twist_fn = safe_field(safe_field(self.mpc, "controlSurface"), "dataDial")
-        twist_fn = safe_field(twist_fn, "Twist")
-        if is_callable(twist_fn) then
-            pcall(twist_fn, job.steps + mpc_adapter.SEQUENCE_TRANSPOSE_STEPS_MAX)
+        if not run_sequence_transpose_tap(self, job, screen) then
+            return true
         end
         if job.widened then
-            job.stage = "restore"
+            job.stage = "await_release"
         else
             finish_tools_job(self, "sequence_tool_job", job) -- no widen, so nothing to restore
+        end
+    elseif job.stage == "await_release" then
+        -- Waits for the TRANSPOSE-field tap's own two-tick hold to finish
+        -- (b1de36e13ac) before "restore" taps the strip icon and cuts it short.
+        if self.pending_tap == nil then
+            job.stage = "restore"
         end
     elseif job.stage == "restore" then
         tap_screen_point(self, SEQUENCE_STRIP_ICON)
         finish_tools_job(self, "sequence_tool_job", job)
     elseif job.stage == "restore_arrange" then
+        -- Same rule as await_release: the tap "tap" or "restore" just issued
+        -- must release before the page changes out from under it.
+        if self.pending_tap ~= nil then
+            return true
+        end
         if is_callable(req_fn) then
             pcall(req_fn, "Arrange")
         end
