@@ -457,7 +457,9 @@ static void prop_options_verify_sync_roundtrip(const prop_ctx_t *ctx, const app_
     app_options_init(&decoded);
     app_options_status_t dec_status = app_options_decode_sync(&decoded, sync_bytes, sync_bytes_len);
     PROP_CHECK(dec_status == APP_OPTIONS_OK, ctx);
-    PROP_CHECK(memcmp(decoded.values, options->values, APP_OPTION_COUNT_MAX) == 0, ctx);
+    /* MSG_SETUP_OPTIONS_SYNC only carries the original APP_OPTION_SYNC_COUNT_MAX slots
+     * (app_options.h); options past that stay local and never round-trip here. */
+    PROP_CHECK(memcmp(decoded.values, options->values, APP_OPTION_SYNC_COUNT_MAX) == 0, ctx);
 
     uint8_t reencoded_bytes[APP_OPTIONS_SYNC_BYTES_MAX];
     uint16_t reencoded_bytes_len = 0u;
@@ -636,11 +638,13 @@ static void lights_oracle_apply_encoder_ring(
     s61_assert(oracle != NULL);
     s61_assert((direction_mask & (uint8_t)(~APP_LIGHTS_ENCODER_DIR_ALL)) == 0u);
 
+    /* An unused direction is dim-but-lit (brightness 1), not off (0): see app_lights.c's
+     * app_lights_set_encoder_ring and docs/controls.md's "a dim one does nothing". */
     uint8_t hue = is_mpc_mode ? 1u : 17u;
-    oracle->buttons[10] = (uint8_t)(hue * 4u + ((direction_mask & 1u) ? 3u : 0u));
-    oracle->buttons[11] = (uint8_t)(hue * 4u + ((direction_mask & 2u) ? 3u : 0u));
-    oracle->buttons[12] = (uint8_t)(hue * 4u + ((direction_mask & 4u) ? 3u : 0u));
-    oracle->buttons[13] = (uint8_t)(hue * 4u + ((direction_mask & 8u) ? 3u : 0u));
+    oracle->buttons[10] = (uint8_t)(hue * 4u + ((direction_mask & 1u) ? 3u : 1u));
+    oracle->buttons[11] = (uint8_t)(hue * 4u + ((direction_mask & 2u) ? 3u : 1u));
+    oracle->buttons[12] = (uint8_t)(hue * 4u + ((direction_mask & 4u) ? 3u : 1u));
+    oracle->buttons[13] = (uint8_t)(hue * 4u + ((direction_mask & 8u) ? 3u : 1u));
 }
 
 static void lights_oracle_apply_strip_bar(
@@ -895,14 +899,26 @@ static void prop_controller_build_state_msg(prng_t *prng, transport_message_t *m
             prng_range_u32(prng, 16u) * APP_BANK_TRACK_COUNT);
         message_out->payload_bytes[1] = track_count;
         for (uint8_t i = 0u; i < track_count; i++) {
-            uint16_t off = (uint16_t)(2u + (i * 3u));
-            message_out->payload_bytes[off] = (uint8_t)prng_range_u32(prng, 8u);
-            message_out->payload_bytes[off + 1u] =
+            uint16_t off = (uint16_t)(2u + (i * LAYOUT_STATE_MIXER_RECORD_BYTES));
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_FLAGS_OFFSET] =
+                (uint8_t)prng_range_u32(prng, 8u);
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_VOLUME_OFFSET] =
                 (uint8_t)prng_range_u32(prng, APP_PARAM_VALUE_MAX + 1u);
-            message_out->payload_bytes[off + 2u] =
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_PAN_OFFSET] =
+                (uint8_t)prng_range_u32(prng, APP_PARAM_VALUE_MAX + 1u);
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_MONITOR_OFFSET] =
+                (uint8_t)prng_range_u32(prng, 4u);
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_SEND_1_OFFSET] =
+                (uint8_t)prng_range_u32(prng, APP_PARAM_VALUE_MAX + 1u);
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_SEND_2_OFFSET] =
+                (uint8_t)prng_range_u32(prng, APP_PARAM_VALUE_MAX + 1u);
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_SEND_3_OFFSET] =
+                (uint8_t)prng_range_u32(prng, APP_PARAM_VALUE_MAX + 1u);
+            message_out->payload_bytes[off + LAYOUT_STATE_MIXER_RECORD_SEND_4_OFFSET] =
                 (uint8_t)prng_range_u32(prng, APP_PARAM_VALUE_MAX + 1u);
         }
-        message_out->payload_bytes_len = (uint16_t)(2u + (track_count * 3u));
+        message_out->payload_bytes_len =
+            (uint16_t)(2u + (track_count * LAYOUT_STATE_MIXER_RECORD_BYTES));
     } else {
         uint8_t name_len = (uint8_t)prng_range_u32(prng, APP_QLINK_NAME_BYTES_MAX + 1u);
         message_out->payload_bytes[0] = (uint8_t)prng_range_u32(prng, APP_QLINK_COUNT_MAX);

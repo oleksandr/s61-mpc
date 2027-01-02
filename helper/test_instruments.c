@@ -11,10 +11,17 @@ static int asked;                            // how often it asked what somethin
 static int ask_what(const char *path) { asked++; return is_folder(path); }
 #define opendir open_folder
 #define is_folder ask_what
+// notes.c declares function-local statics named `places`, which shadow instruments.c's
+// file-scope `places` array once both are concatenated into this one translation unit.
+// Harmless naming clash from this white-box test's unity-build style; silenced here rather
+// than renaming either production file, which is out of scope for this test registration.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
 #include "instruments.c"
 #undef is_folder
 #undef opendir
 #include "notes.c"
+#pragma GCC diagnostic pop
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -133,7 +140,9 @@ static int scale_project(const char *name, int before, const char *scale, const 
     char path[200];
     struct stat s;
     int n = snprintf(text, sizeof text, "ACVS\n3.11\nSerialisableProjectData\njson\nLinux\n{\n");
-    for (int i = 0; n < before; i++) text[n++] = (char)('a' + i * i % 23);
+    // Unsigned, not int: i climbs past 46341 when `before` is near 65536, and i * i in signed
+    // arithmetic overflows there (UBSan only catches this on Linux, not on macOS).
+    for (unsigned i = 0; n < before; i++) text[n++] = (char)('a' + i * i % 23);
     n += snprintf(text + n, sizeof text - (size_t)n, "\"padPerformSettings\": {\n\"version\": 6,\n\"type\": \"Scales\",\n\"scaleType\": \"%s\",\n\"baseNote\": \"%s\"\n}\n}\n", scale, root);
     snprintf(path, sizeof path, "root/sdcard/Scales/%s.xpj", name);
     return write_file(path, text, (size_t)n) && stat(path, &s) == 0 && (!cut || truncate(path, s.st_size - cut) == 0);
@@ -564,11 +573,11 @@ int main(void) {
     put_file("root/storage/MPC Documents/Mine/Beat.xtd", "ACVS\n", 1);
     send('F', 0);
     send('C', 0);
-    size_t known = seen_count;
+    size_t seen_before_kits = seen_count;
     bad += expect("the kits open on tabs of their own", send('I', 2) == INSTRUMENTS_TAB + EXPANSIONS && is(S_FX_LIST_SLOT, "Drum track"));
     finish();
     bad += expect("only expansions with kits, and the MPC's own", is(S_FX_LIST, "/com.x.drums") & is(S_FX_LIST + 1, "/Factory Tracks") & is(S_FX_LIST + 2, "/Strings & Co") & is(S_FX_LIST + 3, "") & is(S_FX_NOTE, "2 KITS") & is(S_FX_ITEM, "Kit") & is(S_FX_ITEM + 1, "New"));
-    bad += expect("files looked at before are not read again", seen_count == known + 1);
+    bad += expect("files looked at before are not read again", seen_count == seen_before_kits + 1);
     send('P', 0);
     finish();
     bad += expect("an old kit", is(S_FX_LIST_SLOT, "com.x.drums") & is(S_FX_KIND, "kit") & is(S_FX_NOTE, "KIT") & is(S_FX_ITEM, "0") & is(S_FX_ITEM + 1, "-"));
@@ -852,9 +861,9 @@ int main(void) {
     bad += expect("but once it is there", scale_project("One", 100, "Lydian", "F#", 0) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"F#\", \"Lydian\" }\n") && !send('k', 0));
     bad += expect("and after each change", scale_project("One", 120, "Blues", "Bb", 0) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"Bb\", \"Blues\" }\n"));
     int anywhere = 1;
-    for (int before = 65536 - 700; before < 65536 + 100; before += 23)
-        anywhere = anywhere && scale_project("One", before, "Dorian", "A", 0) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"A\", \"Dorian\" }\n") &&
-                   scale_project("One", before, "Gypsy", "E", 0) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"E\", \"Gypsy\" }\n");
+    for (int bytes = 65536 - 700; bytes < 65536 + 100; bytes += 23)
+        anywhere = anywhere && scale_project("One", bytes, "Dorian", "A", 0) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"A\", \"Dorian\" }\n") &&
+                   scale_project("One", bytes, "Gypsy", "E", 0) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"E\", \"Gypsy\" }\n");
     bad += expect("wherever it is in the file", anywhere);
     put_file("root/sdcard/Scales/None.xpj", "<?xml version=\"1.0\"?><MPCVObject></MPCVObject>\n", 0);
     bad += expect("one without a scale", open_one("/sdcard/Scales/None.xpj", ++time_now) && send('k', 0) == EFFECTS_SCALE && file_is(SCALE_FILE, "return { \"\", \"\" }\n") && !send('k', 0));

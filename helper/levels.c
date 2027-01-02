@@ -676,6 +676,7 @@ static void look_for_answer(void) {
     s61_assert(buffer_count <= BUFFERS_MAX);
     looking = 1;
     int ways = (upright ? 1 : 2) * buffer_count;
+    int behind = 0;                      /* a stale PAD_EDIT answer: kept only if nothing else is seen */
     for (int way = 0; way < ways && !answer; way++) {
         struct picture p = {buffers[way % buffer_count].map, way >= buffer_count, 0};
         int seen = q == ASK_LAYER ? wave_page(&p)
@@ -684,8 +685,10 @@ static void look_for_answer(void) {
         if (!seen) continue;
         upright = way < buffer_count;
         if (q == ASK_LAYER) switches = wave_switches(&p);
-        answer = seen;
+        if (q == ASK_PAD && (seen & PAD_EDIT)) behind = seen;
+        else answer = seen;
     }
+    if (!answer) answer = behind;
     looking = 0;
 }
 
@@ -966,13 +969,15 @@ static int read_sequences(int number, int first, double *wait) {
 }
 
 static void run_levels_configure_thread(void) {
-    // Stay out of the way of the audio: low priority, and off the cores the MPC keeps for it.
+// Stay out of the way of the audio: low priority, and off the cores the MPC keeps for it.
+#if defined(__linux__)
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
     cpu_set_t cores;
     CPU_ZERO(&cores);
     CPU_SET(0, &cores);
     CPU_SET(1, &cores);
     sched_setaffinity(0, sizeof cores, &cores);
+#endif
 }
 
 static void run_levels_handle_fault(void) {

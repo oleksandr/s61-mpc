@@ -43,7 +43,7 @@ mpc_adapter.SOUND_KNOB_INDEX_MAX = 7
 mpc_adapter.SOUND_KNOB_BAR_MAX = 1000
 mpc_adapter.SOUND_KNOB_PSTRING_MAX = layouts.STATE_SOUND_KNOB.pstring_bytes_max
 mpc_adapter.EFFECTS_RPC_OP_MIN = 1
-mpc_adapter.EFFECTS_RPC_OP_MAX = 16
+mpc_adapter.EFFECTS_RPC_OP_MAX = 19
 mpc_adapter.SETUP_OPTIONS_MAX = layouts.SETUP_OPTIONS_SYNC.opaque_bytes_max
 mpc_adapter.SETUP_SYNC_VERSION = 1
 mpc_adapter.BPM_X100_MAX = 65535
@@ -99,6 +99,11 @@ mpc_adapter.BTN_PLAY_START = 26
 mpc_adapter.BTN_COUNT_IN = 27
 mpc_adapter.BTN_PRESET_UP = 28
 mpc_adapter.BTN_PRESET_DOWN = 29
+-- 30 (Key Mode Add) has no Lua handling yet.
+mpc_adapter.BTN_GO_TO_START = 31
+mpc_adapter.BTN_TIMING_CORRECT_TOGGLE = 32
+mpc_adapter.BTN_SAMPLE_EDIT = 33
+mpc_adapter.BTN_SAVE_PROJECT = 34
 
 -- Effects / project RPC op codes (MSG_CMD_EFFECTS_RPC byte 0).
 mpc_adapter.RPC_OP_EMPTY_PROJECT = 1
@@ -108,6 +113,95 @@ mpc_adapter.RPC_OP_SAVE_VERSION = 4
 mpc_adapter.RPC_OP_BROWSE_DRIVES = 5
 mpc_adapter.RPC_OP_FX_BYPASS = 6
 mpc_adapter.RPC_OP_FX_PRESET = 7
+mpc_adapter.RPC_OP_SELECT_KEYGROUP = 8
+
+-- RPC_OP_FX_PRESET's arg_a: which half of the helper/effects.c NOW/NEXT/KEEP round trip
+-- (see the "Effects file bridge" section below) the helper is asking the script to run.
+mpc_adapter.FX_PRESET_PHASE_SAVE_NOW = 0
+mpc_adapter.FX_PRESET_PHASE_LOAD_NEXT = 1
+mpc_adapter.FX_PRESET_PHASE_SAVE_KEEP = 2
+mpc_adapter.FX_PRESET_PHASE_LOAD_KEEP = 3
+
+-- RPC_OP_SELECT_KEYGROUP's arg_a: the keygroups-list row the cursor just moved
+-- to (helper/app/app_controller.c app_controller_encoder_sound, sent on every
+-- left-cursor-row change while APP_LIST_KIND_KEYGROUPS is showing). Recorded
+-- as self.pad_mixer_target_keygroup below and consumed by
+-- dispatch_pad_mixer_column, which steps the Pad Mixer's Effects tab toward
+-- this column with real cursorLeft/cursorRight taps.
+
+-- Sequence-tools RPC ops (MSG_CMD_EFFECTS_RPC byte 0). helper/app/app_controller.c's
+-- Sequence Tools menu (docs/controls.md, "Sequence tools") sends one of these five.
+mpc_adapter.RPC_OP_SEQUENCE_WINDOW = 9
+mpc_adapter.RPC_OP_SEQUENCE_TEMPO = 10
+mpc_adapter.RPC_OP_SEQUENCE_TRANSPOSE = 11
+mpc_adapter.RPC_OP_SEQUENCE_ACTION = 12
+mpc_adapter.RPC_OP_SEQUENCE_ADD_TO_SONG = 13
+
+-- RPC_OP_SEQUENCE_WINDOW's arg_a: which of the MPC's own popups to open.
+mpc_adapter.SEQUENCE_WINDOW_COPY_BARS = 0
+mpc_adapter.SEQUENCE_WINDOW_TRANSPOSE_NOTES = 1
+mpc_adapter.SEQUENCE_WINDOW_TIME_SIGNATURE = 2
+-- "Sequence Settings": the popup with the sequence's own name field. mpc.currentSequence
+-- has no name getter/setter at all (api-reference.md's coverage table lists it complete:
+-- GetBPM/SetBPM/SetCurrentSequence/events, nothing else), so opening this popup for the
+-- player to type in is the honest ceiling -- the same limit clip_tool_rename_row already
+-- flags for rows.
+mpc_adapter.SEQUENCE_WINDOW_NAME = 3
+
+-- RPC_OP_SEQUENCE_TEMPO's arg_a: the tempo the sequence should end up playing at.
+mpc_adapter.SEQUENCE_TEMPO_OWN = 0
+mpc_adapter.SEQUENCE_TEMPO_GLOBAL = 1
+
+-- RPC_OP_SEQUENCE_TRANSPOSE's arg_a: semitones + this bias, so -24..+24 fits a u8.
+mpc_adapter.SEQUENCE_TRANSPOSE_STEPS_MAX = 24
+
+-- RPC_OP_SEQUENCE_ACTION's arg_a: which job advance_sequence_action_job below should run.
+-- Every one of these opens a real MPC popup (RequestModeChange) and presses one of its own
+-- buttons by name (mpc.ui.popups.GetButtons/PushButton), never a raw screen coordinate.
+mpc_adapter.SEQUENCE_ACTION_COPY_NEW = 0
+mpc_adapter.SEQUENCE_ACTION_DOUBLE_LENGTH = 1
+mpc_adapter.SEQUENCE_ACTION_HALF_LENGTH = 2
+mpc_adapter.SEQUENCE_ACTION_INSERT_BARS = 3
+mpc_adapter.SEQUENCE_ACTION_DELETE_BARS = 4
+mpc_adapter.SEQUENCE_ACTION_CLEAR_NOTES = 5
+mpc_adapter.SEQUENCE_ACTION_CLEAR_ALL = 6
+-- Song Tools' own "Turn into one long sequence" (docs/controls.md, "Song"): reuses this same
+-- job and RPC_OP_SEQUENCE_ACTION wholesale to open the real "Convert To Sequence" popup
+-- (api-reference.md's "Mode and popup names") instead of a Song-specific op.
+mpc_adapter.SEQUENCE_ACTION_CONVERT_SONG = 7
+
+-- The four sequence-tools ops' own arg_b: helper/app/app_controller.c's Arrange Tools menu
+-- (docs/controls.md, "Arrange", "Arrange tools") sends every one of these same ops with arg_b
+-- set to this instead of Sequence Tools' 0, so the job below knows to show the MPC's Next
+-- Sequence screen first and return to Arrange afterward ("The MPC shows its Next Sequence
+-- screen meanwhile and comes back at the end").
+mpc_adapter.SEQUENCE_RPC_ARG_B_FROM_ARRANGE = 1
+
+-- Project Tools' "Export mix" line (MSG_CMD_EFFECTS_RPC byte 0, docs/controls.md, "Projects",
+-- "Project tools"): next free op after Sequence/Arrange Tools' own 9-13 above. The only one of
+-- that menu's five lines needing a new wire command; opens the MPC's own Audio Mixdown Export
+-- popup the exact "just open a popup" way RPC_OP_SEQUENCE_WINDOW below already does.
+mpc_adapter.RPC_OP_EXPORT_MIX = 14
+
+-- Song Tools' own ops (MSG_CMD_EFFECTS_RPC byte 0, docs/controls.md, "Song", "Song tools"):
+-- next free ops after Project Tools' own 14. STEP_STAGE carries the step's own sequence index
+-- (arg_a) and repeat count (arg_b) for "Copy the step"; STEP_COPY then carries where to insert
+-- it (arg_a), committing the copy with the pair STEP_STAGE staged -- mpc.song.InsertStep takes
+-- three arguments and the 3-byte wire payload has room for only two. STEP_REMOVE carries the
+-- step to delete (arg_a); NAME and CLEAR carry nothing (mpc.song.SetName needs a string this
+-- script cannot produce, and mpc.song.Clear() takes none).
+mpc_adapter.RPC_OP_SONG_STEP_STAGE = 15
+mpc_adapter.RPC_OP_SONG_STEP_COPY = 16
+mpc_adapter.RPC_OP_SONG_STEP_REMOVE = 17
+mpc_adapter.RPC_OP_SONG_NAME = 18
+mpc_adapter.RPC_OP_SONG_CLEAR = 19
+
+-- Window action codes (MSG_CMD_WINDOW_ACTION byte 0); see helper/app/app_controller.h
+-- APP_WINDOW_ACTION_*.
+mpc_adapter.WINDOW_ACTION_QLINK_MODE_PICKER = 1
+mpc_adapter.WINDOW_ACTION_MPC_MENU = 2
+mpc_adapter.WINDOW_ACTION_TRACK_LIST = 3
+mpc_adapter.WINDOW_ACTION_PAD_MIXER = 4
 
 -- Touch strip modes (MSG_CMD_STRIP_ACTION byte 0).
 mpc_adapter.STRIP_MODE_OFF = layouts.strip_mode.OFF
@@ -125,6 +219,20 @@ mpc_adapter.PARAM_SEND_1 = layouts.track_param.SEND_1
 mpc_adapter.PARAM_SEND_2 = layouts.track_param.SEND_2
 mpc_adapter.PARAM_SEND_3 = layouts.track_param.SEND_3
 mpc_adapter.PARAM_SEND_4 = layouts.track_param.SEND_4
+
+-- Clip Tools RPC op codes (MSG_CMD_CLIP_TOOL byte 0); see docs/controls.md, "Clips",
+-- "Clip tools".
+mpc_adapter.CLIP_TOOL_DUPLICATE_CLIP = layouts.clip_tool_op.DUPLICATE_CLIP
+mpc_adapter.CLIP_TOOL_DUPLICATE_ROW = layouts.clip_tool_op.DUPLICATE_ROW
+mpc_adapter.CLIP_TOOL_RENAME_CLIP = layouts.clip_tool_op.RENAME_CLIP
+mpc_adapter.CLIP_TOOL_RENAME_ROW = layouts.clip_tool_op.RENAME_ROW
+mpc_adapter.CLIP_TOOL_LOOP_LENGTH = layouts.clip_tool_op.LOOP_LENGTH
+mpc_adapter.CLIP_TOOL_CLIP_SETTINGS = layouts.clip_tool_op.CLIP_SETTINGS
+mpc_adapter.CLIP_TOOL_DELETE_CLIP = layouts.clip_tool_op.DELETE_CLIP
+mpc_adapter.CLIP_TOOL_DELETE_ROW = layouts.clip_tool_op.DELETE_ROW
+mpc_adapter.CLIP_TOOL_NEW_ROW_FROM_PLAYING = layouts.clip_tool_op.NEW_ROW_FROM_PLAYING
+mpc_adapter.CLIP_TOOL_ROW_INTO_ARRANGEMENT = layouts.clip_tool_op.ROW_INTO_ARRANGEMENT
+mpc_adapter.CLIP_TOOL_ROW_COLOR = layouts.clip_tool_op.ROW_COLOR
 
 assert(mpc_adapter.TRACK_NAME_BYTES_MAX <= 64, "TRACK_NAME_BYTES_MAX out of bound")
 assert(mpc_adapter.MIXER_TRACKS_MAX == 8, "MIXER_TRACKS_MAX must be 8")
@@ -352,11 +460,14 @@ local MODE_TOGGLE_BUTTONS = {
     [mpc_adapter.BTN_MIDI] = "Sampler",
 }
 
+-- Real MPC mode/popup name for each MSG_CMD_WINDOW_ACTION code (see
+-- mpc_adapter.WINDOW_ACTION_* above for what each S61 gesture requests).
+-- WINDOW_ACTION_MPC_MENU (2) is not here: "MPC Menu" has no engineMode mode or popup name, so
+-- dispatch_window_action presses the real controlSurface "menu" button for it instead.
 local WINDOW_ACTION_MODES = {
-    [1] = "Browser",
-    [2] = "Sampler",
-    [3] = "Sample Edit",
-    [4] = "List Edit",
+    [mpc_adapter.WINDOW_ACTION_QLINK_MODE_PICKER] = "Q-Links",
+    [mpc_adapter.WINDOW_ACTION_TRACK_LIST] = "Track Select",
+    [mpc_adapter.WINDOW_ACTION_PAD_MIXER] = "Pad Mixer",
     [5] = "Looper",
     [6] = "Track Mixer",
     [7] = "Main Mode",
@@ -365,11 +476,7 @@ local WINDOW_ACTION_MODES = {
     [10] = "Song",
 }
 
-local function press_surface_button(surface, name, is_pressed)
-    if not is_obj(surface) then
-        return false
-    end
-    local btn = safe_field(surface, name)
+local function press_button_obj(btn, is_pressed)
     if not is_obj(btn) then
         return false
     end
@@ -387,6 +494,13 @@ local function press_surface_button(surface, name, is_pressed)
         return true
     end
     return false
+end
+
+local function press_surface_button(surface, name, is_pressed)
+    if not is_obj(surface) then
+        return false
+    end
+    return press_button_obj(safe_field(surface, name), is_pressed)
 end
 
 local function dispatch_count_in(mpc_api, surface, is_pressed)
@@ -441,6 +555,18 @@ local function press_surface_redo(surface, is_pressed)
         return true
     end
     return false
+end
+
+-- Touch-strip pickup (STRIP_MODE_FADER) targets the knob last touched on the
+-- current track/page. Call this whenever the active track or page changes, so
+-- a stale target is never moved and the next strip touch re-arms pickup.
+local function reset_strip_pickup(self)
+    self.last_touched_param = nil
+    local fader = self.strip_fader
+    fader.armed = false
+    fader.picked_up = false
+    fader.target_u7 = nil
+    fader.last_raw = nil
 end
 
 local function toggle_engine_mode(mpc_api, target_mode)
@@ -542,9 +668,77 @@ local function dispatch_special_button(self, button_id, raw_state, surface)
     end
     local target_mode = MODE_TOGGLE_BUTTONS[button_id]
     if target_mode ~= nil then
-        return true, (not is_pressed) or toggle_engine_mode(self.mpc, target_mode)
+        if not is_pressed then
+            return true, true
+        end
+        local mode_ok = toggle_engine_mode(self.mpc, target_mode)
+        if mode_ok then
+            reset_strip_pickup(self)
+        end
+        return true, mode_ok
     end
     return false, false
+end
+
+-- Virtual (no real MPC key) Shift-chord buttons; see mpc_adapter.BTN_GO_TO_START and
+-- neighbours above, and docs/controls.md, "Buttons", for the S61 gesture each one is.
+local function dispatch_virtual_button(mpc_api, seq, button_id)
+    if button_id == mpc_adapter.BTN_GO_TO_START and is_callable(safe_field(seq, "JumpToPulse")) then
+        seq.JumpToPulse(0)
+        return true
+    elseif button_id == mpc_adapter.BTN_TIMING_CORRECT_TOGGLE
+        and is_obj(safe_field(safe_field(seq, "quantiser"), "Enabled"))
+    then
+        seq.quantiser.Enabled.value = not read_value(seq.quantiser.Enabled, false)
+        return true
+    elseif button_id == mpc_adapter.BTN_SAMPLE_EDIT
+        and is_callable(safe_field(safe_field(mpc_api, "engineMode"), "RequestModeChange"))
+    then
+        mpc_api.engineMode.RequestModeChange("Sample Edit")
+        return true
+    elseif button_id == mpc_adapter.BTN_SAVE_PROJECT
+        and is_callable(safe_field(safe_field(mpc_api, "project"), "Save"))
+    then
+        mpc_api.project.Save()
+        return true
+    end
+    return false
+end
+
+local function dispatch_transport_button(mpc_api, seq, cmd, button_id)
+    if button_id == mpc_adapter.BTN_PLAY and is_callable(safe_field(seq, "Play")) then
+        seq.Play()
+        return true
+    elseif button_id == mpc_adapter.BTN_PLAY_START
+        and is_callable(safe_field(seq, "PlayStart"))
+    then
+        pcall(seq.PlayStart)
+        return true
+    elseif button_id == mpc_adapter.BTN_STOP and is_callable(safe_field(seq, "Stop")) then
+        seq.Stop()
+        return true
+    elseif button_id == mpc_adapter.BTN_RECORD and is_callable(safe_field(seq, "Record")) then
+        seq.Record()
+        return true
+    elseif button_id == mpc_adapter.BTN_OVERDUB and is_callable(safe_field(seq, "Overdub")) then
+        seq.Overdub()
+        return true
+    elseif button_id == mpc_adapter.BTN_UNDO and is_callable(safe_field(cmd, "Undo")) then
+        cmd.Undo()
+        return true
+    elseif button_id == mpc_adapter.BTN_REDO and is_callable(safe_field(cmd, "Redo")) then
+        cmd.Redo()
+        return true
+    elseif button_id == mpc_adapter.BTN_LOOP and is_obj(safe_field(seq, "Loop")) then
+        seq.Loop.value = not read_value(seq.Loop, false)
+        return true
+    elseif button_id == mpc_adapter.BTN_METRONOME
+        and is_obj(safe_field(seq, "MetronomeEnabled"))
+    then
+        seq.MetronomeEnabled.value = not read_value(seq.MetronomeEnabled, false)
+        return true
+    end
+    return dispatch_virtual_button(mpc_api, seq, button_id)
 end
 
 local function dispatch_press_button(self, payload_bytes)
@@ -580,40 +774,7 @@ local function dispatch_press_button(self, payload_bytes)
 
     local seq = safe_field(mpc_api, "sequencer")
     local cmd = safe_field(mpc_api, "commandManager")
-
-    if button_id == mpc_adapter.BTN_PLAY and is_callable(safe_field(seq, "Play")) then
-        seq.Play()
-        return true
-    elseif button_id == mpc_adapter.BTN_PLAY_START
-        and is_callable(safe_field(seq, "PlayStart"))
-    then
-        pcall(seq.PlayStart)
-        return true
-    elseif button_id == mpc_adapter.BTN_STOP and is_callable(safe_field(seq, "Stop")) then
-        seq.Stop()
-        return true
-    elseif button_id == mpc_adapter.BTN_RECORD and is_callable(safe_field(seq, "Record")) then
-        seq.Record()
-        return true
-    elseif button_id == mpc_adapter.BTN_OVERDUB and is_callable(safe_field(seq, "Overdub")) then
-        seq.Overdub()
-        return true
-    elseif button_id == mpc_adapter.BTN_UNDO and is_callable(safe_field(cmd, "Undo")) then
-        cmd.Undo()
-        return true
-    elseif button_id == mpc_adapter.BTN_REDO and is_callable(safe_field(cmd, "Redo")) then
-        cmd.Redo()
-        return true
-    elseif button_id == mpc_adapter.BTN_LOOP and is_obj(safe_field(seq, "Loop")) then
-        seq.Loop.value = not read_value(seq.Loop, false)
-        return true
-    elseif button_id == mpc_adapter.BTN_METRONOME
-        and is_obj(safe_field(seq, "MetronomeEnabled"))
-    then
-        seq.MetronomeEnabled.value = not read_value(seq.MetronomeEnabled, false)
-        return true
-    end
-    return false
+    return dispatch_transport_button(mpc_api, seq, cmd, button_id)
 end
 
 local function dispatch_launch_clip(mpc_api, clip_aperture, payload_bytes)
@@ -662,6 +823,18 @@ local MASTER_TRACK_TYPES = {
     ["Submix"] = true,
 }
 
+-- MSG_STATE_TRACK_META bank_kind classification. The SDK's real Type enum (see
+-- api-reference.md, "normalTracks / masterTracks") is only ever "Drum", "Keygroup",
+-- "Clip", "Plugin", "MIDI", "CV", "Audio", "Send", "Submix", "Output", or "Input" --
+-- "Return" and "Master" (above) are not real Type values; MPC's own UI just calls
+-- "Send" tracks "Returns" (docs/controls.md, "Mixer"). A Type absent from this table
+-- (all normal-track types, plus any unrecognised master type) is bank_kind NORMAL.
+local TRACK_BANK_KIND_BY_TYPE = {
+    ["Send"] = layouts.track_bank_kind.RETURN,
+    ["Output"] = layouts.track_bank_kind.OUTPUT,
+    ["Submix"] = layouts.track_bank_kind.SUBMIX,
+}
+
 local function dispatch_track_monitor(mpc_api, track_index, track, value_u8)
     local tracks = safe_field(mpc_api, "tracks")
     local normal = safe_field(tracks, "normalTracks")
@@ -683,19 +856,30 @@ local function dispatch_track_monitor(mpc_api, track_index, track, value_u8)
     return false
 end
 
-local function dispatch_track_param(mpc_api, payload_bytes)
-    if #payload_bytes < layouts.CMD_TRACK_PARAM.header_bytes then
-        return false
+-- Read-only counterpart of dispatch_track_monitor above, for MSG_STATE_MIXER's
+-- monitor field: same real mpc.tracks.GetTrackMonitorState(trackName) API as the
+-- SetTrackMonitorState it already writes through. Falls back to OFF (0) rather
+-- than guessing when the track has no name or the mock/firmware lacks the getter.
+local function read_track_monitor_u8(mpc_api, track)
+    local tracks = safe_field(mpc_api, "tracks")
+    local get_mon = safe_field(tracks, "GetTrackMonitorState")
+    if not is_callable(get_mon) then
+        return 0
     end
-    local track_index = string_byte(payload_bytes, 1)
-    local param_id = string_byte(payload_bytes, 2)
-    local value_u8 = string_byte(payload_bytes, 3)
-
-    local track = resolve_track(mpc_api, track_index)
-    if not is_obj(track) then
-        return false
+    local tname, has_name = read_string_field(track, { "Name" }, 128)
+    if not has_name or #tname == 0 then
+        return 0
     end
+    local ok, val = pcall(get_mon, tname)
+    if ok and type(val) == "number" then
+        return clamp_int(val, 0, 3)
+    end
+    return 0
+end
 
+-- Shared by dispatch_track_param (the knob that touched it) and the touch-strip
+-- fader pickup (the knob last touched, per docs/controls.md "Touch strip").
+local function write_track_param(mpc_api, track, track_index, param_id, value_u8)
     if param_id == mpc_adapter.PARAM_VOLUME and is_obj(safe_field(track, "Volume")) then
         track.Volume.value = clamp_int(value_u8, 0, 127) / 127.0
         return true
@@ -715,6 +899,72 @@ local function dispatch_track_param(mpc_api, payload_bytes)
         return dispatch_track_send(track, send_index, value_u8)
     end
     return false
+end
+
+-- Shared by read_track_param_u7 (touch-strip pickup) and build_mixer_payload
+-- (MSG_STATE_MIXER send_1..4 fields): track.Sends[n] first, track["Send"..n]
+-- fallback, matching dispatch_track_send's write-side order. nil means unreadable.
+local function read_track_send_u7(track, send_index)
+    local sends = safe_field(track, "Sends")
+    local v = read_value(safe_field(sends, send_index), nil)
+    if v == nil then
+        v = read_value(safe_field(track, "Send" .. send_index), nil)
+    end
+    if type(v) == "number" then
+        return norm_float_to_u7(v, 0)
+    end
+    return nil
+end
+
+-- Current value of a track param as a 0..127 fader position, for touch-strip
+-- pickup. nil means "no readable target", so the caller must write straight
+-- through instead of waiting for a crossing (PARAM_MONITOR has no such read).
+local function read_track_param_u7(track, param_id)
+    if param_id == mpc_adapter.PARAM_VOLUME then
+        local v = read_value(safe_field(track, "Volume"), nil)
+        if type(v) == "number" then
+            return norm_float_to_u7(v, 0)
+        end
+    elseif param_id == mpc_adapter.PARAM_PAN then
+        local v = read_value(safe_field(track, "Pan"), nil)
+        if type(v) == "number" then
+            return norm_float_to_u7(v, 0)
+        end
+    elseif param_id == mpc_adapter.PARAM_MUTE then
+        local v = read_value(safe_field(track, "Mute"), nil)
+        if type(v) == "boolean" then
+            return v and 127 or 0
+        end
+    elseif param_id == mpc_adapter.PARAM_SOLO then
+        local v = read_value(safe_field(track, "Solo"), nil)
+        if type(v) == "boolean" then
+            return v and 127 or 0
+        end
+    elseif param_id >= mpc_adapter.PARAM_SEND_1 and param_id <= mpc_adapter.PARAM_SEND_4 then
+        return read_track_send_u7(track, param_id - mpc_adapter.PARAM_SEND_1 + 1)
+    end
+    return nil
+end
+
+local function dispatch_track_param(self, payload_bytes)
+    if #payload_bytes < layouts.CMD_TRACK_PARAM.header_bytes then
+        return false
+    end
+    local mpc_api = self.mpc
+    local track_index = string_byte(payload_bytes, 1)
+    local param_id = string_byte(payload_bytes, 2)
+    local value_u8 = string_byte(payload_bytes, 3)
+
+    local track = resolve_track(mpc_api, track_index)
+    if not is_obj(track) then
+        return false
+    end
+
+    local applied = write_track_param(mpc_api, track, track_index, param_id, value_u8)
+    if applied then
+        self.last_touched_param = { track_index = track_index, param_id = param_id }
+    end
+    return applied
 end
 
 local function dispatch_setup_option_set(options_tbl, payload_bytes)
@@ -774,6 +1024,45 @@ local function dispatch_rotate_qlink(mpc_api, payload_bytes)
     return true
 end
 
+local NAV_BUTTON_SURFACE_MAP = {
+    [layouts.nav_button.CURSOR_LEFT] = "cursorLeft",
+    [layouts.nav_button.CURSOR_RIGHT] = "cursorRight",
+    [layouts.nav_button.CURSOR_UP] = "cursorUp",
+    [layouts.nav_button.CURSOR_DOWN] = "cursorDown",
+}
+
+local function dispatch_nav_dial(mpc_api, payload_bytes)
+    if #payload_bytes < layouts.CMD_NAV_DIAL.header_bytes then
+        return false
+    end
+    local delta = decode_i8(string_byte(payload_bytes, 1))
+    local surface = safe_field(mpc_api, "controlSurface")
+    local dial = safe_field(surface, "dataDial")
+    local twist_fn = safe_field(dial, "Twist")
+    if not is_callable(twist_fn) then
+        return false
+    end
+    pcall(twist_fn, delta)
+    return true
+end
+
+local function dispatch_nav_button(mpc_api, payload_bytes)
+    if #payload_bytes < layouts.CMD_NAV_BUTTON.header_bytes then
+        return false
+    end
+    local nav_button_id = string_byte(payload_bytes, 1)
+    local pressed = string_byte(payload_bytes, 2) ~= 0
+    local surface = safe_field(mpc_api, "controlSurface")
+    if nav_button_id == layouts.nav_button.DIAL_ENTER then
+        return press_button_obj(safe_field(surface, "dataDial"), pressed)
+    end
+    local name = NAV_BUTTON_SURFACE_MAP[nav_button_id]
+    if name == nil then
+        return false
+    end
+    return press_surface_button(surface, name, pressed)
+end
+
 local function decode_rgb24(color_val)
     local rgb = clamp_int(color_val, 0, 0xFFFFFF)
     return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
@@ -792,11 +1081,11 @@ local function count_available_tracks(tracks)
     return total
 end
 
-local function dispatch_select_track(mpc_api, payload_bytes)
+local function dispatch_select_track(self, payload_bytes)
     if #payload_bytes < layouts.CMD_SELECT_TRACK.header_bytes then
         return false
     end
-    local tracks = safe_field(mpc_api, "tracks")
+    local tracks = safe_field(self.mpc, "tracks")
     local cur = safe_field(tracks, "currentTrack")
     local idx_node = safe_field(cur, "Index")
     if not is_obj(idx_node) then
@@ -808,6 +1097,7 @@ local function dispatch_select_track(mpc_api, payload_bytes)
     end
     local req_index = string_byte(payload_bytes, 1)
     idx_node.value = clamp_int(req_index, 0, total_tracks - 1)
+    reset_strip_pickup(self)
     return true
 end
 
@@ -834,23 +1124,53 @@ local function dispatch_strip_roll(self, value_u8, pressed)
     return handled
 end
 
-local function dispatch_strip_fader(mpc_api, value_u8)
-    local tracks = safe_field(mpc_api, "tracks")
-    local cur = safe_field(tracks, "currentTrack")
-    if not is_obj(cur) then
+-- Touch-strip fader: docs/controls.md says "it is a fader for the knob you
+-- touched last. It starts from the knob's value, so nothing jumps." Pick up
+-- the last-touched (track, param) from dispatch_track_param, falling back to
+-- the current track's Volume if nothing has been touched yet, and only start
+-- moving the parameter once the strip crosses its current value.
+local function dispatch_strip_fader(self, value_u8)
+    local mpc_api = self.mpc
+    local touched = self.last_touched_param
+    local track_index, param_id
+    if touched ~= nil then
+        track_index, param_id = touched.track_index, touched.param_id
+    else
+        local tracks = safe_field(mpc_api, "tracks")
+        local cur = safe_field(tracks, "currentTrack")
+        track_index = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
+        param_id = mpc_adapter.PARAM_VOLUME
+    end
+
+    local track = resolve_track(mpc_api, track_index)
+    if not is_obj(track) then
         return false
     end
-    local idx = clamp_int(read_value(safe_field(cur, "Index"), 0), 0, 255)
-    local target = resolve_track(mpc_api, idx)
-    local vol_node = safe_field(target, "Volume")
-    if not is_obj(vol_node) then
-        vol_node = safe_field(cur, "Volume")
+
+    local raw = clamp_int(value_u8, 0, 127)
+    local fader = self.strip_fader
+    if not fader.armed then
+        fader.armed = true
+        fader.target_u7 = read_track_param_u7(track, param_id)
+        fader.picked_up = fader.target_u7 == nil
+        fader.last_raw = raw
     end
-    if not is_obj(vol_node) then
-        return false
+
+    if not fader.picked_up then
+        local target = fader.target_u7
+        local prev = fader.last_raw
+        local crossed = raw == target
+            or (prev ~= nil and (
+                (prev < target and raw >= target) or (prev > target and raw <= target)
+            ))
+        fader.last_raw = raw
+        if not crossed then
+            return true
+        end
+        fader.picked_up = true
     end
-    vol_node.value = clamp_int(value_u8, 0, 127) / 127.0
-    return true
+
+    return write_track_param(mpc_api, track, track_index, param_id, raw)
 end
 
 local function dispatch_strip_scrub(mpc_api, value_u8)
@@ -883,7 +1203,7 @@ local function dispatch_strip_action(self, payload_bytes)
     if mode == mpc_adapter.STRIP_MODE_ROLL then
         return dispatch_strip_roll(self, value_u8, pressed)
     elseif mode == mpc_adapter.STRIP_MODE_FADER then
-        return dispatch_strip_fader(self.mpc, value_u8)
+        return dispatch_strip_fader(self, value_u8)
     elseif mode == mpc_adapter.STRIP_MODE_SCRUB then
         return dispatch_strip_scrub(self.mpc, value_u8)
     elseif mode == mpc_adapter.STRIP_MODE_OFF then
@@ -896,6 +1216,12 @@ local function dispatch_strip_action(self, payload_bytes)
             end
             self.strip_roll_active = false
         end
+        -- End of touch: the next touch is a fresh pickup session.
+        local fader = self.strip_fader
+        fader.armed = false
+        fader.picked_up = false
+        fader.target_u7 = nil
+        fader.last_raw = nil
         return true
     end
     return false
@@ -928,13 +1254,49 @@ local function finish_project_open(mpc_api)
     end
 end
 
+-- Every /tmp/s61fx/*.lua file this adapter reads (path.lua, sample.lua,
+-- folder.lua, scale.lua, projects.lua, ...) is written by the native helper,
+-- but /tmp/s61fx itself is a world-writable directory: any local process can
+-- plant a file there ahead of the helper. `dofile` would run a planted file
+-- with this script's own full privileges (globals, mpc.*, io, os, ...), so
+-- every call site below goes through this loader instead, which compiles the
+-- file with an empty environment (loadfile's own third argument, not a
+-- forbidden io.* call): it can still `return` plain data (every format here
+-- is a literal table/values, never a function call), but it can touch
+-- nothing else. Same (ok, ...) shape as `pcall(dofile, path)`, so it is a
+-- drop-in replacement at each call site.
+local function sandboxed_dofile(path)
+    local chunk, err = loadfile(path, "t", {})
+    if not chunk then
+        return false, err
+    end
+    return pcall(chunk)
+end
+
+-- "Look on the drives" (docs/controls.md, "Projects") past the power-on
+-- project list: folder.lua (helper/instruments.c FOLDER_FILE, tell_folder),
+-- addressed by the same 1-based row order the S61 showed it in. A
+-- project-file row is a 4-element entry (name, path, when, number); a
+-- sub-folder row is 3-element and has no path to open.
+local function resolve_folder_path(index)
+    local ok, folder = sandboxed_dofile("/tmp/s61fx/folder.lua")
+    if not ok or type(folder) ~= "table" or index < 1 or index > #folder then
+        return nil
+    end
+    local entry = folder[index]
+    if type(entry) == "table" and #entry >= 4 and type(entry[2]) == "string" and #entry[2] > 0 then
+        return entry[2]
+    end
+    return nil
+end
+
 local function resolve_project_path(project_index)
     if type(project_index) ~= "number" or project_index < 1 then
         return nil
     end
-    local ok, projects = pcall(dofile, "/tmp/s61fx/projects.lua")
+    local ok, projects = sandboxed_dofile("/tmp/s61fx/projects.lua")
     if not ok or type(projects) ~= "table" then
-        return nil
+        return resolve_folder_path(project_index)
     end
     local idx = project_index
     if idx <= #projects then
@@ -960,33 +1322,46 @@ local function resolve_project_path(project_index)
         if type(entry) == "table" and type(entry[2]) == "string" and #entry[2] > 0 then
             return entry[2]
         end
+        return nil
     end
-    return nil
+    -- Beyond the power-on list entirely: this index addresses a row of the
+    -- deeper drive/folder browse instead (resolve_folder_path above).
+    return resolve_folder_path(idx)
 end
 
-local function dispatch_window_action(mpc_api, payload_bytes)
+local function dispatch_window_action(self, payload_bytes)
     if #payload_bytes < layouts.CMD_WINDOW_ACTION.header_bytes then
         return false
     end
     local action = string_byte(payload_bytes, 1)
+    if action == mpc_adapter.WINDOW_ACTION_MPC_MENU then
+        local menu_press = safe_field(safe_field(self.mpc, "controlSurface"), "menu")
+        local press_fn = safe_field(menu_press, "Press")
+        if is_callable(press_fn) then
+            pcall(press_fn)
+            return true
+        end
+        return false
+    end
     local mode_name = WINDOW_ACTION_MODES[action]
     if mode_name == nil then
         return false
     end
-    local engine_mode = safe_field(mpc_api, "engineMode")
+    local engine_mode = safe_field(self.mpc, "engineMode")
     if not is_obj(engine_mode) then
         return false
     end
     local req_fn = safe_field(engine_mode, "RequestModeChange")
     if is_callable(req_fn) then
         pcall(req_fn, mode_name)
+        reset_strip_pickup(self)
         return true
     end
     return false
 end
 
 local function resolve_save_version_path(arg_a)
-    local ok, projects = pcall(dofile, "/tmp/s61fx/projects.lua")
+    local ok, projects = sandboxed_dofile("/tmp/s61fx/projects.lua")
     if not ok or type(projects) ~= "table" then
         return nil
     end
@@ -1033,6 +1408,80 @@ local function resolve_current_track_name(mpc_api)
     return nil
 end
 
+-- ---------------------------------------------------------------------------
+-- Effects file bridge (helper/effects.c): TRACK/NOW/NEXT/KEEP round trip.
+-- effects.c has no mpc.* access; it only reads and writes these paths under its
+-- EFFECTS_FOLDER ("/tmp/s61fx", must match the helper) and waits for the script to
+-- produce or consume them via the real "Save Track"/"Save Track FX Rack"/"Load"
+-- actions below. Keep new code for other, not-yet-assigned effects work (pages.lua,
+-- sound.lua, inserts.lua, ...) out of this section.
+-- ---------------------------------------------------------------------------
+local EFFECTS_FX_NOW_PATH = "/tmp/s61fx/now.xfx"      -- helper/effects.c NOW
+local EFFECTS_FX_NEXT_PATH = "/tmp/s61fx/next.xfx"    -- helper/effects.c NEXT
+local EFFECTS_FX_KEEP_PATH = "/tmp/s61fx/keep.xfx"    -- helper/effects.c KEEP
+
+-- helper/effects.c waits up to TRACK_TRIES * 50 ms (~8 s) for a save to land, so a
+-- save started mid-take must not run: it would stall the MPC engine while notes drop.
+local function is_recording_or_overdubbing(mpc_api)
+    local seq = safe_field(mpc_api, "sequencer")
+    return read_value(safe_field(seq, "RecordState"), 0) ~= 0
+        or read_value(safe_field(seq, "OverdubState"), 0) ~= 0
+end
+
+-- Saves the current track, or its FX rack, to `path` via the named real mpc.project.*
+-- method (SaveTrack or SaveTrackFXRack), unless mid-recording. Shared by the track
+-- snapshot (TRACK, for the not-yet-assigned pages.lua/sound.lua instrument reads) and
+-- the FX-chain save phases below; both follow the same "not while recording" rule.
+local function save_current_track_to(mpc_api, method_name, path)
+    if is_recording_or_overdubbing(mpc_api) then
+        return false
+    end
+    local track_name = resolve_current_track_name(mpc_api)
+    if track_name == nil then
+        return false
+    end
+    local project = safe_field(mpc_api, "project")
+    local save_fn = safe_field(project, method_name)
+    if not is_callable(save_fn) then
+        return false
+    end
+    local ok, result = pcall(save_fn, track_name, path)
+    return ok and result ~= false
+end
+
+-- Loads the FX rack file the helper wrote (NEXT or KEEP) back onto the current track.
+local function load_fx_rack_from(mpc_api, path)
+    local project = safe_field(mpc_api, "project")
+    local load_fn = safe_field(project, "Load")
+    if not is_callable(load_fn) then
+        return false
+    end
+    local ok, result = pcall(load_fn, path)
+    return ok and result ~= false
+end
+
+-- RPC_OP_FX_PRESET's arg_a picks the half of the round trip to run now.
+local function dispatch_fx_preset_phase(mpc_api, phase)
+    if phase == mpc_adapter.FX_PRESET_PHASE_SAVE_NOW then
+        return save_current_track_to(mpc_api, "SaveTrackFXRack", EFFECTS_FX_NOW_PATH)
+    elseif phase == mpc_adapter.FX_PRESET_PHASE_LOAD_NEXT then
+        return load_fx_rack_from(mpc_api, EFFECTS_FX_NEXT_PATH)
+    elseif phase == mpc_adapter.FX_PRESET_PHASE_SAVE_KEEP then
+        return save_current_track_to(mpc_api, "SaveTrackFXRack", EFFECTS_FX_KEEP_PATH)
+    elseif phase == mpc_adapter.FX_PRESET_PHASE_LOAD_KEEP then
+        return load_fx_rack_from(mpc_api, EFFECTS_FX_KEEP_PATH)
+    end
+    return false
+end
+
+-- True for the FX_PRESET phases that call mpc.project.Load: MPC OS 3.11 requires Load
+-- to run from HandleTimer, never from HandleMIDICC (the CC-framed CMD_EFFECTS_RPC
+-- delivery path), same as the project-open/new/save ops above.
+local function fx_preset_phase_needs_timer(phase)
+    return phase == mpc_adapter.FX_PRESET_PHASE_LOAD_NEXT
+        or phase == mpc_adapter.FX_PRESET_PHASE_LOAD_KEEP
+end
+
 local function dispatch_project_rpc(mpc_api, op, arg_a)
     local project = safe_field(mpc_api, "project")
     if op == mpc_adapter.RPC_OP_EMPTY_PROJECT then
@@ -1063,6 +1512,16 @@ local function dispatch_project_rpc(mpc_api, op, arg_a)
             end
             return true
         end
+    elseif op == mpc_adapter.RPC_OP_EXPORT_MIX then
+        -- docs/controls.md, "Projects", "Project tools": "Export mix | Open the MPC's export
+        -- window." mpc-sdk api-reference.md's popup-names list has "Audio Mixdown Export"; opened
+        -- the same RequestModeChange way dispatch_sequence_window opens its own popups, since the
+        -- player keeps the MPC's own window open from here (no job to finish).
+        local req_fn = safe_field(safe_field(mpc_api, "engineMode"), "RequestModeChange")
+        if is_callable(req_fn) then
+            pcall(req_fn, "Audio Mixdown Export")
+            return true
+        end
     end
     return false
 end
@@ -1089,21 +1548,458 @@ local function dispatch_fx_rpc(mpc_api, op, arg_a, arg_b)
             end
         end
     elseif op == mpc_adapter.RPC_OP_FX_PRESET then
-        local project = safe_field(mpc_api, "project")
-        local save_rack = safe_field(project, "SaveTrackFXRack")
-        local track_name = resolve_current_track_name(mpc_api)
-        if is_callable(save_rack) and track_name ~= nil then
-            pcall(save_rack, track_name, "/tmp/s61fx/rack.xtx")
-            return true
-        end
+        return dispatch_fx_preset_phase(mpc_api, arg_a)
     end
     return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Sequence tools RPC (MSG_CMD_EFFECTS_RPC ops 9-11): the three sequence-edit
+-- popups and the own/global tempo switch that oracle commit 8fe0bea ("Copy
+-- tracks, set them up, and transpose sequences") added. RPC_OP_SEQUENCE_
+-- TRANSPOSE (arg_a) only records what to do here -- it has no single mpc.*
+-- call, so it runs as a job advanced from poll_sequences_file below, once per
+-- HandleTimer tick, the same way dispatch_pad_insert_window above steps its
+-- own job. No C sender is wired to any of the three ops yet; see this
+-- agent's report for the gap, the same one FX_PRESET had.
+-- ---------------------------------------------------------------------------
+
+-- mpc-sdk api-reference.md, "Mode and popup names": these four are real popup
+-- names, opened the same way dispatch_window_action opens a mode, by
+-- RequestModeChange.
+local SEQUENCE_WINDOW_POPUPS = {
+    [mpc_adapter.SEQUENCE_WINDOW_COPY_BARS] = "Sequence Edit Copy Bars",
+    [mpc_adapter.SEQUENCE_WINDOW_TRANSPOSE_NOTES] = "Sequence Edit Transpose",
+    [mpc_adapter.SEQUENCE_WINDOW_TIME_SIGNATURE] = "Sequence Edit Time Signature",
+    [mpc_adapter.SEQUENCE_WINDOW_NAME] = "Sequence Settings",
+}
+
+-- Arrange Tools' Copy bars/Time signature lines (arg_b == SEQUENCE_RPC_ARG_B_FROM_ARRANGE) show
+-- the Next Sequence screen first, same as Sequence Tools already sees it since that is the
+-- screen its own menu opens from; there is no completion signal for a popup the player keeps
+-- open to use (unlike the job-driven RPC_OP_SEQUENCE_ACTION below), so this cannot also return
+-- to Arrange once the player closes it -- the honest ceiling the docs/controls.md "comes back at
+-- the end" promise meets here.
+local function dispatch_sequence_window(mpc_api, arg_a, arg_b)
+    local popup_name = SEQUENCE_WINDOW_POPUPS[arg_a]
+    if popup_name == nil then
+        return false
+    end
+    local req_fn = safe_field(safe_field(mpc_api, "engineMode"), "RequestModeChange")
+    if not is_callable(req_fn) then
+        return false
+    end
+    if arg_b == mpc_adapter.SEQUENCE_RPC_ARG_B_FROM_ARRANGE then
+        pcall(req_fn, "Next Sequence")
+    end
+    pcall(req_fn, popup_name)
+    return true
+end
+
+-- Whether the sequence already plays at the tempo `arg_a` asks for.
+-- mpc.currentSequence has GetBPM/SetBPM but no "is this the global tempo"
+-- flag, so this nudges nothing and only compares what the sequence's own
+-- tempo says against mpc.project.BPM (what actually plays): on the global
+-- tempo the two always agree; on its own tempo they agree only by
+-- coincidence. That coincidence -- baseline's `useTempo` resolved it with a
+-- second SetBPM nudge and a look a few ticks later -- is left as "global"
+-- here instead of reproducing that multi-tick probe.
+local function sequence_plays_global(mpc_api)
+    local current_seq = safe_field(mpc_api, "currentSequence")
+    local get_bpm = safe_field(current_seq, "GetBPM")
+    local project_bpm = read_value(safe_field(safe_field(mpc_api, "project"), "BPM"), nil)
+    if not is_callable(get_bpm) or type(project_bpm) ~= "number" then
+        return nil
+    end
+    local ok, own_bpm = pcall(get_bpm)
+    if not ok or type(own_bpm) ~= "number" then
+        return nil
+    end
+    return math.abs(own_bpm - project_bpm) <= 0.05
+end
+
+-- Shift + Tap Tempo is the MPC's own gesture for switching a sequence
+-- between its own tempo and the global one; there is no mpc.* setter for it,
+-- only this toggle, so this only presses it when the sequence is not
+-- already at the tempo arg_a asks for. Arrange Tools' own Tempo line (arg_b ==
+-- SEQUENCE_RPC_ARG_B_FROM_ARRANGE) has no popup to wait on, so -- unlike dispatch_sequence_
+-- window above -- this single call can show Next Sequence and return to Arrange both, start to
+-- finish, in the one tick it runs.
+local function dispatch_sequence_tempo(mpc_api, arg_a, arg_b)
+    local want_global = arg_a ~= mpc_adapter.SEQUENCE_TEMPO_OWN
+    local is_global = sequence_plays_global(mpc_api)
+    if is_global == nil then
+        return false
+    end
+    local from_arrange = arg_b == mpc_adapter.SEQUENCE_RPC_ARG_B_FROM_ARRANGE
+    local req_fn = safe_field(safe_field(mpc_api, "engineMode"), "RequestModeChange")
+    if from_arrange and is_callable(req_fn) then
+        pcall(req_fn, "Next Sequence")
+    end
+    if is_global == want_global then
+        if from_arrange and is_callable(req_fn) then
+            pcall(req_fn, "Arrange")
+        end
+        return true -- already there; pressing the toggle would flip it the wrong way
+    end
+    local surface = safe_field(mpc_api, "controlSurface")
+    local hold_fn = safe_field(safe_field(surface, "shift"), "Hold")
+    local release_fn = safe_field(safe_field(surface, "shift"), "Release")
+    local press_fn = safe_field(safe_field(surface, "tapTempo"), "Press")
+    if not (is_callable(hold_fn) and is_callable(press_fn) and is_callable(release_fn)) then
+        return false
+    end
+    pcall(hold_fn)
+    pcall(press_fn)
+    pcall(release_fn)
+    if from_arrange and is_callable(req_fn) then
+        pcall(req_fn, "Arrange")
+    end
+    return true
+end
+
+-- docs/controls.md, "Sequence tools", "Add to the song": "Put it at the end of the song."
+-- mpc.song.PushStep is a real, single-call API (api-reference.md's mpc.song coverage is
+-- complete: PushStep/InsertStep/DeleteStep/ModifySequence/ModifyRepeats/Clear), unlike every
+-- RPC_OP_SEQUENCE_ACTION item below, so this needs no job.
+local function dispatch_sequence_add_to_song(mpc_api, sequence_index)
+    local song = safe_field(mpc_api, "song")
+    local push_fn = safe_field(song, "PushStep")
+    if not is_callable(push_fn) then
+        return false
+    end
+    pcall(push_fn, sequence_index, 1) -- once, at the end ("Add to the song", not "Hold")
+    return true
+end
+
+local function dispatch_sequence_rpc(mpc_api, op, arg_a, arg_b)
+    if op == mpc_adapter.RPC_OP_SEQUENCE_WINDOW then
+        return dispatch_sequence_window(mpc_api, arg_a, arg_b)
+    elseif op == mpc_adapter.RPC_OP_SEQUENCE_TEMPO then
+        return dispatch_sequence_tempo(mpc_api, arg_a, arg_b)
+    elseif op == mpc_adapter.RPC_OP_SEQUENCE_ADD_TO_SONG then
+        return dispatch_sequence_add_to_song(mpc_api, arg_a)
+    end
+    return false
+end
+
+-- docs/controls.md, "Song", "Song tools": "Remove the step" is a real, single-call
+-- mpc.song.DeleteStep(stepIndex); "Clear" is the real, single-call, no-argument
+-- mpc.song.Clear(). "Copy the step" (RPC_OP_SONG_STEP_STAGE/STEP_COPY) is handled straight in
+-- dispatch_effects_rpc instead, below, since it needs self.song_step_pending across two
+-- messages; "Name the song" has no real dispatch at all (see RPC_OP_SONG_NAME's own comment
+-- above) and is left unhandled here on purpose, the same honest gap clip_tool_rename_row flags
+-- for clip rows.
+local function dispatch_song_rpc(mpc_api, op, arg_a)
+    local song = safe_field(mpc_api, "song")
+    if op == mpc_adapter.RPC_OP_SONG_STEP_REMOVE then
+        local delete_fn = safe_field(song, "DeleteStep")
+        if not is_callable(delete_fn) then
+            return false
+        end
+        pcall(delete_fn, arg_a)
+        return true
+    end
+    if op == mpc_adapter.RPC_OP_SONG_CLEAR then
+        local clear_fn = safe_field(song, "Clear")
+        if not is_callable(clear_fn) then
+            return false
+        end
+        pcall(clear_fn)
+        return true
+    end
+    return false
+end
+
+-- The on-screen TRANSPOSE field (Main page, narrow channel strips) and the
+-- icon that switches strips narrow/wide, both baseline's own fixed screen
+-- places (kompleteKontrolS61Controls.lua SEQUENCES section, `transposeField`
+-- / `stripIcon`). There is no mpc.* call for a sequence's whole-transpose
+-- value, only this field, so a job taps it for real through mpc.tui.
+local SEQUENCE_TRANSPOSE_FIELD = { 1110, 253 }
+local SEQUENCE_STRIP_ICON = { 150, 150 }
+local SEQUENCE_TOOL_JOB_TICKS_MAX = 50 -- ~2s of HandleTimer ticks; abandon a stuck job
+
+-- Releases self.pending_tap (see tap_screen_point below) right now, if one is
+-- held, matching baseline's display.finger.lift().
+local function release_pending_tap(self)
+    local pending = self.pending_tap
+    if pending == nil then
+        return false
+    end
+    self.pending_tap = nil
+    local up_fn = safe_field(safe_field(self.mpc, "tui"), "MouseUp")
+    if is_callable(up_fn) then
+        pcall(up_fn, pending.point[1], pending.point[2])
+    end
+    return true
+end
+
+-- Ticks self.pending_tap one HandleTimer tick closer to release, firing the
+-- real MouseUp once two ticks have passed. Called every tick (see
+-- poll_sequences_file below) regardless of the sequence-tools job's own
+-- state, since a job can move its stage on before the hold is due.
+local function advance_pending_tap(self)
+    local pending = self.pending_tap
+    if pending == nil then
+        return false
+    end
+    pending.ticks_left = pending.ticks_left - 1
+    if pending.ticks_left > 0 then
+        return false
+    end
+    return release_pending_tap(self)
+end
+
+-- A tap that stays down for two HandleTimer ticks before releasing: the MPC
+-- can miss one that releases within the same tick it arrived (baseline's
+-- b1de36e13ac "Hold the taps on the MPC's screen for two ticks",
+-- display.finger.tap/tick/lift). Any tap still held from before is released
+-- at once first, matching display.finger.tap's own display.finger.lift().
+local function tap_screen_point(self, point)
+    release_pending_tap(self)
+    local down_fn = safe_field(safe_field(self.mpc, "tui"), "MouseDown")
+    if not is_callable(down_fn) then
+        return false
+    end
+    pcall(down_fn, point[1], point[2])
+    self.pending_tap = { point = point, ticks_left = 2 }
+    return true
+end
+
+-- Starts the job RPC_OP_SEQUENCE_TRANSPOSE asks for; advance_sequence_tool_job
+-- below drives it one stage per HandleTimer tick. Arrange Tools' own Transpose line (arg_b ==
+-- SEQUENCE_RPC_ARG_B_FROM_ARRANGE) starts one stage earlier, showing Next Sequence before the
+-- job's own "enter_main" already does its RequestModeChange("Main Mode"); the job then returns
+-- to Arrange once it is otherwise done (see the "restore_arrange" stage below).
+local function start_sequence_transpose_job(self, arg_a, arg_b)
+    local bias = mpc_adapter.SEQUENCE_TRANSPOSE_STEPS_MAX
+    local steps = clamp_int(arg_a, 0, bias * 2) - bias
+    local from_arrange = arg_b == mpc_adapter.SEQUENCE_RPC_ARG_B_FROM_ARRANGE
+    local first_stage = from_arrange and "enter_next_sequence" or "enter_main"
+    self.sequence_tool_job = {
+        steps = steps, stage = first_stage, ticks = 0, from_arrange = from_arrange
+    }
+end
+
+-- Ends `job` on the field named `job_field`: back to Arrange first if the job started there
+-- (one more tick), otherwise done right away. Shared by both jobs below so "show Next Sequence,
+-- come back to Arrange at the end" (docs/controls.md, "Arrange tools") lives in one place.
+local function finish_tools_job(self, job_field, job)
+    if job.from_arrange then
+        job.stage = "restore_arrange"
+        return
+    end
+    self[job_field] = nil
+end
+
+-- One stage of the transpose job per call: switch to Main Mode, go narrow if
+-- the channel strips are wide (the TRANSPOSE field is only where baseline
+-- put it, in the narrow layout), tap the field, twist the data dial hard
+-- down then back up by `steps` (the field has no direct setter, only this
+-- relative one -- same trick as baseline's `transpose`), and go back wide if
+-- this job is the one that went narrow. `view` is this tick's sequences.lua
+-- read (helper/sequences.c SEQ_MAIN/SEQ_MAIN_WIDE), or nil if it could not
+-- be read; the job simply waits another tick rather than guess.
+local function advance_sequence_tool_job(self, view)
+    -- Ticked every call, job or no job: a deferred MouseUp (see
+    -- tap_screen_point above) must still fire on schedule even after the job
+    -- that started it has already finished or been abandoned.
+    local tap_released = advance_pending_tap(self)
+    local job = self.sequence_tool_job
+    if job == nil then
+        return tap_released
+    end
+    job.ticks = job.ticks + 1
+    if job.ticks > SEQUENCE_TOOL_JOB_TICKS_MAX then
+        self.sequence_tool_job = nil
+        return tap_released
+    end
+    local screen = is_obj(view) and view.screen or nil
+    local req_fn = safe_field(safe_field(self.mpc, "engineMode"), "RequestModeChange")
+    if job.stage == "enter_next_sequence" then
+        if is_callable(req_fn) then
+            pcall(req_fn, "Next Sequence")
+        end
+        job.stage = "enter_main"
+    elseif job.stage == "enter_main" then
+        if is_callable(req_fn) then
+            pcall(req_fn, "Main Mode")
+        end
+        if screen == "main" or screen == "wide" then
+            job.stage = screen == "wide" and "widen_check" or "tap"
+        end
+    elseif job.stage == "widen_check" then
+        job.widened = tap_screen_point(self, SEQUENCE_STRIP_ICON)
+        job.stage = "wait_narrow"
+    elseif job.stage == "wait_narrow" then
+        if screen == "main" then
+            job.stage = "tap"
+        end
+    elseif job.stage == "tap" then
+        tap_screen_point(self, SEQUENCE_TRANSPOSE_FIELD)
+        local twist_fn = safe_field(safe_field(self.mpc, "controlSurface"), "dataDial")
+        twist_fn = safe_field(twist_fn, "Twist")
+        if is_callable(twist_fn) then
+            pcall(twist_fn, -100)
+        end
+        job.stage = "twist"
+    elseif job.stage == "twist" then
+        local twist_fn = safe_field(safe_field(self.mpc, "controlSurface"), "dataDial")
+        twist_fn = safe_field(twist_fn, "Twist")
+        if is_callable(twist_fn) then
+            pcall(twist_fn, job.steps + mpc_adapter.SEQUENCE_TRANSPOSE_STEPS_MAX)
+        end
+        if job.widened then
+            job.stage = "restore"
+        else
+            finish_tools_job(self, "sequence_tool_job", job) -- no widen, so nothing to restore
+        end
+    elseif job.stage == "restore" then
+        tap_screen_point(self, SEQUENCE_STRIP_ICON)
+        finish_tools_job(self, "sequence_tool_job", job)
+    elseif job.stage == "restore_arrange" then
+        if is_callable(req_fn) then
+            pcall(req_fn, "Arrange")
+        end
+        self.sequence_tool_job = nil
+    else
+        self.sequence_tool_job = nil
+        return false
+    end
+    return true
+end
+
+-- docs/controls.md, "Sequence tools": the six RPC_OP_SEQUENCE_ACTION items. Each opens one real
+-- MPC popup (RequestModeChange) and presses one of its own buttons by name
+-- (mpc.ui.popups.GetButtons/PushButton), the same real, verified mechanism
+-- dispatch_pad_insert_window already uses for "Insert Effects List" -- never a raw screen
+-- coordinate, unlike the Transpose job above. `confirm` is only set for the two Clear items,
+-- whose own popup raises a second "MPC Question" popup to confirm.
+local SEQUENCE_ACTION_SPECS = {
+    [mpc_adapter.SEQUENCE_ACTION_COPY_NEW] =
+        { popup = "Sequence Edit Copy Sequence", press = "do it" },
+    [mpc_adapter.SEQUENCE_ACTION_DOUBLE_LENGTH] =
+        { popup = "Sequence Edit", press = "double" },
+    [mpc_adapter.SEQUENCE_ACTION_HALF_LENGTH] =
+        { popup = "Sequence Edit", press = "half" },
+    [mpc_adapter.SEQUENCE_ACTION_INSERT_BARS] =
+        { popup = "Sequence Edit Insert Blank Bars", press = "do it" },
+    [mpc_adapter.SEQUENCE_ACTION_DELETE_BARS] =
+        { popup = "Sequence Edit Delete Bars", press = "do it" },
+    [mpc_adapter.SEQUENCE_ACTION_CLEAR_NOTES] =
+        { popup = "Sequence Edit", press = "clear event", confirm = "clear event" },
+    [mpc_adapter.SEQUENCE_ACTION_CLEAR_ALL] =
+        { popup = "Sequence Edit", press = "clear all", confirm = "clear all" },
+    -- Song Tools' own "Turn into one long sequence" (docs/controls.md, "Song"): the real
+    -- "Convert To Sequence" popup, pressed the same "do it" way Copy to a new sequence/Insert
+    -- bars/Delete bars above press their own single confirm button.
+    [mpc_adapter.SEQUENCE_ACTION_CONVERT_SONG] =
+        { popup = "Convert To Sequence", press = "do it" },
+}
+
+-- Finds the open popup's own button whose name contains `keyword` (case-insensitively) and
+-- presses it, falling back to the first button GetButtons() lists -- the popup's exact wording
+-- is not fixed by the SDK, the same fallback dispatch_pad_insert_window already relies on.
+local function press_popup_button(mpc_api, keyword)
+    local popups = safe_field(safe_field(mpc_api, "ui"), "popups")
+    local get_buttons = safe_field(popups, "GetButtons")
+    local push_fn = safe_field(popups, "PushButton")
+    if not is_callable(get_buttons) or not is_callable(push_fn) then
+        return false
+    end
+    local ok, buttons = pcall(get_buttons)
+    if not ok or type(buttons) ~= "table" or #buttons == 0 then
+        return false
+    end
+    local target = buttons[1]
+    for _, name in ipairs(buttons) do
+        if type(name) == "string" and string.find(string.lower(name), keyword, 1, true) then
+            target = name
+            break
+        end
+    end
+    pcall(push_fn, target)
+    return true
+end
+
+-- Starts the job RPC_OP_SEQUENCE_ACTION asks for; advance_sequence_action_job below drives it
+-- one stage per HandleTimer tick, separately from the Transpose job above (the two never run
+-- at once: both close the whole menu before the RPC that starts either one is even sent).
+-- Arrange Tools' own lines (arg_b == SEQUENCE_RPC_ARG_B_FROM_ARRANGE) start one stage earlier,
+-- showing Next Sequence before the job's own "open" stage opens the action's popup over it, and
+-- return to Arrange once otherwise done (see the "restore_arrange" stage below).
+local function start_sequence_action_job(self, arg_a, arg_b)
+    local spec = SEQUENCE_ACTION_SPECS[arg_a]
+    if spec == nil then
+        return
+    end
+    local from_arrange = arg_b == mpc_adapter.SEQUENCE_RPC_ARG_B_FROM_ARRANGE
+    local first_stage = from_arrange and "enter_next_sequence" or "open"
+    self.sequence_action_job = {
+        spec = spec, stage = first_stage, ticks = 0, from_arrange = from_arrange
+    }
+end
+
+-- One stage per call: open the popup, press its own button, and -- only for Clear's two items,
+-- whose `confirm` field is set -- wait for the "MPC Question" popup the first press raises and
+-- press its confirm button too.
+local function advance_sequence_action_job(self)
+    local job = self.sequence_action_job
+    if job == nil then
+        return false
+    end
+    job.ticks = job.ticks + 1
+    if job.ticks > SEQUENCE_TOOL_JOB_TICKS_MAX then
+        self.sequence_action_job = nil
+        return false
+    end
+    local req_fn = safe_field(safe_field(self.mpc, "engineMode"), "RequestModeChange")
+    if job.stage == "enter_next_sequence" then
+        if is_callable(req_fn) then
+            pcall(req_fn, "Next Sequence")
+        end
+        job.stage = "open"
+    elseif job.stage == "open" then
+        if is_callable(req_fn) then
+            pcall(req_fn, job.spec.popup)
+        end
+        job.stage = "press"
+    elseif job.stage == "press" then
+        press_popup_button(self.mpc, job.spec.press)
+        if job.spec.confirm == nil then
+            finish_tools_job(self, "sequence_action_job", job)
+        else
+            job.stage = "await_confirm"
+        end
+    elseif job.stage == "await_confirm" then
+        local popup = read_value(safe_field(safe_field(self.mpc, "engineMode"), "CurrentPopup"), "")
+        if popup == "MPC Question" then
+            press_popup_button(self.mpc, job.spec.confirm)
+            finish_tools_job(self, "sequence_action_job", job)
+        end
+    elseif job.stage == "restore_arrange" then
+        if is_callable(req_fn) then
+            pcall(req_fn, "Arrange")
+        end
+        self.sequence_action_job = nil
+    else
+        self.sequence_action_job = nil
+        return false
+    end
+    return true
 end
 
 local function execute_effects_rpc(mpc_api, op, arg_a, arg_b)
     local handled = dispatch_project_rpc(mpc_api, op, arg_a)
     if not handled then
         handled = dispatch_fx_rpc(mpc_api, op, arg_a, arg_b)
+    end
+    if not handled then
+        handled = dispatch_sequence_rpc(mpc_api, op, arg_a, arg_b)
+    end
+    if not handled then
+        handled = dispatch_song_rpc(mpc_api, op, arg_a)
     end
     return handled
 end
@@ -1118,7 +2014,48 @@ local function dispatch_effects_rpc(self, payload_bytes)
     if op < mpc_adapter.EFFECTS_RPC_OP_MIN or op > mpc_adapter.EFFECTS_RPC_OP_MAX then
         return false
     end
-    if self.defer_project_rpc and op >= 1 and op <= 4 then
+    if op == mpc_adapter.RPC_OP_SEQUENCE_TRANSPOSE then
+        start_sequence_transpose_job(self, arg_a, arg_b)
+        self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
+        return true
+    end
+    if op == mpc_adapter.RPC_OP_SEQUENCE_ACTION then
+        start_sequence_action_job(self, arg_a, arg_b)
+        self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
+        return true
+    end
+    if op == mpc_adapter.RPC_OP_SELECT_KEYGROUP then
+        self.pad_mixer_target_keygroup = arg_a
+        self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
+        return true
+    end
+    -- docs/controls.md, "Song", "Song tools", "Copy the step": mpc.song.InsertStep needs three
+    -- arguments (step index, sequence index, repeats), one more than the 3-byte wire payload
+    -- has room for, so STEP_STAGE stashes the sequence/repeats pair here first and STEP_COPY
+    -- commits the insert with whichever pair was last staged -- needs self, so both are handled
+    -- here rather than through execute_effects_rpc/dispatch_song_rpc below.
+    if op == mpc_adapter.RPC_OP_SONG_STEP_STAGE then
+        self.song_step_pending = { sequence_index = arg_a, repeats = arg_b }
+        self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
+        return true
+    end
+    if op == mpc_adapter.RPC_OP_SONG_STEP_COPY then
+        local pending = self.song_step_pending
+        self.song_step_pending = nil
+        if pending ~= nil then
+            local insert_fn = safe_field(safe_field(self.mpc, "song"), "InsertStep")
+            if is_callable(insert_fn) then
+                pcall(insert_fn, arg_a, pending.sequence_index, pending.repeats)
+            end
+        end
+        self.last_effects_rpc = { op = op, arg_a = arg_a, arg_b = arg_b }
+        return true
+    end
+    local defer = self.defer_project_rpc and (
+        (op >= 1 and op <= 4)
+        or (op == mpc_adapter.RPC_OP_FX_PRESET and fx_preset_phase_needs_timer(arg_a))
+    )
+    if defer then
         self.pending_project_job = { op = op, arg_a = arg_a, arg_b = arg_b }
     else
         execute_effects_rpc(self.mpc, op, arg_a, arg_b)
@@ -1127,16 +2064,502 @@ local function dispatch_effects_rpc(self, payload_bytes)
     return true
 end
 
-function mpc_adapter:run_pending_jobs()
-    local job = self.pending_project_job
-    if job == nil then
-        return false
+-- ---------------------------------------------------------------------------
+-- Instruments/Sound/Inserts file bridge (helper/effects.c, helper/instruments.c):
+-- pages.lua, strips.lua, sound.lua, inserts.lua, path.lua, sample.lua round trip.
+-- Same split as the FX-chain bridge above: these helper subsystems have no
+-- mpc.* access, so each writes a path or a table as Lua source for the script
+-- to `dofile`, then waits for the script to act on it for real. All of this is
+-- polled once per HandleTimer tick (poll_effects_files below) -- never from
+-- HandleMIDICC/HandleMIDISysex, matching the FX-chain bridge's own rule.
+--
+-- docs/controls.md, "Keygroup tracks": "Each keygroup has four insert effects
+-- of its own on the INSERTS page ... While an effect loads, the MPC goes to
+-- its Pad Mixer and comes back by itself." dispatch_pad_insert_window and
+-- dispatch_pad_mixer_column below are that automatic navigation, driven by
+-- helper/wave.c's screen reading (helper/effects.c tell_pad -> inserts.lua).
+--
+-- helper/effects.c's single-letter command queue ('z'/'D'/'V'/'U'/'O'/'G'/...,
+-- see helper/effects.h) that produces these files currently has no caller
+-- anywhere in helper/: app_backend_request_effects_slot and app_backend_nav
+-- (helper/app/app_backend.h) are unused, and app_controller.c only ever sends
+-- MSG_CMD_EFFECTS_RPC to the script, never receives it. Until a C change adds
+-- that request path, these files are never written on real hardware; the
+-- functions below are a ready, tested consumer waiting for that wiring (see
+-- this agent's report for the exact gap).
+-- ---------------------------------------------------------------------------
+local EFFECTS_PAGES_PATH = "/tmp/s61fx/pages.lua"        -- helper/effects.c PAGES
+local EFFECTS_STRIPS_PATH = "/tmp/s61fx/strips.lua"      -- helper/effects.c STRIPS
+local EFFECTS_SOUND_PATH = "/tmp/s61fx/sound.lua"        -- helper/effects.c SOUND
+local EFFECTS_INSERTS_PATH = "/tmp/s61fx/inserts.lua"    -- helper/effects.c INSERTS
+local EFFECTS_PATH_LUA_PATH = "/tmp/s61fx/path.lua"      -- helper/instruments.c PATH_FILE
+local EFFECTS_SAMPLE_LUA_PATH = "/tmp/s61fx/sample.lua"  -- helper/instruments.c SAMPLE_FILE
+
+-- dofile, failing closed to nil on any error: these files are polled every
+-- tick, so a transient miss (absent, mid-rename, malformed) must never raise.
+local function dofile_table(path)
+    local ok, result = sandboxed_dofile(path)
+    if not ok or type(result) ~= "table" then
+        return nil
     end
-    self.pending_project_job = nil
-    return execute_effects_rpc(self.mpc, job.op, job.arg_a, job.arg_b)
+    return result
 end
 
-function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
+local function dofile_values(path)
+    local ok, a, b, c, d = sandboxed_dofile(path)
+    if not ok then
+        return nil
+    end
+    return a, b, c, d
+end
+
+-- A path.lua/sample.lua job, applied once via mpc.project.Load and then
+-- remembered so the same file is not reloaded every tick: the helper only
+-- rewrites it when the user picks something new (a changed `number` counts as
+-- new too, since re-picking the same file is still a fresh pick).
+local function apply_path_job(self, field_name, path, number, extra)
+    if type(path) ~= "string" or #path == 0 or type(number) ~= "number" then
+        return false
+    end
+    local last = self[field_name]
+    if last ~= nil and last.path == path and last.number == number and last.extra == extra then
+        return false
+    end
+    self[field_name] = { path = path, number = number, extra = extra }
+    local load_fn = safe_field(safe_field(self.mpc, "project"), "Load")
+    if not is_callable(load_fn) then
+        return false
+    end
+    local ok, result = pcall(load_fn, path)
+    return ok and result ~= false
+end
+
+-- path.lua: "return path, number[, plugin]" (helper/instruments.c tell_path):
+-- an instrument, preset, or plain file picked on the Instruments or
+-- Sound-Settings page list, including a bare-preset write whose path is
+-- PRESET_FILE (next.xpl, helper/instruments.c write_instrument_preset). Both
+-- load the same way baseline's INSTRUMENTS section did: mpc.project.Load.
+function mpc_adapter:poll_instrument_path_job()
+    local path, number, plugin = dofile_values(EFFECTS_PATH_LUA_PATH)
+    return apply_path_job(self, "last_path_job", path, number, plugin)
+end
+
+-- sample.lua: "return path, name, frames, number" (helper/instruments.c
+-- tell_sample): a sample picked on the Instruments page's Samples tab. An
+-- empty path is a folder entry or a file the helper could not read.
+function mpc_adapter:poll_instrument_sample_job()
+    local path, name, _frames, number = dofile_values(EFFECTS_SAMPLE_LUA_PATH)
+    return apply_path_job(self, "last_sample_job", path, number, name)
+end
+
+local FOLDER_LUA_PATH = "/tmp/s61fx/folder.lua" -- helper/instruments.c FOLDER_FILE
+local MEMORY_LUA_PATH = "/tmp/s61fx/memory.lua" -- helper/instruments.c MEMORY_FILE
+
+-- folder.lua: { number = N, { name, path, number } | { name, path, when,
+-- number }, ... } (helper/instruments.c tell_folder, driven by its 'S'
+-- command -- same not-yet-wired single-letter queue as PAGES/STRIPS/SOUND/
+-- INSERTS above). One drive/folder's own listing for the S61's "Look on the
+-- drives" browse, dual-pane with the Project Selector's power-on list
+-- (docs/controls.md, "Projects"). Pure dofile-and-relay: the row itself is
+-- drawn by the S61 side, not this script; the only mpc.* action it ever
+-- leads to is the existing RPC_OP_OPEN_PROJECT -> mpc.project.Load(path)
+-- above (resolve_project_path falls back to resolve_folder_path, which reads
+-- this same file by row position once that row is picked).
+function mpc_adapter:poll_folder_file()
+    return dofile_table(FOLDER_LUA_PATH)
+end
+
+-- memory.lua: { need_mb, free_mb } (helper/instruments.c check_project,
+-- driven by its 's' command -- same queue). Written once a folder.lua
+-- project pick may not fit in memory (docs/controls.md, "Projects": "it
+-- shows both numbers, and you choose Go back or Open it anyway"). Exposed as
+-- a reader only: the warning itself is the S61's own screen, not this
+-- script's, and "Open it anyway" is the same RPC_OP_OPEN_PROJECT path as any
+-- other pick, with no separate mpc.* action here.
+function mpc_adapter:poll_memory_file()
+    return dofile_table(MEMORY_LUA_PATH)
+end
+
+-- Single press-and-release of a real control-surface button (api-reference.md's
+-- button kind has its own Press(): "Single press and release", distinct from
+-- the Hold/Release pair dispatch_nav_button uses for a real, held physical
+-- key). Used below for a list-navigation step this script decides on its own,
+-- not one relayed from an actual key event.
+local function tap_surface_button(surface, name)
+    if not is_obj(surface) then
+        return false
+    end
+    local press_fn = safe_field(safe_field(surface, name), "Press")
+    if not is_callable(press_fn) then
+        return false
+    end
+    pcall(press_fn)
+    return true
+end
+
+-- The MPC's own Load-effect popup (mpc.ui.popups; "Insert Effects List" in
+-- engineMode.CurrentPopup's name list) is open over the pad/keygroup INSERTS
+-- page (inserts.lua window = true). Steps it to the row "before" (helper/
+-- effects.c before_rack) with cursorDown taps, then confirms: the popup opens
+-- with its first row marked, so counting taps from there reaches that row
+-- deterministically, and `named` (the row's own filename, read off the MPC's
+-- screen by wave.c is_our_file) is the ground truth that confirms arrival.
+local function dispatch_pad_insert_window(self, inserts)
+    if inserts.named == true then
+        local popups = safe_field(safe_field(self.mpc, "ui"), "popups")
+        local get_buttons = safe_field(popups, "GetButtons")
+        local push_fn = safe_field(popups, "PushButton")
+        if not is_callable(get_buttons) or not is_callable(push_fn) then
+            return false
+        end
+        local ok, buttons = pcall(get_buttons)
+        if not ok or type(buttons) ~= "table" or #buttons == 0 then
+            return false
+        end
+        -- The popup's own wording for "accept the marked row" is not fixed by
+        -- the SDK; match any button whose name says so and fall back to the
+        -- first (GetButtons lists only what is actually available here).
+        local target = buttons[1]
+        for _, name in ipairs(buttons) do
+            if type(name) == "string" and string.find(string.lower(name), "load", 1, true) then
+                target = name
+                break
+            end
+        end
+        pcall(push_fn, target)
+        self.pad_window_nav = nil
+        return true
+    end
+    local before = inserts.before
+    if type(before) ~= "number" or before < 0 then
+        return false
+    end
+    local nav = self.pad_window_nav
+    if nav == nil then
+        nav = { sent = 0 }
+        self.pad_window_nav = nav
+    end
+    if nav.sent >= before then
+        return false -- at the target row already; wait for `named` to catch up
+    end
+    local handled = tap_surface_button(safe_field(self.mpc, "controlSurface"), "cursorDown")
+    if handled then
+        nav.sent = nav.sent + 1
+    end
+    return handled
+end
+
+-- The Pad Mixer's Effects tab (inserts.lua column = 0-7, helper/wave.c
+-- mixer_column) is showing a different keygroup than
+-- self.pad_mixer_target_keygroup, which whatever starts a keygroup effect
+-- load sets before the MPC opens its own Pad Mixer (not yet wired to
+-- anything -- see this agent's report). Steps one column per tick with a real
+-- cursorLeft/cursorRight tap; the next tick's freshly-read column (from the
+-- MPC's own screen) confirms whether it landed before stepping again.
+local function dispatch_pad_mixer_column(self, current_column)
+    local target = self.pad_mixer_target_keygroup
+    if target == nil or target == current_column then
+        self.pad_mixer_target_keygroup = nil
+        return false
+    end
+    local name = target > current_column and "cursorRight" or "cursorLeft"
+    return tap_surface_button(safe_field(self.mpc, "controlSurface"), name)
+end
+
+-- inserts.lua: { page, on, all, window, named, before, total [, column, every] }
+-- (helper/effects.c tell_pad, helper/wave.h PAD_*). window/column/every are
+-- the three states this script must act on for real, per docs.md's keygroup
+-- insert-effects automation; page/on/all describe the plain INSERTS page's
+-- own switches, relayed to the S61's screen elsewhere (helper/app/
+-- app_pages_sound.c), not this function's job. every = true: the Keygroup
+-- field is on All, so one load reaches every keygroup identically and no
+-- column needs to match.
+function mpc_adapter:poll_pad_insert_nav()
+    local inserts = dofile_table(EFFECTS_INSERTS_PATH)
+    if inserts == nil then
+        self.pad_window_nav = nil
+        return false
+    end
+    if inserts.window == true then
+        return dispatch_pad_insert_window(self, inserts)
+    end
+    self.pad_window_nav = nil
+    if inserts.column ~= nil and inserts.every ~= true then
+        return dispatch_pad_mixer_column(self, inserts.column)
+    end
+    return false
+end
+
+-- sound.lua: { ok, legacy [, points], [N] = { ... }, ..., inserts = { [pad] =
+-- { used, on, enabled }, ... } } (helper/effects.c tell_sound). A pad/keygroup
+-- entry with low/high fields is a keygroup (helper/effects.c put_sound,
+-- is_keygroup). This script does not yet derive any mpc.* action from it on
+-- its own; exposed as a reader so whatever sets
+-- self.pad_mixer_target_keygroup can tell pads from keygroups.
+function mpc_adapter:read_sound_state()
+    return dofile_table(EFFECTS_SOUND_PATH)
+end
+
+-- pages.lua: { name, pages = { { name, button, place }, ... } } (helper/
+-- effects.c tell_pages) and strips.lua: { [names of the Track Mixer's
+-- Effects-tab columns] } (helper/effects.c tell_strips). Both describe what
+-- the MPC's own screen currently shows for the Sound-Settings page's FX view;
+-- exposed as readers for that page's own relay to the S61 hardware
+-- (helper/app/app_pages_sound.c) rather than duplicated here.
+function mpc_adapter:read_pages_state()
+    return dofile_table(EFFECTS_PAGES_PATH)
+end
+
+function mpc_adapter:read_strips_state()
+    return dofile_table(EFFECTS_STRIPS_PATH)
+end
+
+-- Runs every helper/effects.c + helper/instruments.c file-bridge poll for one
+-- HandleTimer tick. Called alongside run_pending_jobs, never from
+-- HandleMIDICC/HandleMIDISysex (same rule as the FX-chain bridge above).
+function mpc_adapter:poll_effects_files()
+    local did_work = false
+    if self:poll_instrument_path_job() then
+        did_work = true
+    end
+    if self:poll_instrument_sample_job() then
+        did_work = true
+    end
+    if self:poll_pad_insert_nav() then
+        did_work = true
+    end
+    return did_work
+end
+
+-- ---------------------------------------------------------------------------
+-- Sequences file bridge (helper/sequences.c): SEQUENCES round trip.
+-- sequences.c has no mpc.* access; it scrapes the MPC's Next Sequence and
+-- Song screens and writes sequences.lua under EFFECTS_FOLDER for the script
+-- to turn into the real MSG_STATE_SONG push that build_song_payload above
+-- cannot produce on its own (mpc.song has only mutators, no getter for step
+-- data -- see its own comment). Polled once per HandleTimer tick, same
+-- dofile-safe/dedup-by-last-value rules as the Effects/Instruments bridge
+-- above. Also advances the sequence-tools job (see the "Sequence tools RPC"
+-- section above) with each tick's freshly read screen.
+--
+-- MSG_STATE_SEQUENCE is deliberately NOT fed from here: app_feed_sequence
+-- rejects a USED sequence with no name (app_feed.c), and sequences.c can
+-- only tell two sequence names apart by comparing their pixels -- it never
+-- recovers the text itself (helper/sequences.c sequences_name's `struct
+-- name_picture` is a raster, not a string) -- so this bridge could never
+-- satisfy that check. Names reach the S61's own screens already, through
+-- helper/levels.c's separate sink_emit_name/EFFECTS_SEQUENCES path.
+-- ---------------------------------------------------------------------------
+local SEQUENCES_LUA_PATH = "/tmp/s61fx/sequences.lua" -- helper/sequences.c sequences_write
+
+-- sequences.lua's `rows`/`pads` are flat arrays (5 and 4 numbers per row/pad;
+-- see sequences_write), not arrays of tables: group them back into records.
+local function grouped(flat, width)
+    local rows = {}
+    if type(flat) ~= "table" then
+        return rows
+    end
+    for i = 1, #flat - width + 1, width do
+        local row = {}
+        for k = 1, width do
+            row[k] = flat[i + k - 1]
+        end
+        rows[#rows + 1] = row
+    end
+    return rows
+end
+
+-- The Song screen's rows are song steps: number (the step, from 1), sequence
+-- (1-based), repeats (0 = HOLD, which MSG_STATE_SONG cannot represent -- see
+-- below). Only safe to send when the whole song is in view from step 1
+-- (view.finish is the row after the last step, per sequences.h) with no gap:
+-- the screen shows 8 rows at a time, scrolled to wherever the MPC marks, so
+-- a partial window could be any steps at all.
+local function song_steps_from_view(view)
+    if not is_obj(view) or view.screen ~= "song" or type(view.finish) ~= "number"
+        or view.finish < 2 or view.finish > mpc_adapter.SONG_STEPS_MAX + 1
+    then
+        return nil
+    end
+    local steps = {}
+    for _, row in ipairs(grouped(view.rows, 5)) do
+        local number, sequence, repeats = row[1], row[2], row[3]
+        if type(number) == "number" and number >= 1 and number < view.finish then
+            if type(repeats) ~= "number" or repeats < mpc_adapter.SONG_REPEAT_MIN
+                or repeats > mpc_adapter.SONG_REPEAT_MAX or type(sequence) ~= "number"
+                or sequence < 1 or sequence - 1 > mpc_adapter.SONG_SEQUENCE_MAX
+            then
+                return nil -- a HOLD step, or a field the screen could not read: skip the whole send
+            end
+            steps[number] = { sequence_index = sequence - 1, repeat_count = repeats }
+        end
+    end
+    for number = 1, view.finish - 1 do
+        if steps[number] == nil then
+            return nil -- the window does not actually start at step 1, or has a gap
+        end
+    end
+    return steps, view.finish - 1
+end
+
+-- MSG_STATE_SONG: step_count, then that many (sequence_index, repeat_count) records.
+function mpc_adapter:build_sequences_song_payload(view)
+    local steps, step_count = song_steps_from_view(view)
+    if steps == nil then
+        return nil
+    end
+    local parts = { string_char(step_count) }
+    for number = 1, step_count do
+        local step = steps[number]
+        parts[#parts + 1] = string_char(clamp_int(step.sequence_index, 0, 255))
+            .. string_char(clamp_int(step.repeat_count, 0, 255))
+    end
+    return table.concat(parts)
+end
+
+-- Reads sequences.lua once per tick, pushes MSG_STATE_SONG when the Song
+-- screen gives a complete, unambiguous view of it, and advances any
+-- in-progress sequence-tools job (RPC_OP_SEQUENCE_TRANSPOSE) with this
+-- tick's screen -- the job still needs to be driven even on a tick where
+-- sequences.lua is missing or mid-rename, so it is passed nil rather than
+-- skipped.
+function mpc_adapter:poll_sequences_file()
+    local view = dofile_table(SEQUENCES_LUA_PATH)
+    local did_work = advance_sequence_tool_job(self, view)
+    if advance_sequence_action_job(self) then
+        did_work = true
+    end
+    local payload = self:build_sequences_song_payload(view)
+    if payload ~= nil and payload ~= self.last_sequences_song_payload then
+        if self.transport:send(protocol.MSG_STATE_SONG, payload) then
+            self.last_sequences_song_payload = payload
+            did_work = true
+        end
+    end
+    return did_work
+end
+
+-- ---------------------------------------------------------------------------
+-- Notes/Play file bridge (helper/notes.c): TRACK_FILE/NOTES_FILE/PLAY_FILE
+-- round trip. notes.c has no mpc.* access; it reads the file the MPC saves a
+-- track to (mpc.project.SaveTrack) and writes NOTES_FILE/PLAY_FILE as Lua
+-- source for the script, the same split as the FX-chain and Effects/
+-- Instruments bridges above. helper/effects.h's single-letter command queue
+-- that asks notes.c for this ('W a b', see effects_command) has no caller
+-- anywhere in helper/ yet (app_backend_request_effects_slot/app_backend_nav
+-- are unused, same gap the Effects/Instruments bridge documents for its own
+-- commands) -- see this agent's report. Until that is wired, NOTES_FILE is
+-- never produced on real hardware; poll_notes_track_snapshot below keeps
+-- TRACK_FILE fresh regardless, so the read succeeds the moment it is.
+--
+-- MSG_STATE_NOTE (app_pages_arrange_set_note) holds exactly one note -- the
+-- one at the Notes page's own cursor, not a stream of a clip's whole note
+-- list -- and nothing in protocol/layouts.toml yet tells this script which
+-- note that is. So this does not invent a note-selection RPC; it exposes
+-- the decoded clip/track data as readers, the same as read_sound_state/
+-- read_pages_state/read_strips_state above, for whatever adds that signal.
+-- ---------------------------------------------------------------------------
+local NOTES_TRACK_PATH = "/tmp/s61fx/track"     -- helper/notes.h TRACK_FILE
+local NOTES_LUA_PATH = "/tmp/s61fx/notes.lua"   -- helper/notes.h NOTES_FILE
+local PLAY_LUA_PATH = "/tmp/s61fx/play.lua"     -- helper/notes.h PLAY_FILE
+
+-- Keeps TRACK_FILE a fresh snapshot of the current track, so a 'W' command
+-- (once one exists) always finds one. Re-saves only when the track itself
+-- changed, not every tick: SaveTrack is real I/O on the MPC's own engine.
+function mpc_adapter:poll_notes_track_snapshot()
+    local track_name = resolve_current_track_name(self.mpc)
+    if track_name == nil or track_name == self.last_notes_track_name then
+        return false
+    end
+    if not save_current_track_to(self.mpc, "SaveTrack", NOTES_TRACK_PATH) then
+        return false
+    end
+    self.last_notes_track_name = track_name
+    return true
+end
+
+-- notes.lua: { type, pads = { ... }, names = { index, text, ... },
+-- clips = { { key, from, to, loopFrom, loopTo, beats, beat,
+-- notes = { time, note, velocity, length, probability, ratchet, modifiers,
+-- ... }, automation = { ... }, others }, ... } } (helper/notes.c
+-- notes_put_program/put_clip). See the section comment above for why this is
+-- a reader, not yet a push: reused once a note-selection signal exists.
+function mpc_adapter:read_notes_state()
+    return dofile_table(NOTES_LUA_PATH)
+end
+
+-- play.lua: { drum, clips = { { row, sequence, from, to, loopFrom, loopTo,
+-- count, notes = { time, note, length, ... } }, ... } } (helper/notes.c
+-- notes_play/put_played): every clip of the current track, for whatever
+-- follows the playhead to light up keys as notes sound. That scheduling
+-- (matching notes to the playhead's position in real time) is UI logic this
+-- adapter does not hold -- see the file's own header -- so this, too, is a
+-- reader rather than a reimplementation of baseline's keyLights engine.
+-- Note: PLAY_FILE is actually produced by effects.c's own instrument-read
+-- path (its "track.xty" snapshot, read_track/tell_pages), not by
+-- poll_notes_track_snapshot's TRACK_FILE; it needs the Effects/Instruments
+-- bridge's 'V' command wired, not a 'W' one.
+function mpc_adapter:read_play_state()
+    return dofile_table(PLAY_LUA_PATH)
+end
+
+-- Runs every helper/notes.c file-bridge poll for one HandleTimer tick.
+-- Called alongside poll_effects_files/poll_sequences_file, never from
+-- HandleMIDICC/HandleMIDISysex (same rule as the bridges above).
+function mpc_adapter:poll_notes_files()
+    return self:poll_notes_track_snapshot()
+end
+
+function mpc_adapter:send_swallow_state(active)
+    return self.transport:send(protocol.MSG_STATE_SWALLOW_KEYS, string_char(active and 1 or 0))
+end
+
+-- Starts swallowing keys once no key is currently held, so a key already in
+-- flight is not cut off mid-note. Call every tick while self.swallow_pending.
+function mpc_adapter:apply_pending_swallow()
+    if not self.swallow_pending then
+        return false
+    end
+    local key_swallow = self.key_swallow
+    if not is_obj(key_swallow) then
+        return false
+    end
+    local held_fn = safe_field(key_swallow, "HeldKeyCount")
+    local held_count = 0
+    if is_callable(held_fn) then
+        local ok, val = pcall(held_fn)
+        if ok and type(val) == "number" then
+            held_count = val
+        end
+    end
+    if held_count > 0 then
+        return false
+    end
+    local swallow_fn = safe_field(key_swallow, "SwallowKeys")
+    if not is_callable(swallow_fn) then
+        return false
+    end
+    pcall(swallow_fn, true)
+    self.swallow_pending = false
+    self:send_swallow_state(true)
+    return true
+end
+
+function mpc_adapter:run_pending_jobs()
+    local did_work = false
+    if self.swallow_pending then
+        did_work = self:apply_pending_swallow()
+    end
+    local job = self.pending_project_job
+    if job == nil then
+        return did_work
+    end
+    self.pending_project_job = nil
+    local job_ran = execute_effects_rpc(self.mpc, job.op, job.arg_a, job.arg_b)
+    return did_work or job_ran
+end
+
+function mpc_adapter.new(transport_inst, mpc_api, clip_aperture, key_swallow)
     assert(type(transport_inst) == "table", "transport_inst must be a table")
     assert(type(transport_inst.send) == "function", "transport_inst.send required")
     assert(type(transport_inst.on_message) == "function", "transport_inst.on_message required")
@@ -1146,6 +2569,8 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         transport = transport_inst,
         mpc = mpc_api,
         clip_aperture = clip_aperture,
+        key_swallow = key_swallow,
+        swallow_pending = false,
         mixer_first_track = 0,
         options = {},
         shift_held = false,
@@ -1153,6 +2578,8 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         cached_scale = nil,
         scale_loaded = false,
         strip_roll_active = false,
+        strip_fader = { armed = false, picked_up = false, target_u7 = nil, last_raw = nil },
+        last_touched_param = nil,
         defer_project_rpc = false,
         pending_project_job = nil,
         last_effects_rpc = nil,
@@ -1167,6 +2594,21 @@ function mpc_adapter.new(transport_inst, mpc_api, clip_aperture)
         last_sound_knob_payloads = {},
         last_clip_payloads = {},
         last_key_lights_payload = nil,
+        last_engine_mode_payload = nil,
+        last_popup_buttons_payload = nil,
+        last_popup_button_names = nil,
+        last_path_job = nil,
+        last_sample_job = nil,
+        pad_window_nav = nil,
+        pad_mixer_target_keygroup = nil,
+        sequence_tool_job = nil,
+        sequence_action_job = nil,
+        song_step_pending = nil,
+        pending_tap = nil,
+        last_sequences_song_payload = nil,
+        last_notes_track_name = nil,
+        last_notes_source = nil,
+        last_play_source = nil,
     }, mpc_adapter)
 
     local ok, err_code = transport_inst:on_message(function(msg_type, payload_bytes)
@@ -1291,8 +2733,15 @@ function mpc_adapter:build_mixer_payload(first_track)
         local flags = read_track_flags(track)
         local vol_u8 = norm_float_to_u7(read_value(safe_field(track, "Volume"), 0.0), 0.0)
         local pan_u8 = norm_float_to_u7(read_value(safe_field(track, "Pan"), 0.5), 0.5)
+        local monitor_u8 = read_track_monitor_u8(self.mpc, track)
+        local send1_u8 = read_track_send_u7(track, 1) or 0
+        local send2_u8 = read_track_send_u7(track, 2) or 0
+        local send3_u8 = read_track_send_u7(track, 3) or 0
+        local send4_u8 = read_track_send_u7(track, 4) or 0
         track_count = track_count + 1
-        records[track_count] = string_char(flags, vol_u8, pan_u8)
+        records[track_count] = string_char(
+            flags, vol_u8, pan_u8, monitor_u8, send1_u8, send2_u8, send3_u8, send4_u8
+        )
     end
 
     if track_count == 0 then
@@ -1395,6 +2844,11 @@ local function read_qlink_bar(mpc_api, target_name)
     return nil
 end
 
+-- Only song length has a real bar-granularity source (GetEndOrLoop, in pulses).
+-- Playhead, loop, and punch bars have no real mpc.* read at all: the MPC SDK's
+-- qlink display text is not a documented member either, so it can never back
+-- them. That display data comes from a framebuffer scrape, not Lua. Those four
+-- pairs therefore stay at clamp defaults (never jump, never invented).
 function mpc_adapter:build_timeline_payload()
     local seq = safe_field(self.mpc, "sequencer")
     if not is_obj(seq) then
@@ -1419,31 +2873,7 @@ function mpc_adapter:build_timeline_payload()
             end
         end
     end
-    local playhead_raw, has_ph = read_number_field(seq, { "PlayheadBar", "CurrentBar" }, 1)
-    local loop_start_raw, has_ls = read_number_field(seq, { "LoopStartBar", "LoopStart" }, 1)
-    if not has_ls then
-        local ql_ls = read_qlink_bar(self.mpc, "SEQUENCE LOOP START")
-        if ql_ls ~= nil then
-            loop_start_raw, has_ls = ql_ls, true
-        end
-    end
-    local loop_end_raw, has_le = read_number_field(
-        seq, { "LoopEndBar", "LoopEnd" }, song_len_raw
-    )
-    if not has_le then
-        local ql_le = read_qlink_bar(self.mpc, "SEQUENCE LOOP END")
-        if ql_le ~= nil then
-            loop_end_raw, has_le = ql_le, true
-        end
-    end
-    local punch_in_raw, has_pi = read_number_field(seq, { "PunchInBar", "PunchIn" }, 1)
-    local punch_out_raw, has_po = read_number_field(
-        seq, { "PunchOutBar", "PunchOut" }, song_len_raw
-    )
-    local punch_on, has_punch = read_bool_field(
-        seq, { "PunchEnabled", "Punch", "AutoPunch" }, false
-    )
-    if not (has_len or has_ph or has_ls or has_le or has_pi or has_po or has_punch) then
+    if not has_len then
         return nil, "missing_timeline"
     end
 
@@ -1451,43 +2881,48 @@ function mpc_adapter:build_timeline_payload()
     if read_bool_field(seq, { "Loop" }, false) then
         flags = flags | mpc_adapter.TIMELINE_FLAG_LOOP
     end
-    if punch_on then
-        flags = flags | mpc_adapter.TIMELINE_FLAG_PUNCH
-    end
     local song_len = clamp_int(song_len_raw, 1, 0xFFFF)
-    local playhead = clamp_int(playhead_raw, 1, song_len)
-    local loop_start = clamp_int(loop_start_raw, 1, song_len)
-    local loop_end = clamp_int(loop_end_raw, loop_start, song_len)
-    local punch_in = clamp_int(punch_in_raw, 1, song_len)
-    local punch_out = clamp_int(punch_out_raw, punch_in, song_len)
+    local playhead = 1
+    local loop_start = 1
+    local loop_end = song_len
+    local punch_in = 1
+    local punch_out = song_len
     return string_char(flags)
         .. encode_u16_le(song_len) .. encode_u16_le(playhead)
         .. encode_u16_le(loop_start) .. encode_u16_le(loop_end)
         .. encode_u16_le(punch_in) .. encode_u16_le(punch_out), nil
 end
 
+-- Sets the sequence's punch points through the real write-only API
+-- (mpc.sequencer.recorderProperties has no getter at all, by design: that
+-- display data comes from a framebuffer scrape, not Lua). bar is 1-based;
+-- beat and pulse are fixed at the start of the bar.
+function mpc_adapter:set_punch_points(punch_in_bar, punch_out_bar, enabled)
+    local seq = safe_field(self.mpc, "sequencer")
+    local recorder = safe_field(seq, "recorderProperties")
+    if not is_obj(recorder) then
+        return false
+    end
+    local set_start = safe_field(recorder, "SetPunchInStartBBP")
+    local set_end = safe_field(recorder, "SetPunchInEndBBP")
+    local enable_fn = safe_field(recorder, "EnablePunchIn")
+    if not (is_callable(set_start) and is_callable(set_end) and is_callable(enable_fn)) then
+        return false
+    end
+    pcall(set_start, clamp_int(punch_in_bar, 1, 0xFFFF), 0, 0)
+    pcall(set_end, clamp_int(punch_out_bar, 1, 0xFFFF), 0, 0)
+    pcall(enable_fn, enabled and true or false)
+    return true
+end
+
+-- mpc.currentSequence (top-level, not mpc.sequencer.currentSequence and not
+-- mpc.sequences -- neither exists) only exposes GetBPM/SetBPM/SetCurrentSequence
+-- /events: no Index/Name/BarCount/Used/Active. That display data comes from a
+-- framebuffer scrape, not Lua.
 local function resolve_active_sequence(mpc_api)
-    local seq = safe_field(mpc_api, "sequencer")
-    local cur_seq = safe_field(seq, "currentSequence")
+    local cur_seq = safe_field(mpc_api, "currentSequence")
     if is_obj(cur_seq) then
         return cur_seq
-    end
-    local seqs = safe_field(mpc_api, "sequences")
-    if not is_obj(seqs) then
-        return nil
-    end
-    local seqs_cur = safe_field(seqs, "currentSequence")
-    if is_obj(seqs_cur) then
-        return seqs_cur
-    end
-    local active_idx, has_idx = read_number_field(seqs, { "ActiveIndex", "activeIndex" }, 0)
-    local active_seq = has_idx and safe_field(seqs, active_idx) or nil
-    if is_obj(active_seq) then
-        return active_seq
-    end
-    local first_seq = safe_field(seqs, 0)
-    if is_obj(first_seq) then
-        return first_seq
     end
     return nil
 end
@@ -1498,25 +2933,17 @@ function mpc_adapter:build_sequence_payload()
         return nil, "missing_sequence"
     end
 
-    local seq_index = clamp_int(read_number_field(current_seq, { "Index", "index" }, 0), 0, 255)
-    local bar_count = clamp_int(
-        read_number_field(current_seq, { "BarCount", "Bars", "Length", "bar_count" }, 0),
-        0,
-        0xFFFF
+    local seq_index, has_index = read_number_field(current_seq, { "Index", "index" }, 0)
+    local bar_count, has_bar_count = read_number_field(
+        current_seq, { "BarCount", "Bars", "Length", "bar_count" }, 0
     )
-    local name = read_string_field(
+    local name, has_name = read_string_field(
         current_seq, { "Name", "name" }, mpc_adapter.SEQUENCE_NAME_BYTES_MAX
     )
     local used, has_used = read_bool_field(current_seq, { "Used", "used" }, false)
-    if not has_used then
-        used = (#name > 0 and bar_count > 0)
-    end
-    local active, has_active = read_bool_field(current_seq, { "Active", "active" }, used)
-    if not has_active then
-        active = used
-    end
-    if active and not used then
-        active = false
+    local active, has_active = read_bool_field(current_seq, { "Active", "active" }, false)
+    if not (has_index or has_bar_count or has_name or has_used or has_active) then
+        return nil, "missing_sequence_meta"
     end
 
     local flags = 0
@@ -1527,8 +2954,8 @@ function mpc_adapter:build_sequence_payload()
         flags = flags | mpc_adapter.SEQUENCE_FLAG_ACTIVE
     end
 
-    local payload = string_char(seq_index, flags)
-        .. encode_u16_le(bar_count)
+    local payload = string_char(clamp_int(seq_index, 0, 255), flags)
+        .. encode_u16_le(clamp_int(bar_count, 0, 0xFFFF))
         .. string_char(#name)
         .. name
     return payload, nil
@@ -1560,6 +2987,37 @@ local function poll_single_delta(self, msg_type, payload, cache_key)
         return 1
     end
     return 0
+end
+
+-- bank_kind / bank_index for MSG_STATE_TRACK_META: normal tracks (index <
+-- normalTracks.Count) are NORMAL, at their own position; master-section tracks are
+-- classified by their real Type (TRACK_BANK_KIND_BY_TYPE above) and numbered by
+-- rank among same-type master tracks (e.g. the second "Send" track is bank_index
+-- 1), matching how docs/controls.md, "Mixer" numbers "Returns 1-4" -- there is no
+-- real mpc.* field that reports this grouping directly.
+local function track_bank_info(tracks, idx)
+    local normal_count = clamp_int(
+        read_value(safe_field(safe_field(tracks, "normalTracks"), "Count"), 0), 0, 255
+    )
+    if idx < normal_count then
+        return layouts.track_bank_kind.NORMAL, idx
+    end
+
+    local masters = safe_field(tracks, "masterTracks")
+    local master_index = idx - normal_count
+    local master_type = read_string_field(safe_field(masters, master_index), { "Type" }, 32)
+    local kind = TRACK_BANK_KIND_BY_TYPE[master_type]
+    if kind == nil then
+        return layouts.track_bank_kind.NORMAL, master_index
+    end
+
+    local rank = 0
+    for i = 0, master_index - 1 do
+        if read_string_field(safe_field(masters, i), { "Type" }, 32) == master_type then
+            rank = rank + 1
+        end
+    end
+    return kind, rank
 end
 
 function mpc_adapter:build_track_meta_payload(track_index)
@@ -1603,8 +3061,13 @@ function mpc_adapter:build_track_meta_payload(track_index)
         return nil, "missing_track_meta"
     end
 
+    local bank_kind, bank_index = track_bank_info(tracks, idx)
+    local total_track_count = clamp_int(count_available_tracks(tracks), 0, 255)
+
     local color_r, color_g, color_b = decode_rgb24(color_val)
-    local payload = string_char(idx, color_r, color_g, color_b, #type_name)
+    local payload = string_char(
+            idx, color_r, color_g, color_b, bank_kind, bank_index, total_track_count, #type_name
+        )
         .. type_name
         .. string_char(#preset_name)
         .. preset_name
@@ -1674,6 +3137,253 @@ local NI_BUTTON_COLORS = {
     { 150, 0, 255 }, { 200, 0, 255 }, { 255, 0, 255 }, { 255, 0, 128 },
 }
 
+local function clip_matrix_rows(matrix)
+    local get_rows = safe_field(matrix, "GetRows")
+    if is_callable(get_rows) then
+        local ok, n = pcall(get_rows)
+        if ok and type(n) == "number" and n > 0 then
+            return math.floor(n)
+        end
+    end
+    return nil
+end
+
+local function clip_matrix_columns(matrix)
+    local get_cols = safe_field(matrix, "GetColumns")
+    if is_callable(get_cols) then
+        local ok, n = pcall(get_cols)
+        if ok and type(n) == "number" and n > 0 then
+            return math.floor(n)
+        end
+    end
+    return nil
+end
+
+-- docs/controls.md, "Clip tools": "Duplicate clip: copy it to the next empty slot
+-- of the track." Search forward from the source row, wrapping once, for the first
+-- row in the same track with no clip (mpc.clipMatrix.HasClip).
+local function find_next_empty_clip_row(matrix, track_index, source_row, rows_count)
+    local has_clip = safe_field(matrix, "HasClip")
+    if not is_callable(has_clip) then
+        return nil
+    end
+    for step = 1, rows_count do
+        local row = (source_row + step) % rows_count
+        local ok, occupied = pcall(has_clip, track_index, row)
+        if ok and not occupied then
+            return row
+        end
+    end
+    return nil
+end
+
+-- docs/controls.md, "Clip tools": "Duplicate row: copy all clips of the row to the
+-- next empty row." A row is empty when no track has a clip in it.
+local function find_next_empty_row(matrix, source_row, rows_count, cols_count)
+    local has_clip = safe_field(matrix, "HasClip")
+    if not is_callable(has_clip) then
+        return nil
+    end
+    for step = 1, rows_count do
+        local row = (source_row + step) % rows_count
+        local any_clip = false
+        for col = 0, cols_count - 1 do
+            local ok, occupied = pcall(has_clip, col, row)
+            if ok and occupied then
+                any_clip = true
+                break
+            end
+        end
+        if not any_clip then
+            return row
+        end
+    end
+    return nil
+end
+
+-- MSG_CMD_CLIP_TOOL (0x36): docs/controls.md, "Clips", "Clip tools". Every op maps
+-- to a real mpc.clipMatrix / mpc.engineMode function confirmed in the mpc-sdk
+-- skill's api-reference.md; RENAME_ROW has no real API at all (no SetRowName or
+-- equivalent exists anywhere in that reference -- rows only carry a colour) and is
+-- left a flagged no-op rather than guessing one.
+local function clip_tool_duplicate_clip(matrix, track_index, row_index)
+    local copy_fn = safe_field(matrix, "CopyClip")
+    local rows = clip_matrix_rows(matrix)
+    if not is_callable(copy_fn) or rows == nil then
+        return false
+    end
+    local dest_row = find_next_empty_clip_row(matrix, track_index, row_index, rows)
+    if dest_row == nil then
+        return false
+    end
+    pcall(copy_fn, track_index, row_index, track_index, dest_row)
+    return true
+end
+
+local function clip_tool_duplicate_row(matrix, row_index)
+    local copy_row_fn = safe_field(matrix, "CopyRow")
+    local rows = clip_matrix_rows(matrix)
+    local cols = clip_matrix_columns(matrix)
+    if not is_callable(copy_row_fn) or rows == nil or cols == nil then
+        return false
+    end
+    local dest_row = find_next_empty_row(matrix, row_index, rows, cols)
+    if dest_row == nil then
+        return false
+    end
+    pcall(copy_row_fn, row_index, dest_row)
+    return true
+end
+
+local function clip_tool_rename_clip(matrix, track_index, row_index, name)
+    local set_name_fn = safe_field(matrix, "SetClipName")
+    if not is_callable(set_name_fn) then
+        return false
+    end
+    pcall(set_name_fn, track_index, row_index, name)
+    return true
+end
+
+-- No-op: docs/controls.md lists "Name" for rows too, but api-reference.md's
+-- mpc.clipMatrix has no row-name setter or getter anywhere -- rows only carry a
+-- colour (SetRowColour). Flagged rather than guessing a nonexistent API.
+local function clip_tool_rename_row()
+    return false
+end
+
+local function clip_tool_loop_length(matrix, track_index, row_index, arg_a)
+    local set_loop_fn = safe_field(matrix, "SetClipLoopEnd")
+    if not is_callable(set_loop_fn) then
+        return false
+    end
+    pcall(set_loop_fn, track_index, row_index, arg_a)
+    return true
+end
+
+-- "Clip Settings" is a real popup name (api-reference.md, "Mode and popup names");
+-- select the clip first so the popup opens for the right one.
+local function clip_tool_clip_settings(mpc_api, matrix, track_index, row_index)
+    local engine_mode = safe_field(mpc_api, "engineMode")
+    local req_fn = safe_field(engine_mode, "RequestModeChange")
+    if not is_callable(req_fn) then
+        return false
+    end
+    local select_fn = safe_field(matrix, "SelectClip")
+    if is_callable(select_fn) then
+        pcall(select_fn, track_index, row_index)
+    end
+    pcall(req_fn, "Clip Settings")
+    return true
+end
+
+local function clip_tool_delete_clip(matrix, track_index, row_index)
+    local delete_fn = safe_field(matrix, "DeleteClip")
+    if not is_callable(delete_fn) then
+        return false
+    end
+    pcall(delete_fn, track_index, row_index)
+    return true
+end
+
+local function clip_tool_delete_row(matrix, row_index)
+    local delete_row_fn = safe_field(matrix, "DeleteRow")
+    if not is_callable(delete_row_fn) then
+        return false
+    end
+    pcall(delete_row_fn, row_index)
+    return true
+end
+
+local function clip_tool_new_row_from_playing(matrix, row_index)
+    local insert_fn = safe_field(matrix, "InsertRowAndCapture")
+    if not is_callable(insert_fn) then
+        return false
+    end
+    pcall(insert_fn, row_index)
+    return true
+end
+
+-- TriggerArrangeTrack takes a track index, not a row: select the row first so it
+-- is the one whose per-track clips get triggered into arrangement.
+local function clip_tool_row_into_arrangement(matrix, row_index)
+    local trigger_fn = safe_field(matrix, "TriggerArrangeTrack")
+    local cols = clip_matrix_columns(matrix)
+    if not is_callable(trigger_fn) or cols == nil then
+        return false
+    end
+    local select_row_fn = safe_field(matrix, "SelectRow")
+    if is_callable(select_row_fn) then
+        pcall(select_row_fn, row_index)
+    end
+    for col = 0, cols - 1 do
+        pcall(trigger_fn, col)
+    end
+    return true
+end
+
+-- arg_a indexes the same 16-colour NI_BUTTON_COLORS palette already used for
+-- pad/key lighting; SetRowColour wants an argb integer, not an index.
+local function clip_tool_row_color(matrix, row_index, arg_a)
+    local set_colour_fn = safe_field(matrix, "SetRowColour")
+    if not is_callable(set_colour_fn) then
+        return false
+    end
+    local entry = NI_BUTTON_COLORS[clamp_int(arg_a, 0, 15) + 1]
+    if entry == nil then
+        return false
+    end
+    local argb = (0xFF << 24) | (entry[1] << 16) | (entry[2] << 8) | entry[3]
+    pcall(set_colour_fn, row_index, argb)
+    return true
+end
+
+local function dispatch_clip_tool(self, payload_bytes)
+    local hdr = layouts.CMD_CLIP_TOOL.header_bytes
+    if #payload_bytes < hdr then
+        return false
+    end
+    local op = string_byte(payload_bytes, 1)
+    local track_index = string_byte(payload_bytes, 2)
+    local row_index = string_byte(payload_bytes, 3)
+    local arg_a = string_byte(payload_bytes, 4)
+    -- byte 5 (arg_b) is reserved and unused by every op below.
+    local name_len = string_byte(payload_bytes, hdr)
+    local name = ""
+    if name_len > 0 then
+        name = string.sub(payload_bytes, hdr + 1, hdr + name_len)
+    end
+
+    local matrix = safe_field(self.mpc, "clipMatrix")
+    if not is_obj(matrix) then
+        return false
+    end
+
+    if op == mpc_adapter.CLIP_TOOL_DUPLICATE_CLIP then
+        return clip_tool_duplicate_clip(matrix, track_index, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_DUPLICATE_ROW then
+        return clip_tool_duplicate_row(matrix, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_RENAME_CLIP then
+        return clip_tool_rename_clip(matrix, track_index, row_index, name)
+    elseif op == mpc_adapter.CLIP_TOOL_RENAME_ROW then
+        return clip_tool_rename_row()
+    elseif op == mpc_adapter.CLIP_TOOL_LOOP_LENGTH then
+        return clip_tool_loop_length(matrix, track_index, row_index, arg_a)
+    elseif op == mpc_adapter.CLIP_TOOL_CLIP_SETTINGS then
+        return clip_tool_clip_settings(self.mpc, matrix, track_index, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_DELETE_CLIP then
+        return clip_tool_delete_clip(matrix, track_index, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_DELETE_ROW then
+        return clip_tool_delete_row(matrix, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_NEW_ROW_FROM_PLAYING then
+        return clip_tool_new_row_from_playing(matrix, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_ROW_INTO_ARRANGEMENT then
+        return clip_tool_row_into_arrangement(matrix, row_index)
+    elseif op == mpc_adapter.CLIP_TOOL_ROW_COLOR then
+        return clip_tool_row_color(matrix, row_index, arg_a)
+    end
+    return false
+end
+
 local SCALE_PATTERNS = {
     ["Chromatic"] = "xxxxxxxxxxxx",
     ["Major"] = "x.x.xx.x.x.x",
@@ -1724,20 +3434,42 @@ local function rgb_to_ni_drum_byte(color_val)
     return 72 + (best - 1) * 3 + 1
 end
 
+-- "return { letter, scale_name }" (scale.lua/scalenow.lua), decoded to a
+-- semitone root (0-11) and one of SCALE_PATTERNS, or nil on an unknown letter
+-- or scale name (helper/instruments.c tell_scale's own "no scale" case writes
+-- "", "").
+local function decode_scale_entry(told)
+    local letter, sign = string.match(told[1] or "", "^([A-G])([b#]?)$")
+    local pattern = SCALE_PATTERNS[told[2] or ""]
+    if letter == nil or pattern == nil then
+        return nil
+    end
+    local delta = (sign == "b") and -1 or ((sign == "#") and 1 or 0)
+    return { root = (SCALE_LETTERS[letter] + delta) % 12, pattern = pattern }
+end
+
 local function load_scale_spec(self)
+    -- Pad Perform is a popup (mpc-sdk api-reference.md's Popups list), open
+    -- over whatever mode was showing (docs/controls.md, "Key lights": "Pad
+    -- Perform opens on both screens: tilt the encoder to pick the root or
+    -- the scale, and turn it to change it. The keys follow at once."): while
+    -- it is open, scalenow.lua (helper/effects.c SCALE_NOW_FILE, written
+    -- live off the MPC's own screen) overrides the project's own scale.lua,
+    -- and is read fresh every call rather than cached, since the user can
+    -- keep changing it while the popup stays open.
+    local popup = read_value(safe_field(safe_field(self.mpc, "engineMode"), "CurrentPopup"), "")
+    if popup == "Pad Perform" then
+        local ok, told = sandboxed_dofile("/tmp/s61fx/scalenow.lua")
+        local live = (ok and type(told) == "table") and decode_scale_entry(told) or nil
+        if live ~= nil then
+            return live.root, live.pattern
+        end
+    end
     if not self.scale_loaded then
         self.scale_loaded = true
-        local ok, told = pcall(dofile, "/tmp/s61fx/scale.lua")
+        local ok, told = sandboxed_dofile("/tmp/s61fx/scale.lua")
         if ok and type(told) == "table" then
-            local letter, sign = string.match(told[1] or "", "^([A-G])([b#]?)$")
-            local pat = SCALE_PATTERNS[told[2] or ""]
-            if letter ~= nil and pat ~= nil then
-                local delta = (sign == "b") and -1 or ((sign == "#") and 1 or 0)
-                self.cached_scale = {
-                    root = (SCALE_LETTERS[letter] + delta) % 12,
-                    pattern = pat,
-                }
-            end
+            self.cached_scale = decode_scale_entry(told)
         end
     end
     if self.cached_scale ~= nil then
@@ -1817,129 +3549,28 @@ function mpc_adapter:build_key_lights_payload()
     return build_scale_key_lights(self)
 end
 
-local function resolve_song_steps(mpc_api)
-    local song = safe_field(mpc_api, "song")
-    local song_steps = safe_field(song, "steps")
-    if is_obj(song_steps) then
-        return song_steps
-    end
-    local seq = safe_field(mpc_api, "sequencer")
-    local seq_steps = safe_field(seq, "songSteps")
-    if is_obj(seq_steps) then
-        return seq_steps
-    end
-    return nil
-end
-
+-- mpc.song only exposes mutation functions (PushStep/InsertStep/DeleteStep/
+-- ModifySequence/ModifyRepeats/Clear/...): no getter for step data exists
+-- anywhere in the real API. The step display comes from a framebuffer scrape,
+-- not Lua, so this always fails closed instead of reading garbage.
 function mpc_adapter:build_song_payload()
-    local steps = resolve_song_steps(self.mpc)
-    if not is_obj(steps) then
-        return nil, "missing_song"
-    end
-    local zero_based = is_obj(safe_field(steps, 0))
-    local count_val, has_count = read_number_field(steps, { "Count", "count" }, 0)
-    local max_steps = mpc_adapter.SONG_STEPS_MAX
-    local limit = has_count and clamp_int(count_val, 0, max_steps) or max_steps
-    local records = {}
-    local step_count = 0
-
-    for idx = 0, limit - 1 do
-        local step = zero_based and safe_field(steps, idx) or safe_field(steps, idx + 1)
-        if not is_obj(step) then
-            break
-        end
-        local seq_idx = clamp_int(
-            read_number_field(
-                step,
-                { "SequenceIndex", "sequenceIndex", "sequence_index", "Sequence", "sequence" },
-                0
-            ),
-            0,
-            mpc_adapter.SONG_SEQUENCE_MAX
-        )
-        local repeat_cnt = clamp_int(
-            read_number_field(
-                step,
-                { "RepeatCount", "repeatCount", "repeat_count", "Repeats", "repeats" },
-                1
-            ),
-            mpc_adapter.SONG_REPEAT_MIN,
-            mpc_adapter.SONG_REPEAT_MAX
-        )
-        step_count = step_count + 1
-        records[step_count] = string_char(seq_idx, repeat_cnt)
-    end
-    return string_char(step_count) .. table.concat(records), nil
+    return nil, "missing_song"
 end
 
+-- mpc.sound does not exist in the real API; the real "Sound" Q-Link screen
+-- data is mpc.controlSurface.qlinks[], already read by build_qlink_payload.
+-- Sound-knob state is a distinct concept this adapter cannot source at all,
+-- so this fails closed instead of reading a field that is not there.
 function mpc_adapter:build_sound_knob_payload(knob_index)
     if type(knob_index) ~= "number" or knob_index < 0
         or knob_index > mpc_adapter.SOUND_KNOB_INDEX_MAX
     then
         return nil, "bad_sound_knob_index"
     end
-    local idx = math.floor(knob_index)
-    local sound = safe_field(self.mpc, "sound")
-    local knobs = safe_field(sound, "knobs")
-    if not is_obj(knobs) then
-        return nil, "missing_sound_knobs"
-    end
-    local knob = safe_field(knobs, idx)
-    if not is_obj(knob) then
-        return nil, "missing_sound_knob"
-    end
-
-    local max_len = mpc_adapter.SOUND_KNOB_PSTRING_MAX
-    local name, has_name = read_string_field(knob, { "Name", "name", "TargetName" }, max_len)
-    local val_text, has_val_text = read_string_field(
-        knob, { "ValueText", "valueText", "value_text", "DisplayValue" }, max_len
-    )
-    local bar_raw, has_bar = read_number_field(
-        knob, { "BarPermille", "barPermille", "bar_permille" }, 0
-    )
-    if not has_bar then
-        local norm_val, has_norm = read_number_field(knob, { "Value", "value" }, 0)
-        if has_norm then
-            if math.type(norm_val) == "float" and norm_val >= 0.0 and norm_val <= 1.0 then
-                bar_raw = math.floor(norm_val * 1000 + 0.5)
-            else
-                bar_raw = math.floor(norm_val + 0.5)
-            end
-            has_bar = true
-        end
-    end
-    if not (has_name or has_val_text or has_bar) then
-        return nil, "missing_sound_knob_state"
-    end
-
-    local bar_permille = clamp_int(bar_raw, 0, mpc_adapter.SOUND_KNOB_BAR_MAX)
-    local used = read_bool_field(
-        knob, { "Used", "used" }, (#name > 0 or has_bar or has_val_text)
-    )
-    local bipolar = read_bool_field(knob, { "Bipolar", "bipolar" }, false)
-    local flags = 0
-    if used then
-        flags = flags | mpc_adapter.KNOB_FLAG_USED
-    end
-    if bipolar then
-        flags = flags | mpc_adapter.KNOB_FLAG_BIPOLAR
-    end
-
-    local payload = string_char(idx, flags)
-        .. encode_u16_le(bar_permille)
-        .. string_char(#name)
-        .. name
-        .. string_char(#val_text)
-        .. val_text
-    return payload, nil
+    return nil, "missing_sound_knobs"
 end
 
 local function poll_sound_knob_deltas(self)
-    local sound = safe_field(self.mpc, "sound")
-    local knobs = safe_field(sound, "knobs")
-    if not is_obj(knobs) then
-        return 0
-    end
     local sent_count = 0
     for knob_index = 0, mpc_adapter.SOUND_KNOB_INDEX_MAX do
         local payload = self:build_sound_knob_payload(knob_index)
@@ -1951,6 +3582,106 @@ local function poll_sound_knob_deltas(self)
         end
     end
     return sent_count
+end
+
+function mpc_adapter:build_engine_mode_payload()
+    local engine_mode = safe_field(self.mpc, "engineMode")
+    if not is_obj(engine_mode) then
+        return nil, "missing_engine_mode"
+    end
+    local max_len = layouts.STATE_ENGINE_MODE.pstring_bytes_max
+    local mode_name, has_mode = read_string_field(engine_mode, { "CurrentMode" }, max_len)
+    local popup_name, has_popup = read_string_field(engine_mode, { "CurrentPopup" }, max_len)
+    if not (has_mode and has_popup) then
+        return nil, "missing_engine_mode"
+    end
+    return string_char(#mode_name) .. mode_name .. string_char(#popup_name) .. popup_name, nil
+end
+
+-- mpc.ui.popups.GetButtons() only makes sense while a popup is actually open.
+function mpc_adapter:build_popup_buttons_payload()
+    local engine_mode = safe_field(self.mpc, "engineMode")
+    local popup_name = read_value(safe_field(engine_mode, "CurrentPopup"), "No Popup")
+    if popup_name == "No Popup" or popup_name == "" then
+        return nil, "no_popup_active"
+    end
+    local ui = safe_field(self.mpc, "ui")
+    local popups = safe_field(ui, "popups")
+    local get_buttons = safe_field(popups, "GetButtons")
+    if not is_callable(get_buttons) then
+        return nil, "missing_popups"
+    end
+    local ok, buttons = pcall(get_buttons)
+    if not ok or type(buttons) ~= "table" then
+        return nil, "missing_popup_buttons"
+    end
+
+    local max_count = layouts.STATE_POPUP_BUTTONS.pstring_count_max
+    local max_len = layouts.STATE_POPUP_BUTTONS.pstring_bytes_max
+    local count = math.min(#buttons, max_count)
+    local names = {}
+    local parts = { string_char(count) }
+    local part_count = 1
+    for index = 1, count do
+        local name = buttons[index]
+        if type(name) ~= "string" then
+            name = ""
+        elseif #name > max_len then
+            name = string.sub(name, 1, max_len)
+        end
+        names[index] = name
+        part_count = part_count + 1
+        parts[part_count] = string_char(#name) .. name
+    end
+    -- Remembered so CMD_POPUP_BUTTON can resolve its index against the exact
+    -- list last presented, even on a poll tick that suppressed the resend.
+    self.last_popup_button_names = names
+    return table.concat(parts, "", 1, part_count), nil
+end
+
+local function dispatch_popup_button(self, payload_bytes)
+    if #payload_bytes < layouts.CMD_POPUP_BUTTON.header_bytes then
+        return false
+    end
+    local button_index = string_byte(payload_bytes, 1)
+    local names = self.last_popup_button_names
+    if type(names) ~= "table" then
+        return false
+    end
+    local name = names[button_index + 1]
+    if type(name) ~= "string" or #name == 0 then
+        return false
+    end
+    local ui = safe_field(self.mpc, "ui")
+    local popups = safe_field(ui, "popups")
+    local push_fn = safe_field(popups, "PushButton")
+    if not is_callable(push_fn) then
+        return false
+    end
+    pcall(push_fn, name)
+    return true
+end
+
+local function dispatch_swallow_keys(self, payload_bytes)
+    if #payload_bytes < layouts.CMD_SWALLOW_KEYS.header_bytes then
+        return false
+    end
+    local on = string_byte(payload_bytes, 1) ~= 0
+    local key_swallow = self.key_swallow
+    if not is_obj(key_swallow) then
+        return false
+    end
+    if not on then
+        self.swallow_pending = false
+        local swallow_fn = safe_field(key_swallow, "SwallowKeys")
+        if is_callable(swallow_fn) then
+            pcall(swallow_fn, false)
+        end
+        return self:send_swallow_state(false)
+    end
+    self.swallow_pending = true
+    self:apply_pending_swallow()
+    return true
 end
 
 local function poll_clip_deltas(self)
@@ -2018,6 +3749,14 @@ function mpc_adapter:poll_state_deltas()
         self, protocol.MSG_STATE_KEY_LIGHTS, self:build_key_lights_payload(),
         "last_key_lights_payload"
     )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_ENGINE_MODE, self:build_engine_mode_payload(),
+        "last_engine_mode_payload"
+    )
+    sent_count = sent_count + poll_single_delta(
+        self, protocol.MSG_STATE_POPUP_BUTTONS, self:build_popup_buttons_payload(),
+        "last_popup_buttons_payload"
+    )
     return sent_count
 end
 
@@ -2033,21 +3772,31 @@ function mpc_adapter:handle_message(msg_type, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_LAUNCH_CLIP then
         return dispatch_launch_clip(self.mpc, self.clip_aperture, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_TRACK_PARAM then
-        return dispatch_track_param(self.mpc, payload_bytes)
+        return dispatch_track_param(self, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_ROTATE_QLINK then
         return dispatch_rotate_qlink(self.mpc, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_SELECT_TRACK then
-        return dispatch_select_track(self.mpc, payload_bytes)
+        return dispatch_select_track(self, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_STRIP_ACTION then
         return dispatch_strip_action(self, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_WINDOW_ACTION then
-        return dispatch_window_action(self.mpc, payload_bytes)
+        return dispatch_window_action(self, payload_bytes)
     elseif msg_type == protocol.MSG_CMD_EFFECTS_RPC then
         return dispatch_effects_rpc(self, payload_bytes)
     elseif msg_type == protocol.MSG_SETUP_OPTION_SET then
         return dispatch_setup_option_set(self.options, payload_bytes)
     elseif msg_type == protocol.MSG_SETUP_OPTIONS_SYNC then
         return dispatch_setup_options_sync(self.options, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_NAV_DIAL then
+        return dispatch_nav_dial(self.mpc, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_NAV_BUTTON then
+        return dispatch_nav_button(self.mpc, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_POPUP_BUTTON then
+        return dispatch_popup_button(self, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_SWALLOW_KEYS then
+        return dispatch_swallow_keys(self, payload_bytes)
+    elseif msg_type == protocol.MSG_CMD_CLIP_TOOL then
+        return dispatch_clip_tool(self, payload_bytes)
     end
     return false
 end
@@ -2174,7 +3923,7 @@ local function create_on_load_handler(globals, state)
         register_cc_mappings(globals)
         local sender = transport_midi.mpc_sysex_sender(midi_out, mpc_adapter.HELPER_PORT_INDEX)
         local tr = transport_midi.new(sender)
-        local adapter = mpc_adapter.new(tr, mpc_api, aperture)
+        local adapter = mpc_adapter.new(tr, mpc_api, aperture, globals.kompleteKontrolS61)
         adapter.defer_project_rpc = true
         local ok_seen, err_seen = tr:on_message(function()
             state.helper_seen = true
@@ -2241,6 +3990,9 @@ local function create_handle_timer(state)
         local tick = state.tick_count
         state.tick_count = tick + 1
         local has_job = state.adapter.pending_project_job ~= nil
+            or state.adapter.swallow_pending == true
+            or state.adapter.sequence_tool_job ~= nil
+            or state.adapter.sequence_action_job ~= nil
         if not has_job and not state.helper_seen
             and (tick % mpc_adapter.IDLE_POLL_DIVISOR) ~= 0
         then
@@ -2248,6 +4000,9 @@ local function create_handle_timer(state)
         end
         state.in_timer = true
         pcall(state.adapter.run_pending_jobs, state.adapter)
+        pcall(state.adapter.poll_effects_files, state.adapter)
+        pcall(state.adapter.poll_sequences_file, state.adapter)
+        pcall(state.adapter.poll_notes_files, state.adapter)
         local ok, sent = pcall(state.adapter.poll_state_deltas, state.adapter)
         state.in_timer = false
         return ok and sent or 0
@@ -2292,6 +4047,14 @@ function mpc_adapter.attach_mpc_hooks(globals, version_str)
                 local hide_fn = safe_field(aperture, "Hide")
                 if is_callable(hide_fn) then
                     pcall(hide_fn)
+                end
+            end
+            -- Never leave keys swallowed behind a helper that is going away.
+            local key_swallow = globals.kompleteKontrolS61
+            if is_obj(key_swallow) then
+                local swallow_fn = safe_field(key_swallow, "SwallowKeys")
+                if is_callable(swallow_fn) then
+                    pcall(swallow_fn, false)
                 end
             end
             state.adapter = nil

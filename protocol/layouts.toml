@@ -64,6 +64,26 @@ SEND_1 = 0x06
 SEND_2 = 0x07
 SEND_3 = 0x08
 SEND_4 = 0x09
+RECORD_ARM = 0x0A
+
+[enums.track_bank_kind]
+NORMAL = 0x00
+RETURN = 0x01
+OUTPUT = 0x02
+SUBMIX = 0x03
+
+[enums.clip_tool_op]
+DUPLICATE_CLIP = 0x01
+DUPLICATE_ROW = 0x02
+RENAME_CLIP = 0x03
+RENAME_ROW = 0x04
+LOOP_LENGTH = 0x05
+CLIP_SETTINGS = 0x06
+DELETE_CLIP = 0x07
+DELETE_ROW = 0x08
+NEW_ROW_FROM_PLAYING = 0x09
+ROW_INTO_ARRANGEMENT = 0x0A
+ROW_COLOR = 0x0B
 
 [enums.fx_flag]
 USED = 0x01
@@ -81,11 +101,24 @@ PUNCH = 0x02
 USED = 0x01
 ACTIVE = 0x02
 
+[enums.track_monitor_mode]
+OFF = 0x00
+IN = 0x01
+AUTO = 0x02
+MERGE = 0x03
+
 [enums.strip_mode]
 OFF = 0x00
 ROLL = 0x01
 FADER = 0x02
 SCRUB = 0x03
+
+[enums.nav_button]
+DIAL_ENTER = 0x01
+CURSOR_LEFT = 0x02
+CURSOR_RIGHT = 0x03
+CURSOR_UP = 0x04
+CURSOR_DOWN = 0x05
 
 [messages.HELLO]
 id = 0x10
@@ -138,6 +171,11 @@ tail = { kind = "records", count_field = "track_count", max = 8, fields = [
   { name = "flags", type = "u8" },
   { name = "volume", type = "u8" },
   { name = "pan", type = "u8" },
+  { name = "monitor", type = "u8" },
+  { name = "send_1", type = "u8" },
+  { name = "send_2", type = "u8" },
+  { name = "send_3", type = "u8" },
+  { name = "send_4", type = "u8" },
 ] }
 
 [messages.STATE_QLINK]
@@ -358,5 +396,88 @@ fields = [
   { name = "color_r", type = "u8" },
   { name = "color_g", type = "u8" },
   { name = "color_b", type = "u8" },
+  { name = "bank_kind", type = "u8" },
+  { name = "bank_index", type = "u8" },
+  { name = "total_track_count", type = "u8" },
 ]
 tail = { kind = "pstrings", count = 2, max = 32 }
+
+# 0x2F..0x35: encoder/cursor forwarding for MPC mode, popup button mirroring,
+# CurrentMode/CurrentPopup sync, and the SwallowKeys handshake.
+
+[messages.CMD_NAV_DIAL]
+id = 0x2F
+direction = "helper_to_mpc"
+fields = [
+  { name = "delta", type = "i8" },
+]
+
+[messages.CMD_NAV_BUTTON]
+id = 0x30
+direction = "helper_to_mpc"
+fields = [
+  { name = "nav_button_id", type = "u8" },
+  { name = "pressed", type = "u8" },
+]
+
+# Strings are mpc.ui.popups.GetButtons(), in order. CMD_POPUP_BUTTON.button_index
+# indexes into the most recent STATE_POPUP_BUTTONS list.
+[messages.STATE_POPUP_BUTTONS]
+id = 0x31
+direction = "mpc_to_helper"
+fields = [
+  { name = "button_count", type = "u8" },
+]
+tail = { kind = "pstrings", count_field = "button_count", max = 47, count_max = 8 }
+
+[messages.CMD_POPUP_BUTTON]
+id = 0x32
+direction = "helper_to_mpc"
+fields = [
+  { name = "button_index", type = "u8" },
+]
+
+# Strings, in order: mpc.engineMode.CurrentMode.value, mpc.engineMode.CurrentPopup.value.
+[messages.STATE_ENGINE_MODE]
+id = 0x33
+direction = "mpc_to_helper"
+tail = { kind = "pstrings", count = 2, max = 47 }
+
+[messages.CMD_SWALLOW_KEYS]
+id = 0x34
+direction = "helper_to_mpc"
+fields = [
+  { name = "on", type = "u8" },
+]
+
+[messages.STATE_SWALLOW_KEYS]
+id = 0x35
+direction = "mpc_to_helper"
+fields = [
+  { name = "active", type = "u8" },
+]
+
+# op is a clip_tool_op value. track_index/row_index address the clip; arg_a is
+# the op's numeric argument (Loop length ticks, Row color index); arg_b is
+# reserved (send 0). The tail text is the new name for RENAME_CLIP/RENAME_ROW
+# and empty for every other op.
+[messages.CMD_CLIP_TOOL]
+id = 0x36
+direction = "helper_to_mpc"
+fields = [
+  { name = "op", type = "u8" },
+  { name = "track_index", type = "u8" },
+  { name = "row_index", type = "u8" },
+  { name = "arg_a", type = "u8" },
+  { name = "arg_b", type = "u8" },
+  { name = "name_len", type = "u8" },
+]
+tail = { kind = "text", length_field = "name_len", max = 32 }
+
+[messages.STATE_TIME_SIGNATURE]
+id = 0x37
+direction = "mpc_to_helper"
+fields = [
+  { name = "beats_per_bar", type = "u8" },
+  { name = "ticks_per_beat", type = "u16le" },
+]

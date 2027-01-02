@@ -12,7 +12,9 @@
 #define SEQUENCE_ROWS 8                      /* that the list on either screen shows */
 #define SEQUENCE_PADS 16
 
-enum { SEQ_NOTHING, SEQ_NEXT, SEQ_SONG, SEQ_KEYBOARD }; /* what the MPC shows */
+// What the MPC shows. Its Main page has channel strips that are narrow or wide; no Lua consumer
+// yet distinguishes SEQ_MAIN from SEQ_MAIN_WIDE.
+enum { SEQ_NOTHING, SEQ_NEXT, SEQ_SONG, SEQ_KEYBOARD, SEQ_MAIN, SEQ_MAIN_WIDE };
 
 struct sequence_view {
     int screen;                              /* one of these */

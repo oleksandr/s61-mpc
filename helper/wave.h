@@ -30,9 +30,13 @@ int wave_page(struct picture *p);
 int wave_switches(struct picture *p);
 
 // The page with a pad's insert effects: PAD_PAGE + 1, 2, 4 and 8 for the slots that are on +
-// PAD_ALL if they are on as a whole. Or the MPC's Load window over it: PAD_WINDOW, + 1 if the
-// name in it is that of the S61's file. 0 = neither.
-enum { PAD_ALL = 16, PAD_WINDOW = 32, PAD_PAGE = 64 };
+// PAD_ALL if they are on as a whole. The Pad Mixer's window with those of a keygroup is the
+// same. Or the MPC's Load window over either: PAD_WINDOW, + 1 if the name in it is that of the
+// S61's file. Or the Effects tab of the Pad Mixer: PAD_MIXER + the column, 0-7, of the keygroup
+// that is chosen. Or PAD_EDIT: another page of Track Edit. 0 = none of them. + PAD_EVERY on a
+// page of Track Edit with All in its Keygroup field.
+// PAD_MIXER, PAD_EDIT and PAD_EVERY are new: inserts.lua does not yet act on them.
+enum { PAD_ALL = 16, PAD_WINDOW = 32, PAD_PAGE = 64, PAD_MIXER = 128, PAD_EDIT = 256, PAD_EVERY = 512 };
 int wave_pad_effects(struct picture *p);
 
 // Copy its waveform to rows: WAVE_MPC_H rows of WAVE_MPC_W pixels.

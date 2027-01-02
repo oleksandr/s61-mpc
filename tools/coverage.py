@@ -27,6 +27,11 @@ HELPER_DIR: Final[Path] = REPO_ROOT / "helper"
 COV_TIMEOUT_SECONDS: Final[int] = 90
 DEFAULT_MIN_LINE_PCT: Final[float] = 80.0
 
+# Apple's own `gcc`/`gcov` are clang/llvm-cov aliases with a different, incompatible gcov
+# dialect (no --json-format). Real GNU gcc+gcov, from `brew install gcc` on macOS, installs
+# under a versioned name to avoid clobbering Apple's, so try those first.
+GCC_CANDIDATE_VERSIONS: Final[tuple[str, ...]] = ("-16", "-15", "-14", "-13", "-12", "-11", "")
+
 CORE_SOURCES: Final[tuple[str, ...]] = (
     "helper/protocol.c",
     "helper/transport_mem.c",
@@ -82,6 +87,7 @@ def _compile_and_run_suite(
     cc: str,
     work_dir: Path,
     screens_obj: Path,
+    extra_isystem_flags: Sequence[str],
 ) -> None:
     suite_dir = work_dir / spec.name
     suite_dir.mkdir(parents=True, exist_ok=True)
@@ -100,6 +106,7 @@ def _compile_and_run_suite(
         "-Wshadow",
         "-I",
         str(HELPER_DIR),
+        *extra_isystem_flags,
         *spec.extra_cflags,
         *sources,
     ]
@@ -161,11 +168,34 @@ def _collect_gcov_for_suite(
                     branch_hits[rel][key] = branch_hits[rel].get(key, False) or taken
 
 
+def _gcov_supports_json_format(gcov_bin: str) -> bool:
+    """Whether this gcov is real GNU gcov, not Apple/LLVM's incompatible --help surface."""
+    res = _run([gcov_bin, "--help"], cwd=REPO_ROOT)
+    return "json-format" in res.stdout.lower()
+
+
+def _resolve_gnu_gcc_and_gcov() -> tuple[str, str]:
+    """Find a matched (gcc, gcov) pair that supports GNU gcov's --json-format."""
+    for suffix in GCC_CANDIDATE_VERSIONS:
+        cc = shutil.which(f"gcc{suffix}")
+        gcov_bin = shutil.which(f"gcov{suffix}")
+        if cc is not None and gcov_bin is not None and _gcov_supports_json_format(gcov_bin):
+            return cc, gcov_bin
+    raise RuntimeError(
+        "no GNU gcc/gcov pair found on PATH (tried gcc, gcc-11..gcc-16). "
+        "On macOS, Apple's own gcc/gcov are clang aliases that don't support "
+        "--json-format: run `brew install gcc` for a real GNU toolchain."
+    )
+
+
 def measure_coverage() -> list[FileCoverage]:
-    cc = shutil.which("gcc")
-    gcov_bin = shutil.which("gcov")
-    if cc is None or gcov_bin is None:
-        raise RuntimeError("gcc and gcov are required on PATH")
+    cc, gcov_bin = _resolve_gnu_gcc_and_gcov()
+    zig_argv = build._resolve_zig_argv(None)
+    extra_isystem_dirs = [
+        build._vendored_alsa_include_dir(),
+        *build._linux_uapi_include_dirs(zig_argv),
+    ]
+    isystem_flags = [flag for d in extra_isystem_dirs for flag in ("-isystem", str(d))]
 
     line_hits: dict[str, dict[int, int]] = {src: {} for src in CORE_SOURCES}
     branch_hits: dict[str, dict[tuple[int, int], bool]] = {src: {} for src in CORE_SOURCES}
@@ -192,7 +222,13 @@ def measure_coverage() -> list[FileCoverage]:
             raise RuntimeError(f"compile screens.c failed:\n{scr_res.stderr}")
 
         for spec in build.TIGER_C_TEST_SPECS:
-            _compile_and_run_suite(spec=spec, cc=cc, work_dir=work_dir, screens_obj=screens_obj)
+            _compile_and_run_suite(
+                spec=spec,
+                cc=cc,
+                work_dir=work_dir,
+                screens_obj=screens_obj,
+                extra_isystem_flags=isystem_flags,
+            )
             _collect_gcov_for_suite(
                 gcov_bin=gcov_bin,
                 suite_dir=work_dir / spec.name,

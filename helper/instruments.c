@@ -30,6 +30,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+
+#if defined(__APPLE__)
+#define st_mtim st_mtimespec  // Darwin's struct stat names the nanosecond mtime field differently.
+#endif
 #include <unistd.h>
 
 #define PATH_FILE EFFECTS_FOLDER "/path.lua"         /* must match the script */
@@ -366,7 +370,7 @@ static void record_project(const char *path, int drive, time_t mtime) {
     s61_assert(drive >= 0);
     s61_assert(drive < drives.count);
     const char *pack = after(path, "/Expansions/");
-    const char *inside = pack ? strchr(pack + 1, '/') : path;
+    const char *inside = pack ? strchr(pack + 1, '/') : NULL;
     int kind = after(inside, "/Templates/") ? 1 : after(inside, "/Demos/") ? 0 : -1;
     if (kind >= 0) {
         if (newest.starters[kind] == STARTERS) return;

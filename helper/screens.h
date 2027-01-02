@@ -118,8 +118,9 @@ enum {
     S_FX_ALL = 347,                          /* 0 = all effects of the track are switched off */
     S_FX_GROUP = 348,                        /* a list (fxlist, plugins, keygroups, kits): 0-7 =
                                                 the tab shown */
-    S_FX_LIST_SLOT = 349,                    /* 1-4 = the slot it is for, "3 A11" = of a pad.
-                                                Instruments, keygroups, kits: what is listed */
+    S_FX_LIST_SLOT = 349,                    /* 1-4 = the slot it is for, "3 A11" = of a pad,
+                                                "3 KG 9" = of a keygroup. Instruments, keygroups,
+                                                kits: what is listed */
     S_FX_LIST = 350,                         /* 7 * a line on the left screen, with a leading /
                                                 for a folder */
     S_FX_ROW = 357,                          /* 0-6 = the one marked */

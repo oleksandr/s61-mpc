@@ -78,6 +78,43 @@ static void test_effects_slots_and_bounds(void)
     s61_assert(strcmp(g_capture.slots[S_FX_ALL], "0") == 0);
 }
 
+/* docs/controls.md, "Effects": knobs 1/3/5/7 show each slot's preset, knobs 2/4/6/8 its
+ * on/off state. Only the bypass knobs are wired to FX_BYPASS; see app_pages_sound_fx_knob_turn's
+ * comment for why preset knobs stay a no-op. */
+static void test_fx_knob_turn_bypass_and_no_op(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+    s61_assert(
+        app_pages_sound_set_fx_slot(&state, 0u, "AIR Reverb", true, 0u, 0u) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_fx_slot(&state, 3u, "Delay", false, 0u, 0u) == APP_SOUND_OK);
+
+    uint8_t op = 0xFFu;
+    uint8_t arg_a = 0xFFu;
+    uint8_t arg_b = 0xFFu;
+
+    /* Zero delta and out-of-range knobs are no-ops. */
+    s61_assert(!app_pages_sound_fx_knob_turn(&state, 1u, 0, &op, &arg_a, &arg_b));
+    s61_assert(!app_pages_sound_fx_knob_turn(&state, APP_SOUND_KNOB_COUNT, 1, &op, &arg_a, &arg_b));
+
+    /* Knob 1 (index 0, slot 0's preset) is a no-op: nothing picks a different preset yet. */
+    s61_assert(!app_pages_sound_fx_knob_turn(&state, 0u, 1, &op, &arg_a, &arg_b));
+
+    /* Knob 2 (index 1, slot 0's bypass) flips an enabled slot off. */
+    s61_assert(app_pages_sound_fx_knob_turn(&state, 1u, 1, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_FX_BYPASS);
+    s61_assert(arg_a == 0u);
+    s61_assert(arg_b == 0u);
+
+    /* Knob 8 (index 7, slot 3's bypass) flips a disabled slot on; direction of delta does
+     * not matter, only that the knob moved. */
+    s61_assert(app_pages_sound_fx_knob_turn(&state, 7u, -1, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_FX_BYPASS);
+    s61_assert(arg_a == 3u);
+    s61_assert(arg_b == 1u);
+}
+
 static void test_browser_list_empty_and_scrolling(void)
 {
     app_pages_sound_t state;
@@ -273,27 +310,31 @@ static void test_projects_catalog_scrolling_stays_on_screen(void)
         (const char (*)[APP_SOUND_TEXT_BYTES_MAX])catalog,
         20u);
 
+    /* 20 catalog rows plus the trailing "Look on the drives" row: 21 reachable positions. */
     for (uint8_t step = 0u; step < 25u; step++) {
         s61_assert(state.list.left_cursor_row < APP_PROJECT_VISIBLE_ROWS);
         test_capture_reset(&g_capture);
         app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
-        uint8_t expected_idx = (step < 20u) ? step : 19u;
-        s61_assert(strcmp(g_capture.slots[S_POPUP], catalog[expected_idx]) == 0);
+        if (step < 20u) {
+            s61_assert(strcmp(g_capture.slots[S_POPUP], catalog[step]) == 0);
+        } else {
+            s61_assert(strcmp(g_capture.slots[S_POPUP], "Look on the drives") == 0);
+        }
         s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
     }
-    s61_assert(state.list.scroll_offset == (uint16_t)(20u - APP_PROJECT_VISIBLE_ROWS));
+    s61_assert(state.list.scroll_offset == (uint16_t)(21u - APP_PROJECT_VISIBLE_ROWS));
     s61_assert(state.list.left_cursor_row == (uint8_t)(APP_PROJECT_VISIBLE_ROWS - 1u));
 
+    /* Pushing "Look on the drives" enters Browse locally: no RPC, folder 0 requested. */
     uint8_t op = 0u, arg_a = 0u, arg_b = 0u;
-    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
-    s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
-    s61_assert(arg_a == 19u);
+    s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_BROWSE);
+    s61_assert(state.browse_folder_number == 0u);
+    s61_assert(state.browse_depth == 0u);
 
-    /* Scroll all the way back to top. */
-    for (uint8_t step = 0u; step < 25u; step++) {
-        s61_assert(app_pages_sound_encoder_turn(&state, -1) == APP_SOUND_OK);
-        s61_assert(state.list.left_cursor_row < APP_PROJECT_VISIBLE_ROWS);
-    }
+    /* Tilt left (project_back) leaves Browse for MAIN, back at the top of the list. */
+    s61_assert(app_pages_sound_project_back(&state));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_MAIN);
     s61_assert(state.list.scroll_offset == 0u);
     s61_assert(state.list.left_cursor_row == 0u);
 }
@@ -394,6 +435,81 @@ static void test_project_subviews_and_back_navigation(void)
     s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
     s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
     s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
+}
+
+// docs/controls.md, "Projects": "Look on the drives" at the end of the power-on list, and the
+// dual R/L/P/C navigation of the folder it opens into.
+static void test_browse_drives_navigation(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+    app_pages_sound_open_projects(&state);
+
+    /* MAIN, catalog of 1 ("Empty project"): "Look on the drives" is row 1. */
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "Empty project") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 1u], "Look on the drives") == 0);
+
+    /* Push it: enters Browse locally (no RPC), requesting folder 0 (the drives). */
+    uint8_t op = 0u, arg_a = 0u, arg_b = 0u;
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_BROWSE);
+    s61_assert(state.browse_folder_number == 0u);
+    s61_assert(state.browse_depth == 0u);
+    s61_assert(state.browse_entry_count == 0u);
+
+    /* A FOLDER_THERE answer for folder 0: one sub-folder, one project file. */
+    char names[2][APP_SOUND_TEXT_BYTES_MAX];
+    (void)snprintf(names[0], APP_SOUND_TEXT_BYTES_MAX, "Samples");
+    (void)snprintf(names[1], APP_SOUND_TEXT_BYTES_MAX, "My Song");
+    bool is_folder[2] = {true, false};
+    uint8_t folder_numbers[2] = {7u, 0u};
+    app_pages_sound_set_browse_entries(&state, names, is_folder, folder_numbers, 2u);
+    s61_assert(state.browse_entry_count == 2u);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_TITLE], "Drives") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "Samples") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 1u], "My Song") == 0);
+
+    /* Descend (push on the folder row): no RPC, folder number becomes 7, entries go stale. */
+    s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_BROWSE);
+    s61_assert(state.browse_depth == 1u);
+    s61_assert(state.browse_stack[0] == 0u);
+    s61_assert(state.browse_folder_number == 7u);
+    s61_assert(state.browse_entry_count == 0u);
+
+    /* A FOLDER_THERE answer for folder 7: one project file. Pick (push) resolves to
+     * OPEN_PROJECT, arg_a past the real projects.lua rows (project_catalog_count + row). */
+    char sub_names[1][APP_SOUND_TEXT_BYTES_MAX];
+    (void)snprintf(sub_names[0], APP_SOUND_TEXT_BYTES_MAX, "Sub Song");
+    bool sub_is_folder[1] = {false};
+    uint8_t sub_folder_numbers[1] = {0u};
+    app_pages_sound_set_browse_entries(&state, sub_names, sub_is_folder, sub_folder_numbers, 1u);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
+    s61_assert(arg_a == (uint8_t)(state.project_catalog_count + 0u));
+
+    /* Ascend (tilt left / project_back) once returns to folder 0, again exits to MAIN. */
+    s61_assert(app_pages_sound_project_back(&state));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_BROWSE);
+    s61_assert(state.browse_depth == 0u);
+    s61_assert(state.browse_folder_number == 0u);
+    s61_assert(app_pages_sound_project_back(&state));
+    s61_assert(state.project_view == APP_PROJECT_VIEW_MAIN);
+
+    /* A PROJECT_LARGE answer (helper/instruments.c check_project) surfaces MEMORY_WARN,
+     * remembering the OPEN_PROJECT arg_a to use if the user picks "Open it anyway". */
+    app_pages_sound_open_memory_warn(&state, 9u);
+    s61_assert(state.project_view == APP_PROJECT_VIEW_MEMORY_WARN);
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_OPEN_PROJECT);
+    s61_assert(arg_a == 9u);
 }
 
 static void test_settings_page_tabs_and_knobs(void)
@@ -509,6 +625,55 @@ static void test_matrix_page_rows_fields_and_back(void)
     s61_assert(!app_pages_sound_matrix_back(&state));
 }
 
+static void test_matrix_page_choosing_source(void)
+{
+    app_pages_sound_t state;
+    app_pages_sound_init(&state);
+    s61_assert(app_pages_sound_set_page(&state, APP_SOUND_PAGE_MATRIX) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_matrix_row(&state, 0u, 1u, "+40%", "LFO 1", "Filter Cut")
+        == APP_SOUND_OK);
+
+    /* Push on the point enters its fields; push again on field 0 asks to open its chooser. */
+    uint8_t op = 0u, arg_a = 0u, arg_b = 0u;
+    s61_assert(!app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_SELECT_ITEM && arg_a == 0u && arg_b == 0u);
+    s61_assert(!state.matrix.choosing);
+
+    /* The caller opens the chooser, lists sources, and marks the one already in use. */
+    s61_assert(app_pages_sound_set_matrix_choosing(&state, true) == APP_SOUND_OK);
+    s61_assert(state.matrix.in_fields && state.matrix.choosing);
+    s61_assert(
+        app_pages_sound_set_matrix_choice_row(&state, APP_MATRIX_VISIBLE_ROWS, "X")
+        == APP_SOUND_ERR_RANGE);
+    s61_assert(app_pages_sound_set_matrix_choice_row(&state, 0u, "LFO 1") == APP_SOUND_OK);
+    s61_assert(app_pages_sound_set_matrix_choice_row(&state, 1u, "LFO 2") == APP_SOUND_OK);
+    s61_assert(app_pages_sound_set_matrix_choice_row(&state, 2u, "Velocity") == APP_SOUND_OK);
+    s61_assert(app_pages_sound_set_matrix_active_row(&state, 0u) == APP_SOUND_OK);
+    s61_assert(
+        app_pages_sound_set_matrix_active_row(&state, APP_MATRIX_VISIBLE_ROWS)
+        == APP_SOUND_ERR_RANGE);
+
+    /* Turn moves the chooser's rows, not the point's fields, while it is open. */
+    s61_assert(app_pages_sound_encoder_turn(&state, 1) == APP_SOUND_OK);
+    s61_assert(state.matrix.cursor_row == 1u);
+    s61_assert(state.matrix.field_index == 0u);
+
+    test_capture_reset(&g_capture);
+    app_pages_sound_render_slots(&state, test_slot_sink, &g_capture);
+    s61_assert(strcmp(g_capture.slots[S_SHAPE], "choose 0 0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 0u], "LFO 1") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE + 1u], "LFO 2") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE_NOW], "0") == 0);
+    s61_assert(strcmp(g_capture.slots[S_CHOICE_PICK], "1") == 0);
+
+    /* Push picks the marked source and closes the chooser back into the point's fields. */
+    s61_assert(app_pages_sound_encoder_push(&state, &op, &arg_a, &arg_b));
+    s61_assert(op == APP_SOUND_RPC_OP_SELECT_ITEM && arg_a == 1u && arg_b == 0u);
+    s61_assert(!state.matrix.choosing && state.matrix.in_fields);
+}
+
 static void test_letters_page_editing_and_bounds(void)
 {
     app_pages_sound_t state;
@@ -565,18 +730,27 @@ static void test_letters_page_editing_and_bounds(void)
     }
     s61_assert(state.letters.text_len == 16u);
     s61_assert(!app_pages_sound_letters_space(&state));
+
+    /* F1 CLEAR empties the text in one step; clearing an empty text does nothing. */
+    s61_assert(app_pages_sound_letters_clear(&state));
+    s61_assert(state.letters.text_len == 0u);
+    s61_assert(strcmp(state.letters.text, "") == 0);
+    s61_assert(!app_pages_sound_letters_clear(&state));
 }
 
 int main(void)
 {
     test_effects_slots_and_bounds();
+    test_fx_knob_turn_bypass_and_no_op();
     test_browser_list_empty_and_scrolling();
     test_sound_knobs_and_focus();
     test_projects_selector_and_encoder();
     test_projects_catalog_scrolling_stays_on_screen();
     test_project_subviews_and_back_navigation();
+    test_browse_drives_navigation();
     test_settings_page_tabs_and_knobs();
     test_matrix_page_rows_fields_and_back();
+    test_matrix_page_choosing_source();
     test_letters_page_editing_and_bounds();
     (void)printf("test_app_pages_sound: all tests passed\n");
     return 0;

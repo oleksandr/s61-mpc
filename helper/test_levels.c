@@ -3,11 +3,23 @@
 // own stands for the app. Run helper/test.sh.
 #define LEVELS_TEST
 #define EFFECTS_FOLDER "/tmp"
+// levels.c calls syscall(SYS_pidfd_open/SYS_pidfd_getfd/SYS_gettid) with no __linux__ guard
+// (unlike the same syscall(SYS_gettid) pattern in display.c). macOS's SDK marks syscall()
+// deprecated, which the TigerStyle harness's -Werror turns into a build failure on macOS only;
+// glibc raises no such warning. window.c, meters.c, and scale.c also each declare a local
+// `columns` or `root` that shadows a same-named static in one of the others once all five are
+// concatenated into this one translation unit (this white-box test's unity-build style).
+// Both are harmless naming/platform artifacts of that style, silenced here in the test file
+// rather than in the five production files, which are out of scope for this test registration.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#pragma GCC diagnostic ignored "-Wshadow"
 #include "levels.c"
 #include "meters.c"
 #include "window.c"
 #include "wave.c"
 #include "scale.c"
+#pragma GCC diagnostic pop
 
 #include <signal.h>
 #include <stdarg.h>
@@ -37,10 +49,10 @@ static volatile int copies_made, copy_missing, copy_rows, no_copies = 1;
 static uint32_t s61[COPY_ROWS][CANVAS_W];
 static volatile int plugin_page, pointer_x = -1, pointer_y;
 static int said = -1;
-void effects_say(int answer) { said = answer; }
+void effects_say(int value) { said = value; }
 static char scale_seen[40];
 static int scales_seen, pad_perform;
-void effects_scale_seen(const char *root, const char *name) { snprintf(scale_seen, sizeof scale_seen, "%s %s", root, name), scales_seen++; }
+void effects_scale_seen(const char *scale_root, const char *name) { snprintf(scale_seen, sizeof scale_seen, "%s %s", scale_root, name), scales_seen++; }
 int display_window_is(const char *name) { return pad_perform && strcmp(name, "Pad Perform") == 0; }
 int display_plugin(int pointer[2]) {
     pointer[0] = pointer_x, pointer[1] = pointer_y;
@@ -73,9 +85,9 @@ void display_wave(unsigned number, const struct wave *w) {
 }
 
 static char parts[8][LANE_CELLS / 4 + 1];
-void display_parts(const struct mixer_view *v, int track, const char *digits) {
+void display_parts(const struct mixer_view *v, int track, const char *text) {
     (void)v;
-    snprintf(parts[track], sizeof parts[track], "%s", digits);
+    snprintf(parts[track], sizeof parts[track], "%s", text);
 }
 
 static void expect(const char *name, int ok) {
@@ -386,21 +398,21 @@ static void check_scales(void) {
     for (size_t i = 0; i < sizeof scale_shapes / sizeof scale_shapes[0]; i++)
         for (char letter = 'A'; letter <= 'G'; letter++)
             for (int sign = 0; sign < 3; sign++) {
-                char root[3] = "", want[3] = {letter, "\0#b"[sign], 0};
+                char root_text[3] = "", want[3] = {letter, "\0#b"[sign], 0};
                 draw_scale(letter, "\0#b"[sign], scale_shapes[i].name, (int)i & 1);
                 memcpy(w.copy, page, sizeof page);
-                const char *name = scale_read(&w, root);
-                wrong += !name || strcmp(name, scale_shapes[i].name) != 0 || strcmp(root, want) != 0;
+                const char *name = scale_read(&w, root_text);
+                wrong += !name || strcmp(name, scale_shapes[i].name) != 0 || strcmp(root_text, want) != 0;
             }
     expect("each scale and root is told from the others", !wrong);
     memset(w.copy, 255, sizeof w.copy);
-    char root[3];
-    int white = scale_read(&w, root) == NULL;
+    char root_text[3];
+    int white = scale_read(&w, root_text) == NULL;
     memset(w.copy, 0, sizeof w.copy);
-    int black = scale_read(&w, root) == NULL;
+    int black = scale_read(&w, root_text) == NULL;
     draw_scale(0, 0, "Major", 0);
     memcpy(w.copy, page, sizeof page);
-    expect("no scale without a name and a root", white && black && !scale_read(&w, root));
+    expect("no scale without a name and a root", white && black && !scale_read(&w, root_text));
 }
 
 // Something like a line of text, and a box like the one around the field with the cursor.
@@ -738,8 +750,8 @@ static void test_pages(void) {
     draw_words(510, 760, 1, 0xFFFFFF), draw_words(600, 760, 7, 0xFFFFFF), draw_words(760, 760, 1, 0xFFFFFF);
     fill(880, 770, 170, 8, 0xFFFFFF);
     new_page(MPC_BROWSER);
-    const struct piece *first = piece_with(60, 770), *both = piece_with(640, 770), *wide = piece_with(960, 770);
-    expect("each caption is above its button", first && first->to_x < KEY_W && first->to_y == WINDOW_ROWS && wide && wide->to_x / KEY_W == 4 && shows(890, 774, 0xFFFFFF) && shows(1040, 774, 0xFFFFFF));
+    const struct piece *first = piece_with(60, 770), *both = piece_with(640, 770), *wide_piece = piece_with(960, 770);
+    expect("each caption is above its button", first && first->to_x < KEY_W && first->to_y == WINDOW_ROWS && wide_piece && wide_piece->to_x / KEY_W == 4 && shows(890, 774, 0xFFFFFF) && shows(1040, 774, 0xFFFFFF));
     expect("one for two buttons is above both", both && both == piece_with(515, 770) && both->to_x / KEY_W == 2 && both->to_w > KEY_W && inside_both());
     expect("a button without one shows nothing", !piece_with(320, 770) && !piece_with(1170, 770));
 
@@ -856,10 +868,10 @@ static void test_pages(void) {
             window_taken(&seen);
         }
         memcpy(bit_by_bit, seen.picture, sizeof bit_by_bit);
-        int view = seen.view[0];
+        int kept_view = seen.view[0];
         window_forget(&seen);
         look_at(0, NULL);
-        seen.view[0] = view;                             // a list may rest elsewhere
+        seen.view[0] = kept_view;                         // a list may rest elsewhere
         window_draw(&seen);
         kept = kept && memcmp(bit_by_bit, seen.picture, sizeof bit_by_bit) == 0;
         window_taken(&seen);
@@ -1023,6 +1035,33 @@ static void draw_inserts(int on, int all) {
         if (on >> i & 1) fill(968, 248 + i * 122, 75, 75, 0xC7CDE1);
     }
 }
+// Track Edit's page with the Keygroup field, but no insert effects of its own: the line beside
+// the field, and the one under the track's name.
+static void draw_edit_head(int every) {
+    fill(350, 22, 1, 70, 0x6A6A6C);
+    fill(14, 91, 321, 1, 0x2F2F34);
+    if (every) fill(390, 60, 2, 22, 0xFFFFFF), fill(397, 60, 2, 22, 0xFFFFFF);
+}
+// The Pad Mixer's window with a keygroup's effects.
+static void draw_keygroup(int on, int all) {
+    fill(0, 0, 1280, 800, 0);
+    fill(0, 0, 1280, 110, 0x2F2F34);
+    fill(1164, 130, 75, 75, all ? 0xC7CDE1 : 0);
+    for (int i = 0; i < 4; i++) {
+        fill(99, 223 + i * 122, 1181, 1, 0x353536);
+        if (on >> i & 1) fill(1164, 248 + i * 122, 75, 75, 0xC7CDE1);
+    }
+}
+// The Pad Mixer with its tabs, and the head of the chosen column in the track's color.
+static void draw_pad_mixer(int columns, int chosen, int tab, unsigned color) {
+    fill(0, 0, 1280, 800, 0x171717);
+    for (int i = 0; i < columns; i++) {
+        fill(i * 160 + 2, 0, 158, 738, 0x1E1D1E);
+        fill(i * 160 + 2, 0, 158, i == chosen ? 102 : 5, color);
+    }
+    fill(0, 738, 1280, 62, 0);
+    for (int i = 0; i < 5; i++) fill(19 + i * 213, 740, 175, 4, i == tab ? 0xD31145 : 0x242428);
+}
 static void draw_load(const int *letters) {
     fill(0, 0, 1280, 800, 0);
     fill(426, 138, 1, 480, 0x3B3C3C);
@@ -1050,6 +1089,30 @@ static void test_inserts(void) {
     expect("not with something over them", wave_pad_effects(&p) == 0);
     fill(0, 0, 1280, 800, 0x101010);
     expect("nor on another page", wave_pad_effects(&p) == 0);
+    fill(0, 0, 1280, 800, 0x171717);
+    draw_edit_head(0);
+    told = wave_pad_effects(&p) == PAD_EDIT;
+    draw_edit_head(1);
+    told = told && wave_pad_effects(&p) == PAD_EDIT + PAD_EVERY;
+    draw_inserts(5, 1);
+    draw_edit_head(1);
+    expect("All in the Keygroup field", told && wave_pad_effects(&p) == PAD_PAGE + 5 + PAD_ALL + PAD_EVERY);
+    told = 1;
+    for (int on = 0; on < 16; on++) {
+        draw_keygroup(on, on % 3 > 0);
+        told = told && wave_pad_effects(&p) == PAD_PAGE + on + (on % 3 > 0 ? PAD_ALL : 0);
+    }
+    fill(0, 300, 1280, 60, 0x2F2F34);
+    expect("the effects of a keygroup in the Pad Mixer", told && wave_pad_effects(&p) == 0);
+    told = 1;
+    for (int i = 0; i < 8; i++) {
+        draw_pad_mixer(8, i, 3, i % 2 ? 0x00FF00 : 0x5A3200);
+        told = told && wave_pad_effects(&p) == PAD_MIXER + i;
+        draw_pad_mixer(i + 1, i, 3, 0xFFFFFF);
+        told = told && wave_pad_effects(&p) == PAD_MIXER + i;
+    }
+    draw_pad_mixer(8, 2, 0, 0x00FF00);
+    expect("and its column there, only on the Effects tab", told && wave_pad_effects(&p) == 0);
     draw_load(ours);
     told = wave_pad_effects(&p) == PAD_WINDOW + 1;
     draw_load(longer);

@@ -90,13 +90,13 @@ static uint8_t app_daemon_map_flag_bit(uint8_t flag_bit)
     case APP_DAEMON_FLAG_BIT_BANK_PREV: return APP_BTN_BANK_PREV;
     case APP_DAEMON_FLAG_BIT_MUTE: return APP_BTN_MUTE;
     case APP_DAEMON_FLAG_BIT_SOLO: return APP_BTN_SOLO;
-    case APP_DAEMON_FLAG_BIT_PAGE_CLIPS: return APP_BTN_PAGE_CLIPS;
-    case APP_DAEMON_FLAG_BIT_QLINK_PAGE: return APP_BTN_QLINK_PAGE;
+    case APP_DAEMON_FLAG_BIT_SCENE: return APP_BTN_SCENE;
+    case APP_DAEMON_FLAG_BIT_PATTERN: return APP_BTN_PATTERN;
     case APP_DAEMON_FLAG_BIT_PAGE_TRACK: return APP_BTN_PAGE_TRACK;
     case APP_DAEMON_FLAG_BIT_CLEAR: return APP_BTN_CLEAR;
     case APP_DAEMON_FLAG_BIT_KEY_MODE: return APP_BTN_KEY_MODE;
     case APP_DAEMON_FLAG_BIT_PAGE_MIXER: return APP_BTN_PAGE_MIXER;
-    case APP_DAEMON_FLAG_BIT_PAGE_QLINKS: return APP_BTN_PAGE_QLINKS;
+    case APP_DAEMON_FLAG_BIT_PLUGIN: return APP_BTN_PLUGIN;
     case APP_DAEMON_FLAG_BIT_BROWSER: return APP_BTN_BROWSER;
     case APP_DAEMON_FLAG_BIT_PAGE_SETUP: return APP_BTN_PAGE_SETUP;
     case APP_DAEMON_FLAG_BIT_INSTANCE: return APP_BTN_INSTANCE;
@@ -153,46 +153,159 @@ static void app_daemon_note_hid_activity(app_daemon_t *daemon)
     }
 }
 
-static void app_daemon_handle_cursor_edge(app_daemon_t *daemon, uint8_t bit)
+/* Track page: tilt left/right moves the white frame between Track/Type/Preset
+ * (docs/controls.md, "Track page"; app_controller_move_track_field feeds S_FIELD). */
+static bool app_daemon_handle_track_cursor_edge(app_daemon_t *daemon, uint8_t bit)
+{
+    s61_assert(daemon != NULL);
+
+    if (daemon->controller.active_page != APP_PAGE_TRACK) {
+        return false;
+    }
+    if (bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
+        app_controller_move_track_field(&daemon->controller, -1);
+        return true;
+    }
+    if (bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) {
+        app_controller_move_track_field(&daemon->controller, 1);
+        return true;
+    }
+    return false;
+}
+
+/* Track/Mixer/Q-Links: tilt up/down shifts the visible 8-track bank, except on Mixer, where
+ * up/down instead picks what the knobs move and left/right shifts the bank (docs/controls.md,
+ * "4-D encoder"). */
+static bool app_daemon_handle_bank_shift_edge(app_daemon_t *daemon, uint8_t bit)
+{
+    s61_assert(daemon != NULL);
+
+    bool is_up_down = (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP || bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    app_page_t page = daemon->controller.active_page;
+    bool wants_shift = (is_up_down && (page == APP_PAGE_TRACK || page == APP_PAGE_QLINKS)) ||
+        (!is_up_down && page == APP_PAGE_MIXER);
+    if (!wants_shift) {
+        return false;
+    }
+
+    int8_t direction =
+        (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN || bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) ? 1 : -1;
+    app_controller_shift_track_bank(&daemon->controller, direction);
+    return true;
+}
+
+/* Mixer/Clips: tilt up/down picks what the knobs move (docs/controls.md, "Knobs": the clip
+ * page's knobs work as on the Mixer page, so both share controller->mixer_row). */
+static bool app_daemon_handle_mixer_row_edge(app_daemon_t *daemon, uint8_t bit)
+{
+    s61_assert(daemon != NULL);
+
+    bool is_up_down = (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP || bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    app_page_t page = daemon->controller.active_page;
+    if (!is_up_down || (page != APP_PAGE_MIXER && page != APP_PAGE_CLIPS)) {
+        return false;
+    }
+
+    int8_t delta = (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN) ? 1 : -1;
+    app_controller_step_mixer_row(&daemon->controller, delta);
+    return true;
+}
+
+/* Clips: tilt left/right selects a track, same as the Track page's encoder turn
+ * (docs/controls.md, "4-D encoder"), so it must also tell the MPC via MSG_CMD_SELECT_TRACK. */
+static bool app_daemon_handle_clips_track_select_edge(
+    app_daemon_t *daemon,
+    uint8_t bit,
+    transport_t *transport)
+{
+    s61_assert(daemon != NULL);
+
+    bool is_left_right = (bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT || bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
+    if (!is_left_right || daemon->controller.active_page != APP_PAGE_CLIPS) {
+        return false;
+    }
+
+    uint8_t current = daemon->controller.current_track_index;
+    uint8_t next_track = (bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT)
+        ? (uint8_t)((current < APP_TRACK_INDEX_MAX) ? current + 1u : current)
+        : (uint8_t)((current > 0u) ? current - 1u : 0u);
+    (void)app_controller_select_track(&daemon->controller, next_track, transport);
+    return true;
+}
+
+/* Setup: tilt up/down picks an option (same as turn), tilt left/right switches tabs
+ * (docs/controls.md, "4-D encoder"). */
+static bool app_daemon_handle_setup_tilt_edge(app_daemon_t *daemon, uint8_t bit)
+{
+    s61_assert(daemon != NULL);
+
+    if (daemon->controller.active_page != APP_PAGE_SETUP) {
+        return false;
+    }
+    bool is_up_down = (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP || bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    int8_t direction =
+        (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN || bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) ? 1 : -1;
+    if (is_up_down) {
+        app_setup_nav_step_row(&daemon->controller.setup_nav, direction);
+        return true;
+    }
+
+    uint8_t tab_count = APP_SETUP_TAB_COUNT;
+    uint8_t next_tab = (uint8_t)(
+        (daemon->controller.setup_nav.tab_index + tab_count + direction) % tab_count);
+    (void)app_setup_nav_select_tab(&daemon->controller.setup_nav, next_tab);
+    return true;
+}
+
+static void app_daemon_handle_cursor_edge(app_daemon_t *daemon, uint8_t bit, transport_t *transport)
 {
     s61_assert(daemon != NULL);
     s61_assert(
         bit >= APP_DAEMON_FLAG_BIT_CURSOR_LEFT &&
         bit <= APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
 
+    bool handled = app_daemon_handle_track_cursor_edge(daemon, bit) ||
+        app_daemon_handle_bank_shift_edge(daemon, bit) ||
+        app_daemon_handle_mixer_row_edge(daemon, bit) ||
+        app_daemon_handle_clips_track_select_edge(daemon, bit, transport) ||
+        app_daemon_handle_setup_tilt_edge(daemon, bit);
+    if (handled) {
+        daemon->slots_dirty = true;
+        return;
+    }
     if (daemon->controller.active_page != APP_PAGE_SOUND) {
         return;
     }
     app_pages_sound_t *sound = &daemon->controller.sound;
-    bool handled = false;
+    bool sound_handled = false;
 
     if (sound->active_page == APP_SOUND_PAGE_LIST &&
         sound->list.kind == APP_LIST_KIND_PROJECTS) {
         if (bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
-            handled = app_pages_sound_project_back(sound);
+            sound_handled = app_pages_sound_project_back(sound);
         } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP) {
-            handled = app_pages_sound_scroll_list(
+            sound_handled = app_pages_sound_scroll_list(
                 sound, -(int8_t)APP_PROJECT_VISIBLE_ROWS) == APP_SOUND_OK;
         } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN) {
-            handled = app_pages_sound_scroll_list(
+            sound_handled = app_pages_sound_scroll_list(
                 sound, (int8_t)APP_PROJECT_VISIBLE_ROWS) == APP_SOUND_OK;
         }
     } else if (sound->active_page == APP_SOUND_PAGE_LETTERS) {
         if (bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
-            handled = app_pages_sound_letters_backspace(sound);
+            sound_handled = app_pages_sound_letters_backspace(sound);
         } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) {
-            handled = app_pages_sound_letters_space(sound);
+            sound_handled = app_pages_sound_letters_space(sound);
         } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_UP) {
-            handled = app_pages_sound_letters_move_row(sound, -1) == APP_SOUND_OK;
+            sound_handled = app_pages_sound_letters_move_row(sound, -1) == APP_SOUND_OK;
         } else if (bit == APP_DAEMON_FLAG_BIT_CURSOR_DOWN) {
-            handled = app_pages_sound_letters_move_row(sound, 1) == APP_SOUND_OK;
+            sound_handled = app_pages_sound_letters_move_row(sound, 1) == APP_SOUND_OK;
         }
     } else if (sound->active_page == APP_SOUND_PAGE_MATRIX &&
                bit == APP_DAEMON_FLAG_BIT_CURSOR_LEFT) {
-        handled = app_pages_sound_matrix_back(sound);
+        sound_handled = app_pages_sound_matrix_back(sound);
     }
 
-    if (handled) {
+    if (sound_handled) {
         daemon->slots_dirty = true;
     }
 }
@@ -215,6 +328,59 @@ static void app_daemon_handle_knob_touch(
     daemon->slots_dirty = true;
 }
 
+/* Maps an S61 HID cursor-tilt bit to the mpc.controlSurface nav button MSG_CMD_NAV_BUTTON
+ * forwards (protocol_layouts.h: the cursor IDs are not laid out in HID bit order). */
+static uint8_t app_daemon_nav_button_for_cursor_bit(uint8_t bit)
+{
+    switch (bit) {
+    case APP_DAEMON_FLAG_BIT_CURSOR_LEFT: return APP_NAV_BTN_CURSOR_LEFT;
+    case APP_DAEMON_FLAG_BIT_CURSOR_UP: return APP_NAV_BTN_CURSOR_UP;
+    case APP_DAEMON_FLAG_BIT_CURSOR_DOWN: return APP_NAV_BTN_CURSOR_DOWN;
+    default: return APP_NAV_BTN_CURSOR_RIGHT;
+    }
+}
+
+/* docs/controls.md, "4-D encoder": Shift, an open MPC popup, or one of the MPC's own unmapped
+ * pages turns a tilt press into mpc.controlSurface cursor navigation instead of local S61
+ * navigation (see app_controller_is_mpc_mode_active). Release edges are not forwarded: the
+ * MPC SDK's cursor buttons are momentary, matching this driver's press-only tilt handling
+ * everywhere else (app_controller_move_track_field and friends). */
+static app_daemon_status_t app_daemon_dispatch_cursor_edge(
+    app_daemon_t *daemon,
+    uint8_t bit,
+    bool is_set)
+{
+    s61_assert(daemon != NULL);
+
+    if (!is_set) {
+        return APP_DAEMON_OK;
+    }
+    if (app_controller_is_mpc_mode_active(&daemon->controller)) {
+        app_controller_status_t ctrl_st = app_controller_send_nav_button(
+            daemon->transport, app_daemon_nav_button_for_cursor_bit(bit), true);
+        return (ctrl_st == APP_CONTROLLER_ERR_TRANSPORT) ? APP_DAEMON_ERR_TRANSPORT : APP_DAEMON_OK;
+    }
+    app_daemon_handle_cursor_edge(daemon, bit, daemon->transport);
+    return APP_DAEMON_OK;
+}
+
+/* Fixed Velocity swallows the key's real velocity; the Lua-side zero-double-note fix
+ * (CMD_SWALLOW_KEYS) must start and stop swallowing the raw key in lockstep. */
+static void app_daemon_toggle_fixed_velocity(app_daemon_t *daemon)
+{
+    s61_assert(daemon != NULL);
+
+    uint8_t target = daemon->controller.shift_held
+        ? APP_DAEMON_FIXED_VEL_HALF
+        : APP_DAEMON_FIXED_VEL_FULL;
+    bool was_active = daemon->fixed_velocity > 0u;
+    daemon->fixed_velocity = (daemon->fixed_velocity == target) ? 0u : target;
+    bool is_active = daemon->fixed_velocity > 0u;
+    if (is_active != was_active) {
+        (void)app_controller_send_swallow_keys(daemon->transport, is_active);
+    }
+}
+
 static app_daemon_status_t app_daemon_dispatch_flag_edge(
     app_daemon_t *daemon,
     uint8_t bit,
@@ -234,14 +400,13 @@ static app_daemon_status_t app_daemon_dispatch_flag_edge(
         return APP_DAEMON_OK;
     }
     if (bit == APP_DAEMON_FLAG_BIT_ENCODER_TOUCH) {
+        app_controller_set_encoder_touch(&daemon->controller, is_set);
+        daemon->slots_dirty = true;
         return APP_DAEMON_OK;
     }
     if (bit >= APP_DAEMON_FLAG_BIT_CURSOR_LEFT &&
         bit <= APP_DAEMON_FLAG_BIT_CURSOR_RIGHT) {
-        if (is_set) {
-            app_daemon_handle_cursor_edge(daemon, bit);
-        }
-        return APP_DAEMON_OK;
+        return app_daemon_dispatch_cursor_edge(daemon, bit, is_set);
     }
     if (bit >= APP_DAEMON_FLAG_BIT_KNOB_TOUCH_FIRST &&
         bit <= APP_DAEMON_FLAG_BIT_KNOB_TOUCH_LAST) {
@@ -254,10 +419,7 @@ static app_daemon_status_t app_daemon_dispatch_flag_edge(
         return APP_DAEMON_OK;
     }
     if (button_id == APP_BTN_FIXED_VEL && is_set) {
-        uint8_t target = daemon->controller.shift_held
-            ? APP_DAEMON_FIXED_VEL_HALF
-            : APP_DAEMON_FIXED_VEL_FULL;
-        daemon->fixed_velocity = (daemon->fixed_velocity == target) ? 0u : target;
+        app_daemon_toggle_fixed_velocity(daemon);
     }
 
     app_controller_status_t ctrl_st = app_controller_on_button(
@@ -614,6 +776,13 @@ app_daemon_status_t app_daemon_step(app_daemon_t *daemon)
             break;
         }
         if (rx_status == TRANSPORT_STATUS_DISCONNECTED || rx_status == TRANSPORT_STATUS_ERR_IO) {
+            /* Fixed Velocity must not stay swallowing keys across a lost connection; best
+             * effort since the transport is already going away. */
+            if (rx_status == TRANSPORT_STATUS_DISCONNECTED && daemon->fixed_velocity > 0u) {
+                daemon->fixed_velocity = 0u;
+                daemon->controller.fixed_vel_active = false;
+                (void)app_controller_send_swallow_keys(daemon->transport, false);
+            }
             transport_err = APP_DAEMON_ERR_TRANSPORT;
             break;
         }

@@ -2,6 +2,38 @@
 
 The newest changes come first. Each heading links to its commit.
 
+## January 2, 2027
+
+### [Version 0.10.0](https://github.com/anthonytheinventor/s61-mpc/releases/tag/v0.10.0)
+
+This release gives each keygroup its own insert effects, adds track and sequence tools, and wires the real MPC file-bridge that these and several earlier pages depend on.
+
+### Real MPC file-bridge for Effects, Instruments, Browser, and Sound Settings
+
+**Added**
+- `lua/mpc_adapter.lua` now drives the real `mpc.*` calls behind `helper/effects.c` and `helper/instruments.c`'s file exchange: saving and loading a track's FX chain, browsing and loading instruments, samples, and presets, reading real pad and keygroup effect state, and stepping the Pad Mixer's Effects tab to a chosen keygroup. These pages called into the helper correctly before, but the helper had no way to reach the real MPC project without this bridge.
+- A `dofile`-safe loader (`sandboxed_dofile`) replaces raw `dofile` for every file the helper hands to the script, so a file cannot run with the full Lua environment's privileges.
+- The helper creates its exchange folder (`/tmp/s61fx`) at mode 0700, and refuses to use it if it already exists as a symlink, with the wrong owner, or writable by group or other.
+
+### Keygroup insert effects
+
+**Added**
+- Each keygroup has an INSERTS page with its own four insert effects, their presets, on and off, and their settings, the same way a drum pad does. A Legacy keygroup's effects show in Track Edit. An Advanced keygroup's show in the Pad Mixer's Effects tab, one column per keygroup, and the MPC goes there and back by itself while an effect loads.
+
+### Track, effect, and sequence tools
+
+**Added**
+- The list of tracks can duplicate the current track, copying its transpose, velocity, length, and color.
+- A Sequence Tools menu (Shift + Clear on the Sequences page) names the sequence, copies it to a new one, adds it to the song, doubles or halves its length, inserts or deletes bars, copies bars, transposes the sequence or its notes, switches between the sequence's own tempo and the project's, opens the time signature window, and clears its notes or everything.
+- An Arrange Tools menu (Shift + Clear on the Arrange page) works the same way: it inserts or deletes bars, copies bars, doubles or halves the length, transposes, switches the tempo, opens the time signature window, copies the arrangement to a new sequence, and clears it. The MPC shows its Next Sequence screen while a tool runs and returns to Arrange once it is done.
+- A Project Tools menu (Shift + Clear outside the clip, arrange, sequence, and song pages, or Project in the clip or arrange tools) saves a new version, opens or starts a project through the existing Project Selector, opens the MPC's Audio Mixdown Export window, or opens Notes and automation.
+- A Song Tools menu (Shift + Clear on the Song page) plays from the framed step, copies or removes it, names, exports, or clears the song, or turns it into one long sequence.
+- "Look on the drives" opens a folder browser from the Project Selector, for a project kept outside the usual folders.
+
+**Fixed**
+- Interrupting a transpose leaves the sequence as it was.
+- A tap sent to the MPC's own screen holds for two ticks before it releases, so the MPC registers it reliably.
+
 ## January 1, 2027
 
 ### Full-Parity Wave 1 & Wave 2 (MPC Live III & Complete C11 Pages)

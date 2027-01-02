@@ -1,5 +1,14 @@
 // Tests effects.c on a PC with a folder that looks like an MPC's drives. Run helper/test.sh.
+//
+// effects.c calls syscall(SYS_gettid) to set its own thread's priority, with no __linux__ guard
+// (unlike the same pattern in display.c). macOS's SDK marks syscall() deprecated, which the
+// TigerStyle harness's -Werror turns into a build failure on macOS only; glibc raises no such
+// warning. Silenced here, in the test file, rather than in effects.c, which is out of scope for
+// this test registration.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "effects.c"
+#pragma GCC diagnostic pop
 #include "library.c"
 #include <stdarg.h>
 #include <poll.h>
@@ -78,8 +87,8 @@ int levels_drum_layer(int *switches) { *switches = layer_switches; return layer;
 static int mixer_shown, pad_seen;
 int levels_pad_effects(void) { return pad_seen; }
 int levels_effects_strips(char strips[METER_STRIPS][METER_STRIP_NAME]) {
-    static const char shown[METER_STRIPS][METER_STRIP_NAME] = {"t12", "", "s1", "s2", "r1", "r2", "o1", "o10"};
-    if (mixer_shown) memcpy(strips, shown, sizeof shown);
+    static const char strip_names[METER_STRIPS][METER_STRIP_NAME] = {"t12", "", "s1", "s2", "r1", "r2", "o1", "o10"};
+    if (mixer_shown) memcpy(strips, strip_names, sizeof strip_names);
     return mixer_shown;
 }
 
@@ -456,6 +465,10 @@ int main(void) {
     bad += expect("where the MPC lists it", send('z', 0, 0) == EFFECTS_PAD_TOLD && file_is(INSERTS, "return { page = false, on = 0, all = false, window = true, named = true, before = 2, total = 4 }\n"));
     pad_seen = PAD_PAGE + PAD_ALL + 5;
     bad += expect("which of them the MPC's screen shows as on", send('z', 0, 0) == EFFECTS_PAD_TOLD && file_is(INSERTS, "return { page = true, on = 5, all = true, window = false, named = false, before = 0, total = 0 }\n"));
+    pad_seen = PAD_EDIT + PAD_EVERY;
+    bad += expect("that the MPC edits all keygroups", send('z', 0, 0) == EFFECTS_PAD_TOLD && file_is(INSERTS, "return { every = true, page = false, on = 0, all = false, window = false, named = false, before = 0, total = 0 }\n"));
+    pad_seen = PAD_MIXER + 6;
+    bad += expect("the column of a keygroup in the Pad Mixer", send('z', 0, 0) == EFFECTS_PAD_TOLD && file_is(INSERTS, "return { column = 6, page = false, on = 0, all = false, window = false, named = false, before = 0, total = 0 }\n"));
     pad_seen = 0;
     bad += expect("or that it shows something else", send('z', 0, 0) == EFFECTS_PAD_TOLD && file_is(INSERTS, "return { page = false, on = 0, all = false, window = false, named = false, before = 0, total = 0 }\n"));
     put_file(TRACK, pads_track, 1);
@@ -472,6 +485,13 @@ int main(void) {
     send('R', 0, 0);
     packs = send('P', 0, 0) == EFFECTS_LOAD && access(PAD_FILE, F_OK) == 0 && access(NEXT, F_OK) != 0;
     bad += expect("a rack for the pad, and none if it is given up", packs && send('Z', -1, 0) == 0 && access(PAD_FILE, F_OK) != 0);
+    send('C', 0, 0);
+    put_file(TRACK, "ACVS\n3.11.0.12\nSerialisableTrackData\njson\nLinux\n{\n \"data\": {\"program\": {\"drum\": {\"instruments\": [" PAD("true", "") ", "
+        PAD("true", UNKNOWN ",\n" REVERB) "]}, \"keygroup\": {\"legacyMode\": false}}}}", 1);
+    send('D', 0, 0);
+    send('Z', 1, 0);
+    send('O', 2, 0);
+    bad += expect("the list names the keygroup that it is for", is(S_FX_LIST_SLOT, "3 KG 2") & is(S_FX_NAME + 2, "AIR Reverb"));
     send('C', 0, 0);
     put_file(NOW, FILE_OF(REVERB), 1);
     bad += expect("the track's effects are back with N", send('N', 0, 0) == EFFECTS_SHOWN + 4 && is(S_FX_NAME, "") & is(S_FX_NAME + 2, "AIR Reverb"));
@@ -537,6 +557,34 @@ int main(void) {
     ticks = ticks && send('H', 0, 0) == EFFECTS_TICKS + 1;
     put_file("root/data/Settings/MPC/MPC.settings", "<PROPERTIES>\n  <VALUE name=\"displayAs96PPQN\" val=\"1\"/>\n  <VALUE name=\"other\" val=\"0\"/>\n</PROPERTIES>\n", 0);
     bad += expect("96 or 960 ticks, as the MPC's settings say", ticks && send('H', 0, 0) == EFFECTS_TICKS);
+
+    // Security: EFFECTS_FOLDER's parent (/tmp) is world-writable, so effects_folder_ready
+    // must not trust whatever is already sitting at that path (effects_start's caller).
+    if (system("rm -rf '" EFFECTS_FOLDER "'") != 0) return 1;
+    bad += expect("a missing effects folder is made, closed", effects_folder_ready());
+    struct stat made;
+    bad += expect(
+        "the new folder is a 0700 directory",
+        lstat(EFFECTS_FOLDER, &made) == 0 && S_ISDIR(made.st_mode) && (made.st_mode & 0777) == 0700);
+    bad += expect("an already-closed folder we own is accepted", effects_folder_ready());
+
+    if (chmod(EFFECTS_FOLDER, 0770) != 0) return 1;
+    bad += expect("a group-writable folder is rejected", !effects_folder_ready());
+    if (chmod(EFFECTS_FOLDER, 0700) != 0) return 1;
+
+    if (system("rm -rf '" EFFECTS_FOLDER "'") != 0 || symlink("/tmp", EFFECTS_FOLDER) != 0) return 1;
+    bad += expect("a symlink where the folder should be is rejected", !effects_folder_ready());
+    if (unlink(EFFECTS_FOLDER) != 0 || mkdir(EFFECTS_FOLDER, 0700) != 0) return 1;
+
+    // geteuid() can't be made to mismatch without a second real account, so the owner
+    // check is proven here on a made-up stat instead of a real one (effects_folder_ready
+    // above already proves the real lstat/mkdir path around it).
+    struct stat other_owner = made;
+    other_owner.st_mode = (mode_t)(S_IFDIR | 0700);
+    other_owner.st_uid = geteuid() + 1u;
+    bad += expect(
+        "a folder owned by someone else is rejected",
+        !effects_folder_stat_is_safe(&other_owner, geteuid()));
 
     if (chdir("/") == 0) {
         char command[80];

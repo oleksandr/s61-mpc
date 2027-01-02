@@ -53,6 +53,28 @@ layouts.track_param = {
     SEND_2 = 7,
     SEND_3 = 8,
     SEND_4 = 9,
+    RECORD_ARM = 10,
+}
+
+layouts.track_bank_kind = {
+    NORMAL = 0,
+    RETURN = 1,
+    OUTPUT = 2,
+    SUBMIX = 3,
+}
+
+layouts.clip_tool_op = {
+    DUPLICATE_CLIP = 1,
+    DUPLICATE_ROW = 2,
+    RENAME_CLIP = 3,
+    RENAME_ROW = 4,
+    LOOP_LENGTH = 5,
+    CLIP_SETTINGS = 6,
+    DELETE_CLIP = 7,
+    DELETE_ROW = 8,
+    NEW_ROW_FROM_PLAYING = 9,
+    ROW_INTO_ARRANGEMENT = 10,
+    ROW_COLOR = 11,
 }
 
 layouts.fx_flag = {
@@ -75,11 +97,26 @@ layouts.sequence_flag = {
     ACTIVE = 2,
 }
 
+layouts.track_monitor_mode = {
+    OFF = 0,
+    IN = 1,
+    AUTO = 2,
+    MERGE = 3,
+}
+
 layouts.strip_mode = {
     OFF = 0,
     ROLL = 1,
     FADER = 2,
     SCRUB = 3,
+}
+
+layouts.nav_button = {
+    DIAL_ENTER = 1,
+    CURSOR_LEFT = 2,
+    CURSOR_RIGHT = 3,
+    CURSOR_UP = 4,
+    CURSOR_DOWN = 5,
 }
 
 layouts.HELLO = {
@@ -131,12 +168,17 @@ layouts.STATE_MIXER = {
     first_track_offset = 0,
     track_count_offset = 1,
     header_bytes = 2,
-    record_bytes = 3,
+    record_bytes = 8,
     record_count_max = 8,
     record_flags_offset = 0,
     record_volume_offset = 1,
     record_pan_offset = 2,
-    bytes_max = 26,
+    record_monitor_offset = 3,
+    record_send_1_offset = 4,
+    record_send_2_offset = 5,
+    record_send_3_offset = 6,
+    record_send_4_offset = 7,
+    bytes_max = 66,
 }
 
 layouts.STATE_QLINK = {
@@ -356,10 +398,87 @@ layouts.STATE_TRACK_META = {
     color_r_offset = 1,
     color_g_offset = 2,
     color_b_offset = 3,
-    header_bytes = 4,
+    bank_kind_offset = 4,
+    bank_index_offset = 5,
+    total_track_count_offset = 6,
+    header_bytes = 7,
     pstring_count_max = 2,
     pstring_bytes_max = 32,
-    bytes_max = 70,
+    bytes_max = 73,
+}
+
+layouts.CMD_NAV_DIAL = {
+    id = 47,
+    delta_offset = 0,
+    header_bytes = 1,
+    bytes_max = 1,
+}
+
+layouts.CMD_NAV_BUTTON = {
+    id = 48,
+    nav_button_id_offset = 0,
+    pressed_offset = 1,
+    header_bytes = 2,
+    bytes_max = 2,
+}
+
+layouts.STATE_POPUP_BUTTONS = {
+    id = 49,
+    button_count_offset = 0,
+    header_bytes = 1,
+    pstring_count_max = 8,
+    pstring_bytes_max = 47,
+    bytes_max = 385,
+}
+
+layouts.CMD_POPUP_BUTTON = {
+    id = 50,
+    button_index_offset = 0,
+    header_bytes = 1,
+    bytes_max = 1,
+}
+
+layouts.STATE_ENGINE_MODE = {
+    id = 51,
+    header_bytes = 0,
+    pstring_count_max = 2,
+    pstring_bytes_max = 47,
+    bytes_max = 96,
+}
+
+layouts.CMD_SWALLOW_KEYS = {
+    id = 52,
+    on_offset = 0,
+    header_bytes = 1,
+    bytes_max = 1,
+}
+
+layouts.STATE_SWALLOW_KEYS = {
+    id = 53,
+    active_offset = 0,
+    header_bytes = 1,
+    bytes_max = 1,
+}
+
+layouts.CMD_CLIP_TOOL = {
+    id = 54,
+    op_offset = 0,
+    track_index_offset = 1,
+    row_index_offset = 2,
+    arg_a_offset = 3,
+    arg_b_offset = 4,
+    name_len_offset = 5,
+    header_bytes = 6,
+    text_bytes_max = 32,
+    bytes_max = 38,
+}
+
+layouts.STATE_TIME_SIGNATURE = {
+    id = 55,
+    beats_per_bar_offset = 0,
+    ticks_per_beat_offset = 1,
+    header_bytes = 3,
+    bytes_max = 3,
 }
 
 return layouts

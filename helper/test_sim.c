@@ -86,6 +86,7 @@ typedef struct {
     uint64_t disconnect_fault_count;
     uint64_t overflow_fault_count;
     uint64_t corrupt_frame_fault_count;
+    uint64_t swallow_keys_count;
     uint64_t screen_hash_s61;
     uint64_t screen_hash_s49;
 } sim_metrics_t;
@@ -355,6 +356,22 @@ static void sim_mpc_apply_command(sim_context_t *sim, const transport_message_t 
         sim->metrics.mpc_commands_count += 1u;
         return;
     }
+    if (message->message_type == MSG_CMD_NAV_DIAL) {
+        s61_assert(message->payload_bytes_len == LAYOUT_CMD_NAV_DIAL_BYTES_MAX);
+        sim->metrics.mpc_commands_count += 1u;
+        return;
+    }
+    if (message->message_type == MSG_CMD_NAV_BUTTON) {
+        s61_assert(message->payload_bytes_len == LAYOUT_CMD_NAV_BUTTON_BYTES_MAX);
+        sim->metrics.mpc_commands_count += 1u;
+        return;
+    }
+    if (message->message_type == MSG_CMD_SWALLOW_KEYS) {
+        s61_assert(message->payload_bytes_len == LAYOUT_CMD_SWALLOW_KEYS_BYTES_MAX);
+        sim->metrics.mpc_commands_count += 1u;
+        sim->metrics.swallow_keys_count += 1u;
+        return;
+    }
     s61_assert(false);
 }
 
@@ -504,6 +521,65 @@ static void sim_mpc_emit_state_update(sim_context_t *sim, uint32_t kind_index)
     sim->metrics.state_updates_count += 1u;
 }
 
+/* Builds one HID controls report from the sim's persisted button/knob/encoder state and feeds
+ * it to the daemon, exactly as a real controller report would. Shared by the random-fuzz input
+ * (sim_emit_hid_controls) and the deterministic scenarios below, which flip one bit at a time. */
+static void sim_send_hid_controls(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+
+    uint8_t report[SIM_HID_CONTROLS_LEN];
+    (void)memset(report, 0, sizeof(report));
+    report[0] = APP_DAEMON_HID_REPORT_CONTROLS_ID;
+    (void)memcpy(&report[1], sim->hid.flag_bytes, APP_DAEMON_HID_FLAG_BYTES);
+    for (uint8_t knob = 0u; knob < APP_BANK_TRACK_COUNT; knob++) {
+        uint16_t off = (uint16_t)(APP_DAEMON_HID_KNOB_OFFSET + (knob * 2u));
+        sim_put_u16_le(&report[off], sim->hid.knob_pos[knob]);
+    }
+    report[APP_DAEMON_HID_ENCODER_OFFSET] = sim->hid.encoder_raw;
+    report[APP_DAEMON_HID_FIRST_KEY_OFFSET] = sim->hid.base_note;
+
+    s61_assert(app_daemon_on_hid_report(&sim->daemon, report, sizeof(report)) == APP_DAEMON_OK);
+    sim->metrics.hid_reports_count += 1u;
+}
+
+/* Advances the daemon one step and drains whatever commands that produced, the same pair the
+ * fuzz loop's sim_run_tick runs after every injected event. */
+static void sim_step_and_drain(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+    s61_assert(app_daemon_step(&sim->daemon) == APP_DAEMON_OK);
+    sim_drain_mpc_rx(sim);
+}
+
+/* Sets or clears one HID flag bit in the sim's persisted button state and re-sends the controls
+ * report, so the daemon's own edge detector (app_daemon_process_buttons) sees a real press or
+ * release edge. Used by the deterministic scenarios to tap a single button. */
+static void sim_set_flag_bit(sim_context_t *sim, uint8_t bit, bool pressed)
+{
+    s61_assert(sim != NULL);
+    s61_assert(bit < APP_DAEMON_HID_FLAG_BITS);
+
+    uint8_t mask = (uint8_t)(1u << (bit % 8u));
+    if (pressed) {
+        sim->hid.flag_bytes[bit / 8u] |= mask;
+    } else {
+        sim->hid.flag_bytes[bit / 8u] &= (uint8_t)(~mask);
+    }
+    sim_send_hid_controls(sim);
+}
+
+/* Taps a button: a press edge immediately followed by a release edge, each driven through the
+ * daemon and drained, matching how the fuzz loop's own button presses are processed. */
+static void sim_tap_flag_bit(sim_context_t *sim, uint8_t bit)
+{
+    s61_assert(sim != NULL);
+    sim_set_flag_bit(sim, bit, true);
+    sim_step_and_drain(sim);
+    sim_set_flag_bit(sim, bit, false);
+    sim_step_and_drain(sim);
+}
+
 static void sim_emit_hid_controls(sim_context_t *sim)
 {
     s61_assert(sim != NULL);
@@ -516,8 +592,8 @@ static void sim_emit_hid_controls(sim_context_t *sim)
         APP_DAEMON_FLAG_BIT_METRO,
         APP_DAEMON_FLAG_BIT_PAGE_TRACK,
         APP_DAEMON_FLAG_BIT_PAGE_MIXER,
-        APP_DAEMON_FLAG_BIT_PAGE_QLINKS,
-        APP_DAEMON_FLAG_BIT_PAGE_CLIPS,
+        APP_DAEMON_FLAG_BIT_PLUGIN,
+        APP_DAEMON_FLAG_BIT_SCENE,
         APP_DAEMON_FLAG_BIT_PAGE_SETUP,
         APP_DAEMON_FLAG_BIT_F1,
         APP_DAEMON_FLAG_BIT_F2,
@@ -550,19 +626,7 @@ static void sim_emit_hid_controls(sim_context_t *sim)
         return;
     }
 
-    uint8_t report[SIM_HID_CONTROLS_LEN];
-    (void)memset(report, 0, sizeof(report));
-    report[0] = APP_DAEMON_HID_REPORT_CONTROLS_ID;
-    (void)memcpy(&report[1], sim->hid.flag_bytes, APP_DAEMON_HID_FLAG_BYTES);
-    for (uint8_t knob = 0u; knob < APP_BANK_TRACK_COUNT; knob++) {
-        uint16_t off = (uint16_t)(APP_DAEMON_HID_KNOB_OFFSET + (knob * 2u));
-        sim_put_u16_le(&report[off], sim->hid.knob_pos[knob]);
-    }
-    report[APP_DAEMON_HID_ENCODER_OFFSET] = sim->hid.encoder_raw;
-    report[APP_DAEMON_HID_FIRST_KEY_OFFSET] = sim->hid.base_note;
-
-    s61_assert(app_daemon_on_hid_report(&sim->daemon, report, sizeof(report)) == APP_DAEMON_OK);
-    sim->metrics.hid_reports_count += 1u;
+    sim_send_hid_controls(sim);
 }
 
 static void sim_inject_corrupt_sysex(sim_context_t *sim)
@@ -696,6 +760,224 @@ static void sim_run_tick(sim_context_t *sim, uint32_t tick_index)
     sim->metrics.ticks_completed_count += 1u;
 }
 
+/* Sends an MSG_STATE_ENGINE_MODE update the way the real MPC does (protocol_layouts.h: two
+ * Pascal strings, mode name then popup name), driving app_controller_on_mpc_mode the same way
+ * app_controller_handle_state_engine_mode does for the real wire message. The fuzz loop above
+ * never sends this message, so active_page stays on Track/Unknown for all 10,000 ticks. */
+static void sim_send_engine_mode(sim_context_t *sim, const char *mode_name)
+{
+    s61_assert(sim != NULL);
+    s61_assert(mode_name != NULL);
+
+    size_t mode_len = strlen(mode_name);
+    s61_assert(mode_len <= LAYOUT_STATE_ENGINE_MODE_PSTRING_BYTES_MAX);
+
+    transport_message_t msg;
+    (void)memset(&msg, 0, sizeof(msg));
+    msg.message_type = MSG_STATE_ENGINE_MODE;
+    msg.payload_bytes[0] = (uint8_t)mode_len;
+    (void)memcpy(&msg.payload_bytes[1], mode_name, mode_len);
+    msg.payload_bytes[1u + mode_len] = 0u;
+    msg.payload_bytes_len = (uint16_t)(2u + mode_len);
+
+    s61_assert(
+        sim_send_with_sysex_roundtrip(&sim->mpc_side, &msg, &sim->metrics) ==
+        TRANSPORT_STATUS_OK);
+    sim_step_and_drain(sim);
+}
+
+/* Releases every HID button and clears the idle timer, so a scenario run after 10,000 ticks of
+ * random fuzzing starts from a known state instead of whatever Shift/idle state fuzzing left
+ * behind (sim_button_bits above flips Shift with no guaranteed release). */
+static void sim_reset_to_known_state(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+
+    (void)memset(sim->hid.flag_bytes, 0, sizeof(sim->hid.flag_bytes));
+    sim_send_hid_controls(sim);
+    sim_step_and_drain(sim);
+
+    sim->daemon.controller.screen_idle = false;
+    sim->daemon.controller.idle_ticks = 0u;
+}
+
+/* docs/controls.md, "Buttons", "Fixed Vel": toggling Fixed Velocity must fire CMD_SWALLOW_KEYS
+ * exactly once per true enable/disable transition (the Lua-side zero-double-note handshake in
+ * mpc_adapter.lua's apply_pending_swallow waits on this), never once per button press, and never
+ * again while Fixed Velocity stays on and only its Half/Full level changes
+ * (app_daemon_toggle_fixed_velocity). test_sim.c runs the C daemon only, with no simulated key
+ * matrix, so this checks the one C-observable half of the handshake: the message itself. */
+static void sim_scenario_fixed_velocity_swallow_keys(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+    app_daemon_t *daemon = &sim->daemon;
+
+    sim_reset_to_known_state(sim);
+    s61_assert(daemon->fixed_velocity == 0u);
+    uint64_t swallow_before = sim->metrics.swallow_keys_count;
+
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(daemon->fixed_velocity == APP_DAEMON_FIXED_VEL_FULL);
+    s61_assert(sim->metrics.swallow_keys_count == swallow_before + 1u);
+
+    /* An unrelated report with no edge on this bit must not resend the handshake message. */
+    sim_send_hid_controls(sim);
+    sim_step_and_drain(sim);
+    s61_assert(sim->metrics.swallow_keys_count == swallow_before + 1u);
+
+    daemon->controller.shift_held = true;
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(daemon->fixed_velocity == APP_DAEMON_FIXED_VEL_HALF);
+    s61_assert(sim->metrics.swallow_keys_count == swallow_before + 1u);
+
+    daemon->controller.shift_held = false;
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(daemon->fixed_velocity == APP_DAEMON_FIXED_VEL_FULL);
+    s61_assert(sim->metrics.swallow_keys_count == swallow_before + 1u);
+
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(daemon->fixed_velocity == 0u);
+    s61_assert(sim->metrics.swallow_keys_count == swallow_before + 2u);
+}
+
+typedef struct {
+    char text[SLOT_COUNT][SLOT_SIZE];
+} sim_slot_capture_t;
+
+static sim_slot_capture_t g_slot_capture;
+
+static void sim_capture_sink(void *ctx, uint16_t slot, const char *text)
+{
+    s61_assert(ctx != NULL);
+    s61_assert(slot < SLOT_COUNT);
+    s61_assert(text != NULL);
+
+    size_t text_len = strlen(text);
+    s61_assert(text_len < SLOT_SIZE);
+    sim_slot_capture_t *capture = (sim_slot_capture_t *)ctx;
+    (void)memcpy(capture->text[slot], text, text_len + 1u);
+}
+
+/* helper/app/app_controller.c's app_controller_render_meters_slot: Track/Clips show "main" while
+ * the MPC is on its Main screen, "mixer" while it is on Track Mixer, Arrange shows "arrange",
+ * and Sequences/Song show "sequences <N>". Driven purely by MSG_STATE_ENGINE_MODE, the one wire
+ * message the fuzz loop above never sends. */
+static void sim_scenario_meters_window_slots(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+    app_controller_t *controller = &sim->daemon.controller;
+
+    /* app_controller_on_mpc_mode ignores every engine-mode update while the Setup page (or the
+     * Sound page's Projects list) is open, by design; leave Setup/Projects first, since either
+     * can be wherever the fuzz loop's random page presses left it for this seed. */
+    controller->active_page = APP_PAGE_MIXER;
+
+    sim_send_engine_mode(sim, "Main Mode");
+    s61_assert(controller->active_page == APP_PAGE_TRACK);
+    (void)memset(&g_slot_capture, 0, sizeof(g_slot_capture));
+    app_controller_render_slots(controller, sim_capture_sink, &g_slot_capture);
+    s61_assert(strcmp(g_slot_capture.text[S_METERS], "main") == 0);
+    s61_assert(strcmp(g_slot_capture.text[S_WINDOW], "") == 0);
+
+    sim_send_engine_mode(sim, "Track Mixer");
+    s61_assert(controller->active_page == APP_PAGE_MIXER);
+    (void)memset(&g_slot_capture, 0, sizeof(g_slot_capture));
+    app_controller_render_slots(controller, sim_capture_sink, &g_slot_capture);
+    s61_assert(strcmp(g_slot_capture.text[S_METERS], "mixer") == 0);
+
+    sim_send_engine_mode(sim, "Arrange");
+    s61_assert(controller->active_page == APP_PAGE_ARRANGE);
+    (void)memset(&g_slot_capture, 0, sizeof(g_slot_capture));
+    app_controller_render_slots(controller, sim_capture_sink, &g_slot_capture);
+    s61_assert(strcmp(g_slot_capture.text[S_METERS], "arrange") == 0);
+
+    sim_send_engine_mode(sim, "Song");
+    s61_assert(controller->active_page == APP_PAGE_ARRANGE);
+    char expected[SLOT_SIZE];
+    (void)snprintf(
+        expected, sizeof(expected), "sequences %u",
+        (unsigned)controller->arrange.active_sequence_index);
+    (void)memset(&g_slot_capture, 0, sizeof(g_slot_capture));
+    app_controller_render_slots(controller, sim_capture_sink, &g_slot_capture);
+    s61_assert(strcmp(g_slot_capture.text[S_METERS], expected) == 0);
+
+    /* Leave Track/Main active so later scenarios start from the usual page. */
+    sim_send_engine_mode(sim, "Main Mode");
+}
+
+/* helper/app/app_daemon.c's app_daemon_handle_bank_shift_edge: on the Track page, tilting the
+ * 4-D encoder up/down shifts the visible 8-track bank by a full APP_BANK_TRACK_COUNT, clamped to
+ * APP_TRACK_INDEX_MAX. The fuzz loop above never injects a cursor-tilt bit (sim_button_bits has
+ * no CURSOR_* entry), so this is its first exercise. */
+static void sim_scenario_track_tilt_bank_shift(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+    app_controller_t *controller = &sim->daemon.controller;
+
+    s61_assert(controller->active_page == APP_PAGE_TRACK);
+    controller->first_track_index = 0u;
+
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(controller->first_track_index == APP_BANK_TRACK_COUNT);
+
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_CURSOR_UP);
+    s61_assert(controller->first_track_index == 0u);
+
+    /* Tilting up again at the bottom of the bank clamps instead of underflowing. */
+    sim_tap_flag_bit(sim, APP_DAEMON_FLAG_BIT_CURSOR_UP);
+    s61_assert(controller->first_track_index == 0u);
+}
+
+/* helper/app/app_controller.c's app_controller_on_knob: the Q-Links page dispatches every knob
+ * turn to app_controller_apply_qlink_knob, scaled by the Setup "Speed" option's coarse step. No
+ * HID flag bit reaches the Q-Links page directly (app_daemon_map_flag_bit has no entry for it),
+ * so the fuzz loop above never exercises this branch of the per-page knob dispatch table. */
+static void sim_scenario_qlinks_knob_dispatch(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+    app_controller_t *controller = &sim->daemon.controller;
+
+    s61_assert(app_options_set(&controller->options, APP_OPTION_SPEED, 1u) == APP_OPTIONS_OK);
+    controller->active_page = APP_PAGE_QLINKS;
+    controller->qlink_page_index = 0u;
+    controller->shift_held = false;
+    controller->qlinks[0].value_u8 = 50u;
+    controller->qlinks[0].is_used = false;
+
+    uint64_t commands_before = sim->metrics.mpc_commands_count;
+    int32_t mpc_qlink_expect = (int32_t)sim->mpc.qlink_value[0] + 1;
+    mpc_qlink_expect = (mpc_qlink_expect > 127) ? 127 : mpc_qlink_expect;
+
+    s61_assert(
+        app_controller_on_knob(controller, 0u, 1, sim->daemon.transport) == APP_CONTROLLER_OK);
+    sim_drain_mpc_rx(sim);
+
+    s61_assert(controller->qlinks[0].value_u8 == (uint8_t)(50u + APP_KNOB_STEP_COARSE));
+    s61_assert(controller->qlinks[0].is_used);
+    s61_assert(sim->metrics.mpc_commands_count == commands_before + 1u);
+    s61_assert(sim->mpc.qlink_value[0] == (uint8_t)mpc_qlink_expect);
+}
+
+/* helper/app/app_controller.c's app_controller_apply_first_page, run from the HELLO handler at
+ * every handshake: the Setup "First page" option picks the page (and Q-Links sub-page) the
+ * daemon lands on at connect/reconnect. Exercised through a real disconnect/reconnect, not a
+ * direct field write, so the option is proven to take live effect end to end. */
+static void sim_scenario_setup_option_first_page(sim_context_t *sim)
+{
+    s61_assert(sim != NULL);
+    app_controller_t *controller = &sim->daemon.controller;
+
+    s61_assert(
+        app_options_set(&controller->options, APP_OPTION_FIRST_PAGE, 3u) == APP_OPTIONS_OK);
+
+    sim_inject_disconnect_and_reinit(sim);
+
+    s61_assert(controller->active_page == APP_PAGE_QLINKS);
+    s61_assert(controller->qlink_page_index == 1u);
+
+    s61_assert(app_options_set(&controller->options, APP_OPTION_FIRST_PAGE, 0u) == APP_OPTIONS_OK);
+}
+
 static uint64_t sim_hash_bytes(const void *source_bytes, size_t source_bytes_len)
 {
     s61_assert(source_bytes != NULL);
@@ -808,6 +1090,18 @@ int main(int argc, char **argv)
 
     s61_assert(app_daemon_step(&g_sim.daemon) == APP_DAEMON_OK);
     sim_drain_mpc_rx(&g_sim);
+
+    /* Deterministic scenarios for behaviors the 10,000-tick random fuzz loop above never
+     * reaches: see each scenario function's own comment for which gap it covers. Order matters
+     * for the first two: the engine-mode scenario takes mpc_mode out of APP_MPC_MODE_UNKNOWN
+     * (otherwise app_controller_is_mpc_mode_active forwards every cursor tilt to the MPC
+     * instead of handling it locally) and leaves the daemon on the Track page. */
+    sim_scenario_fixed_velocity_swallow_keys(&g_sim);
+    sim_scenario_meters_window_slots(&g_sim);
+    sim_scenario_track_tilt_bank_shift(&g_sim);
+    sim_scenario_qlinks_knob_dispatch(&g_sim);
+    sim_scenario_setup_option_first_page(&g_sim);
+
     g_sim.metrics.screen_hash_s61 = sim_verify_model_screens("S61", &g_sim.daemon.controller);
     g_sim.metrics.screen_hash_s49 = sim_verify_model_screens("S49", &g_sim.daemon.controller);
 
@@ -815,12 +1109,15 @@ int main(int argc, char **argv)
     s61_assert(g_sim.metrics.sysex_roundtrip_count > SIM_TICK_COUNT);
     s61_assert(g_sim.metrics.handshake_count >= 5u);
     s61_assert(g_sim.metrics.ping_pong_count == SIM_TICK_COUNT / SIM_PING_PERIOD_TICKS);
-    s61_assert(g_sim.metrics.hid_reports_count == SIM_TICK_COUNT);
+    /* >= rather than ==: the deterministic scenarios above send their own HID reports, on top
+     * of the fuzz loop's one per tick. */
+    s61_assert(g_sim.metrics.hid_reports_count >= SIM_TICK_COUNT);
     s61_assert(g_sim.metrics.hid_led_reports_count > 0u);
     s61_assert(g_sim.metrics.mpc_commands_count > 0u);
     s61_assert(g_sim.metrics.disconnect_fault_count >= 4u);
     s61_assert(g_sim.metrics.overflow_fault_count >= 9u);
     s61_assert(g_sim.metrics.corrupt_frame_fault_count >= 100u);
+    s61_assert(g_sim.metrics.swallow_keys_count >= 2u);
 
     clock_t end_ticks = clock();
     double elapsed_ms = ((double)(end_ticks - start_ticks) * 1000.0) / (double)CLOCKS_PER_SEC;

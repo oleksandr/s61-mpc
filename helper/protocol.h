@@ -86,7 +86,19 @@ typedef enum {
     MSG_CMD_EFFECTS_RPC = 0x2Bu,
     MSG_CMD_WINDOW_ACTION = 0x2Cu,
     MSG_CMD_SELECT_TRACK = 0x2Du,
-    MSG_STATE_TRACK_META = 0x2Eu
+    MSG_STATE_TRACK_META = 0x2Eu,
+    /* 0x2F..0x35: encoder/cursor forwarding for MPC mode, popup button
+     * mirroring, CurrentMode/CurrentPopup sync, and the SwallowKeys
+     * handshake. */
+    MSG_CMD_NAV_DIAL = 0x2Fu,
+    MSG_CMD_NAV_BUTTON = 0x30u,
+    MSG_STATE_POPUP_BUTTONS = 0x31u,
+    MSG_CMD_POPUP_BUTTON = 0x32u,
+    MSG_STATE_ENGINE_MODE = 0x33u,
+    MSG_CMD_SWALLOW_KEYS = 0x34u,
+    MSG_STATE_SWALLOW_KEYS = 0x35u,
+    MSG_CMD_CLIP_TOOL = 0x36u,
+    MSG_STATE_TIME_SIGNATURE = 0x37u
 } protocol_message_type_t;
 
 size_t protocol_packed_bytes_len(size_t payload_bytes_len);

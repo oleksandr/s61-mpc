@@ -133,7 +133,7 @@ The encoder has two jobs. A white frame on the screens and white lights around t
 
 ## Build & Development
 
-`helper/out` holds prebuilt `v0.9.3` zero-`malloc` C11 helper binaries (`s61helper` for Gen 1 `armv7` and `s61helper64` for Gen 2 `aarch64`, with `screens.c` at `-O3`, 7-bit SysEx uplink + `CC 114/115/116` downlink framing, 3-buffer `/dmabuf` live metering, Gen 2 `/synths` scanning, ALSA key listener, and the `S61 Fixed Velocity` virtual port).
+`helper/out` holds prebuilt `v0.10.0` zero-`malloc` C11 helper binaries (`s61helper` for Gen 1 `armv7` and `s61helper64` for Gen 2 `aarch64`, with `screens.c` at `-O3`, 7-bit SysEx uplink + `CC 114/115/116` downlink framing, 3-buffer `/dmabuf` live metering, Gen 2 `/synths` scanning, ALSA key listener, and the `S61 Fixed Velocity` virtual port).
 
 The repository includes a [mise.toml](mise.toml) toolchain config (`zig`, `lua 5.4`, `ruff`, `uv`) and a root [Makefile](Makefile) for building, testing, bundling, and deploying:
 

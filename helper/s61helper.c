@@ -46,6 +46,7 @@
 #define S61_OPTIONS_FILENAME "options.txt"
 #define S61_SAMPLES_FILENAME "samples.txt"
 #define S61_PROJECTS_LUA_PATH "/tmp/s61fx/projects.lua"
+#define S61_FOLDER_LUA_PATH "/tmp/s61fx/folder.lua"
 
 enum {
     S61_SUPERVISOR_RESTART_COUNT_MAX = 5u,
@@ -88,6 +89,17 @@ typedef struct {
     int64_t next_blink_ms;
     bool blink_phase;
     uint8_t fixed_vel_applied;
+    /* Sound page's List/Effects sub-pages, mirrored so s61_sync_effects_backend_requests can
+     * tell "just opened" or "slot/kind changed" from "still showing the same one". */
+    bool backend_effects_slot_open;
+    uint8_t backend_effects_slot_index;
+    bool backend_instruments_open;
+    uint8_t backend_instruments_kind;
+    /* "Look on the drives" (docs/controls.md, "Projects"): same edge-detect shape as the two
+     * fields above, for the Browse view's current folder number. */
+    bool backend_folder_open;
+    uint8_t backend_folder_number;
+    bool browse_loaded;
 } s61_host_t;
 
 static s61_host_t g_host;
@@ -702,6 +714,127 @@ static void s61_load_projects_into_selector(s61_host_t *host)
     logf_("projects loaded into selector: %u entries", (unsigned)total_count);
 }
 
+/* docs/controls.md, "Projects": "Look on the drives". Mirrors s61_load_projects_into_selector
+ * above for a FOLDER_THERE answer (helper/instruments.c tell_folder): reads the same folder.lua
+ * lua/mpc_adapter.lua's poll_folder_file/resolve_folder_path read, into the Browse view's rows. */
+static void s61_load_folder_into_browser(s61_host_t *host)
+{
+    s61_assert(host != NULL);
+    host->browse_loaded = true;
+
+    char names[APP_BROWSE_ENTRIES_MAX][APP_SOUND_TEXT_BYTES_MAX];
+    bool is_folder[APP_BROWSE_ENTRIES_MAX];
+    uint8_t folder_numbers[APP_BROWSE_ENTRIES_MAX];
+    uint8_t count = app_backend_load_folder_file(
+        S61_FOLDER_LUA_PATH, names, is_folder, folder_numbers, APP_BROWSE_ENTRIES_MAX);
+
+    app_pages_sound_set_browse_entries(
+        &host->daemon.controller.sound,
+        (const char (*)[APP_SOUND_TEXT_BYTES_MAX])names,
+        is_folder,
+        folder_numbers,
+        count);
+    host->daemon.slots_dirty = true;
+    logf_("folder loaded into browser: %u entries", (unsigned)count);
+}
+
+/* "Look on the drives": same edge-detect shape as the effects-slot/instruments-kind blocks in
+ * s61_sync_effects_backend_requests below (its own tail calls this), split out to keep that
+ * function's body under TigerStyle's line bound. Requests helper/instruments.c's 'S n' only
+ * while the Browse view is the one actually shown, and only when the folder number it wants
+ * changed (descend/ascend), never on every tick the same folder stays open. */
+static void s61_sync_folder_backend_request(s61_host_t *host, const app_controller_t *controller)
+{
+    s61_assert(host != NULL);
+    s61_assert(controller != NULL);
+
+    bool on_browse = controller->active_page == APP_PAGE_SOUND &&
+        controller->sound.active_page == APP_SOUND_PAGE_LIST &&
+        controller->sound.list.kind == APP_LIST_KIND_PROJECTS &&
+        controller->sound.project_view == APP_PROJECT_VIEW_BROWSE;
+    if (!on_browse) {
+        host->backend_folder_open = false;
+        return;
+    }
+
+    uint8_t number = controller->sound.browse_folder_number;
+    if (!host->backend_folder_open || number != host->backend_folder_number) {
+        if (app_backend_request_folder(&host->backend, number)) {
+            host->backend_folder_open = true;
+            host->backend_folder_number = number;
+            host->browse_loaded = false;
+        }
+    }
+}
+
+/*
+ * Drives helper/effects.c's and helper/instruments.c's letter-command queue (app_backend.h)
+ * from the Sound page's own state, re-issued each tick the page/slot/kind stays the same so it
+ * is a no-op: app_backend_request_effects_slot/_instruments are themselves idempotent per call
+ * (they only drop on range error), so the edge-detect here exists to avoid flooding the MIDI
+ * link with a repeat request every 50ms rather than to keep correctness.
+ *
+ * docs/controls.md, "Instruments, keygroups, and kits": F1/F2/F3 on a plugin track list
+ * instruments (instruments.h I 0); on a keygroup or drum track, keygroups (I 1) or kits (I 2).
+ * The Effects page's own F-list (FXLIST) instead opens with effects.h's O (open list for slot).
+ */
+static void s61_sync_effects_backend_requests(s61_host_t *host)
+{
+    s61_assert(host != NULL);
+    if (effects_fd() < 0) {
+        /* effects_start() never ran or failed (see s61_host_init): app_backend_send_cmd would
+         * still count a "sent" command that s61_backend_send_effects_cmd silently drops, so
+         * pending_commands_count would drift until the bound trips on every later tick. */
+        host->backend_effects_slot_open = false;
+        host->backend_instruments_open = false;
+        return;
+    }
+    const app_controller_t *controller = &host->daemon.controller;
+    bool on_sound_page = controller->active_page == APP_PAGE_SOUND;
+    const app_sound_list_t *list = &controller->sound.list;
+
+    /* The Effects page itself, or the List page browsing FXLIST (the slot row's own F-list,
+     * app_pages_sound_render_list's S_FX_LIST_SLOT): both show slot selected_slot_index's
+     * effects, so both open it with effects.h's O (app_backend_request_effects_slot). */
+    bool on_effects_slot =
+        on_sound_page && controller->sound.active_page == APP_SOUND_PAGE_EFFECTS;
+    bool on_fxlist = on_sound_page &&
+        controller->sound.active_page == APP_SOUND_PAGE_LIST &&
+        list->kind == APP_LIST_KIND_FXLIST;
+    if (on_effects_slot || on_fxlist) {
+        uint8_t slot = controller->sound.selected_slot_index;
+        if (!host->backend_effects_slot_open || slot != host->backend_effects_slot_index) {
+            if (app_backend_request_effects_slot(&host->backend, slot)) {
+                host->backend_effects_slot_open = true;
+                host->backend_effects_slot_index = slot;
+            }
+        }
+    } else {
+        host->backend_effects_slot_open = false;
+    }
+
+    /* The List page browsing instruments, keygroups, or kits (not FXLIST/PROJECTS, handled
+     * above/by app_backend_request_projects): opens with instruments.h's I. */
+    bool on_instruments_list = on_sound_page &&
+        controller->sound.active_page == APP_SOUND_PAGE_LIST &&
+        list->kind != APP_LIST_KIND_FXLIST &&
+        list->kind != APP_LIST_KIND_PROJECTS;
+    if (on_instruments_list) {
+        /* instruments.h I: 0 = instruments, 1 = keygroups, 2 = drum kits (app_list_kind_t's
+         * PLUGINS/KEYGROUPS/KITS are 1/2/3, one past the instruments.h numbering). */
+        uint8_t kind = (uint8_t)list->kind - 1u;
+        if (!host->backend_instruments_open || kind != host->backend_instruments_kind) {
+            if (app_backend_request_instruments(&host->backend, kind)) {
+                host->backend_instruments_open = true;
+                host->backend_instruments_kind = kind;
+            }
+        }
+    } else {
+        host->backend_instruments_open = false;
+    }
+    s61_sync_folder_backend_request(host, controller);
+}
+
 static void s61_drain_key_events(s61_host_t *host)
 {
     s61_assert(host != NULL);
@@ -801,6 +934,12 @@ static void s61_poll_and_tick(s61_host_t *host)
     } else if (!host->projects_loaded) {
         s61_load_projects_into_selector(host);
     }
+    if (!host->backend.folder_ready) {
+        host->browse_loaded = false;
+    } else if (!host->browse_loaded) {
+        s61_load_folder_into_browser(host);
+    }
+    s61_sync_effects_backend_requests(host);
 
     bool usb_hung_up = false;
     bool usb_readable = false;

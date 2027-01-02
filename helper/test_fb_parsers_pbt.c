@@ -293,6 +293,12 @@ static void check_meters_on_picture(struct picture *p, const pbt_ctx_t *ctx)
     PBT_CHECK(p->looks >= prev_looks, ctx);
     prev_looks = p->looks;
 
+    int main_width = meters_main_width(p);
+    PBT_CHECK(main_width >= 0 && main_width <= 2, ctx);
+    PBT_CHECK(main_width == 0 || main_ok == 1, ctx);
+    PBT_CHECK(p->looks >= prev_looks, ctx);
+    prev_looks = p->looks;
+
     struct strip main_strips[2];
     meters_read_main(p, main_strips);
     PBT_CHECK(p->looks >= prev_looks, ctx);
@@ -357,9 +363,59 @@ static void test_meters_pure_helpers(uint64_t seed)
     PBT_CHECK(fabs(meters_db(METER_FULL) - 6.0) < 1e-9, &ctx);
 }
 
+// Draws the Main page at its narrow or wide layout (see the `narrow`/`wide` struct main_page in
+// meters.c) and checks meters_main_width tells the two apart. No Lua consumer of the width yet.
+static void draw_main_narrow(int turned, uint32_t color, int left, int right)
+{
+    fb_fill_rect(turned, 0, 0, 1280, 800, 0x171717u);
+    fb_fill_rect(turned, 120, 118, 64, 612, 0x242428u);
+    fb_fill_rect(turned, 188, 118, 64, 612, 0x242428u);
+    fb_fill_rect(turned, 120, 118, 64, 5, color);
+    fb_fill_rect(turned, 188, 118, 64, 5, 0xA2A9ADu);
+    fb_fill_rect(turned, 134, 730 - left, 34, left, color);
+    fb_fill_rect(turned, 202, 730 - right, 34, right, 0xA2A9ADu);
+}
+
+static void draw_main_wide(int turned, uint32_t color, int left, int right)
+{
+    fb_fill_rect(turned, 0, 0, 1280, 800, 0x171717u);
+    fb_fill_rect(turned, 120, 118, 268, 612, 0x242428u);
+    fb_fill_rect(turned, 392, 118, 268, 612, 0x242428u);
+    fb_fill_rect(turned, 120, 118, 268, 5, color);
+    fb_fill_rect(turned, 392, 118, 268, 5, 0xA2A9ADu);
+    fb_fill_rect(turned, 141, 674 - left, 22, left, color);
+    fb_fill_rect(turned, 413, 674 - right, 22, right, 0xA2A9ADu);
+}
+
+static void test_meters_main_width_exact(const pbt_ctx_t *base_ctx)
+{
+    pbt_ctx_t ctx = *base_ctx;
+    for (int turned = 0; turned <= 1; ++turned) {
+        ctx.turned = turned;
+        struct picture pic = { g_fb, turned, 0UL };
+
+        ctx.case_index++;
+        draw_main_narrow(turned, 0x00AAFFu, METER_FULL, METER_FULL / 2);
+        PBT_CHECK(meters_main_shown(&pic) == 1, &ctx);
+        PBT_CHECK(meters_main_width(&pic) == 1, &ctx);
+
+        ctx.case_index++;
+        draw_main_wide(turned, 0x00AAFFu, METER_FULL, METER_FULL / 2);
+        PBT_CHECK(meters_main_shown(&pic) == 1, &ctx);
+        PBT_CHECK(meters_main_width(&pic) == 2, &ctx);
+
+        ctx.case_index++;
+        fb_fill_solid(0x171717u);
+        PBT_CHECK(meters_main_shown(&pic) == 0, &ctx);
+        PBT_CHECK(meters_main_width(&pic) == 0, &ctx);
+    }
+}
+
 static void run_meters_suite(uint64_t seed)
 {
     test_meters_pure_helpers(seed);
+    pbt_ctx_t exact_ctx = { "meters_main_width", seed, 0u, 0 };
+    test_meters_main_width_exact(&exact_ctx);
     prng_t rng;
     prng_init(&rng, seed ^ 0x11111111ULL);
     pbt_ctx_t ctx = { "meters", seed, 0u, 0 };
@@ -695,11 +751,11 @@ static void fb_synth_sequences(int turned, prng_t *rng, int mode)
 static void check_sequences_step(struct picture *p, const pbt_ctx_t *ctx)
 {
     int shown = sequences_shown(p);
-    PBT_CHECK(shown >= SEQ_NOTHING && shown <= SEQ_KEYBOARD, ctx);
+    PBT_CHECK(shown >= SEQ_NOTHING && shown <= SEQ_MAIN_WIDE, ctx);
 
     int flags = sequences_look(p, &g_seq_view);
     PBT_CHECK((flags & ~(SEQ_CHANGED | SEQ_AGAIN | SEQ_NAMES)) == 0, ctx);
-    PBT_CHECK(g_seq_view.screen >= SEQ_NOTHING && g_seq_view.screen <= SEQ_KEYBOARD, ctx);
+    PBT_CHECK(g_seq_view.screen >= SEQ_NOTHING && g_seq_view.screen <= SEQ_MAIN_WIDE, ctx);
     PBT_CHECK(g_seq_view.current >= 0 && g_seq_view.current <= SEQUENCES, ctx);
     PBT_CHECK(g_seq_view.end >= 0, ctx);
     PBT_CHECK(g_seq_view.song >= 0, ctx);

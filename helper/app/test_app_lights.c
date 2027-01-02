@@ -72,9 +72,9 @@ static void test_encoder_ring_white_vs_red(void)
     app_lights_init(&lights, APP_KEY_COUNT_S61, 36u);
 
     uint8_t report[APP_LIGHTS_BUTTON_REPORT_BYTES];
-    uint8_t white_dim = (uint8_t)(APP_LIGHTS_COLOR_WHITE_HUE * 4u);
+    uint8_t white_dim = (uint8_t)(APP_LIGHTS_COLOR_WHITE_HUE * 4u + 1u);
     uint8_t white_bright = (uint8_t)(APP_LIGHTS_COLOR_WHITE_HUE * 4u + 3u);
-    uint8_t red_dim = (uint8_t)(APP_LIGHTS_COLOR_RED_HUE * 4u);
+    uint8_t red_dim = (uint8_t)(APP_LIGHTS_COLOR_RED_HUE * 4u + 1u);
     uint8_t red_bright = (uint8_t)(APP_LIGHTS_COLOR_RED_HUE * 4u + 3u);
 
     /* S61 page mode: white directional ring. */

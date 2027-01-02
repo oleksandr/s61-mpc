@@ -60,17 +60,27 @@ enum {
     APP_DAEMON_FLAG_BIT_BANK_PREV = 23u,
     APP_DAEMON_FLAG_BIT_MUTE = 24u,
     APP_DAEMON_FLAG_BIT_SOLO = 25u,
-    APP_DAEMON_FLAG_BIT_PAGE_CLIPS = 26u,
-    APP_DAEMON_FLAG_BIT_QLINK_PAGE = 27u,
+    /* Scene and Pattern are real hardware buttons (baseline fork's modeButtons[26]/[27]):
+     * they open Arrange/Notes, or Clips/Step Sequencer with Shift. Neither is a "page" bit;
+     * app_controller.c reads them as APP_BTN_SCENE/APP_BTN_PATTERN. */
+    APP_DAEMON_FLAG_BIT_SCENE = 26u,
+    APP_DAEMON_FLAG_BIT_PATTERN = 27u,
     APP_DAEMON_FLAG_BIT_PAGE_TRACK = 28u,
     APP_DAEMON_FLAG_BIT_CLEAR = 29u,
     APP_DAEMON_FLAG_BIT_KEY_MODE = 30u,
     APP_DAEMON_FLAG_BIT_PAGE_MIXER = 32u,
-    APP_DAEMON_FLAG_BIT_PAGE_QLINKS = 33u,
+    /* Plug-in is a real hardware button (baseline fork's mpcButtons[33], "programEdit"): it
+     * opens Plugin and sound settings, or the Q-Links window with Shift. */
+    APP_DAEMON_FLAG_BIT_PLUGIN = 33u,
     APP_DAEMON_FLAG_BIT_BROWSER = 34u,
     APP_DAEMON_FLAG_BIT_PAGE_SETUP = 35u,
     APP_DAEMON_FLAG_BIT_INSTANCE = 36u,
-    APP_DAEMON_FLAG_BIT_ENCODER_MODE = 36u,
+    /* No APP_DAEMON_FLAG_BIT_ENCODER_MODE: docs/controls.md's "4-D encoder" and "Buttons"
+     * sections, and the baseline fork, name no separate hardware button for the encoder's
+     * S61/MPC mode switch. The only documented manual switch is pushing the encoder on the
+     * Track page (app_controller_encoder_local), which does not go through this flag-bit
+     * table. A prior constant aliased this name to bit 36, colliding with Instance; removed
+     * rather than guessed at a replacement bit that does not exist. */
     APP_DAEMON_FLAG_BIT_MIDI = 37u,
     APP_DAEMON_FLAG_BIT_ENCODER_TOUCH = 42u,
     APP_DAEMON_FLAG_BIT_ENCODER_PUSH = 43u,

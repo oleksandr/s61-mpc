@@ -137,6 +137,29 @@ bool app_backend_request_instruments(app_backend_t *be, uint8_t kind)
     return true;
 }
 
+// docs/controls.md, "Projects": "Look on the drives". Sends helper/instruments.c's 'S n'
+// (tell_folder), following app_backend_request_effects_slot/_instruments's exact pattern: folder
+// numbers ride the same biased byte as every other command's argument, so they share its bound.
+bool app_backend_request_folder(app_backend_t *be, uint8_t number)
+{
+    s61_assert(be != NULL);
+    if ((int)number > APP_BACKEND_ARG_MAX) {
+        be->commands_dropped_count += 1u;
+        return false;
+    }
+    const uint8_t cmd[2] = {
+        (uint8_t)'S',
+        (uint8_t)(APP_BACKEND_CMD_BIAS + (int)number)
+    };
+    if (!app_backend_send_cmd(be, cmd, 2u)) {
+        return false;
+    }
+    be->folder_ready = false;
+    be->folder_failed = false;
+    be->project_large = false;
+    return true;
+}
+
 bool app_backend_nav(app_backend_t *be, uint8_t cmd_char, int8_t delta)
 {
     s61_assert(be != NULL);
@@ -190,6 +213,15 @@ uint32_t app_backend_drain_answers(app_backend_t *be, uint32_t budget_max)
         } else if (answer == EFFECTS_CLOSED || answer == INSTRUMENTS_CLOSED ||
                    answer == EFFECTS_LOAD || answer == INSTRUMENTS_LOAD) {
             be->active_list_open = false;
+        } else if (answer == FOLDER_THERE) {
+            be->folder_ready = true;
+            be->folder_failed = false;
+        } else if (answer == FOLDER_FAILED) {
+            be->folder_ready = false;
+            be->folder_failed = true;
+        } else if (answer == PROJECT_LARGE) {
+            be->folder_ready = false;
+            be->project_large = true;
         }
         char msg[64];
         (void)snprintf(msg, sizeof(msg), "effects answer drained: %d", answer);
@@ -494,4 +526,145 @@ uint8_t app_backend_load_projects_file(
     s61_assert(bytes_read <= sizeof(read_buf));
 
     return app_backend_parse_projects_lua(read_buf, bytes_read, names_out, names_cap);
+}
+
+// Position just past a quoted Lua string's closing quote, or line_end if it never closes.
+// Only needs to find the quote, not decode it (app_backend_decode_lua_string does that over
+// the same range once this has located where the range ends).
+static size_t app_backend_find_string_end(const uint8_t *bytes, size_t pos, size_t end)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(pos <= end);
+    while (pos < end) {
+        uint8_t b = bytes[pos++];
+        if (b == (uint8_t)'"') {
+            return pos;
+        }
+        if (b == (uint8_t)'\\' && pos < end) {
+            pos += 1u;
+        }
+    }
+    return pos;
+}
+
+// One row of helper/instruments.c FOLDER_FILE (tell_folder): { "name", number } for a
+// sub-folder, { "name", "path", "when", number } for a project file. Tells the two shapes
+// apart the same way lua/mpc_adapter.lua's resolve_folder_path does: whether the field right
+// after the name is a quoted path or a bare number.
+static bool app_backend_parse_folder_row(
+    const uint8_t *bytes,
+    size_t line_start,
+    size_t line_end,
+    char name_out[APP_SOUND_TEXT_BYTES_MAX],
+    bool *is_folder_out,
+    uint8_t *folder_number_out)
+{
+    s61_assert(bytes != NULL);
+    s61_assert(line_start <= line_end);
+    s61_assert(name_out != NULL);
+    s61_assert(is_folder_out != NULL);
+    s61_assert(folder_number_out != NULL);
+
+    size_t pos = app_backend_skip_hws(bytes, line_start, line_end);
+    if (pos >= line_end || bytes[pos] != (uint8_t)'{') {
+        return false;
+    }
+    pos = app_backend_skip_hws(bytes, pos + 1u, line_end);
+    if (pos >= line_end || bytes[pos] != (uint8_t)'"') {
+        return false;
+    }
+    size_t name_start = pos + 1u;
+    size_t name_end = app_backend_find_string_end(bytes, name_start, line_end);
+    if (!app_backend_decode_lua_string(bytes, name_start, name_end, name_out)) {
+        return false;
+    }
+
+    pos = app_backend_skip_hws(bytes, name_end, line_end);
+    if (pos >= line_end || bytes[pos] != (uint8_t)',') {
+        return false;
+    }
+    pos = app_backend_skip_hws(bytes, pos + 1u, line_end);
+    if (pos < line_end && bytes[pos] == (uint8_t)'"') {
+        *is_folder_out = false;
+        *folder_number_out = 0u;
+        return true;
+    }
+
+    uint32_t value = 0u;
+    bool any_digit = false;
+    while (pos < line_end && bytes[pos] >= (uint8_t)'0' && bytes[pos] <= (uint8_t)'9') {
+        value = (value * 10u) + (uint32_t)(bytes[pos] - (uint8_t)'0');
+        value = (value > 255u) ? 255u : value;
+        pos += 1u;
+        any_digit = true;
+    }
+    if (!any_digit) {
+        return false;
+    }
+    *is_folder_out = true;
+    *folder_number_out = (uint8_t)value;
+    return true;
+}
+
+uint8_t app_backend_parse_folder_lua(
+    const uint8_t *bytes,
+    size_t bytes_len,
+    char names_out[][APP_SOUND_TEXT_BYTES_MAX],
+    bool is_folder_out[],
+    uint8_t folder_number_out[],
+    uint8_t entries_cap)
+{
+    s61_assert(names_out != NULL || entries_cap == 0u);
+    s61_assert(bytes != NULL || bytes_len == 0u);
+
+    if (entries_cap == 0u || bytes == NULL || bytes_len == 0u) {
+        return 0u;
+    }
+
+    uint8_t count = 0u;
+    size_t pos = 0u;
+    while (pos < bytes_len && count < entries_cap) {
+        size_t line_end = pos;
+        while (line_end < bytes_len && bytes[line_end] != (uint8_t)'\n') {
+            line_end += 1u;
+        }
+        bool is_folder = false;
+        uint8_t folder_number = 0u;
+        if (app_backend_parse_folder_row(
+                bytes, pos, line_end, names_out[count], &is_folder, &folder_number)) {
+            is_folder_out[count] = is_folder;
+            folder_number_out[count] = folder_number;
+            count += 1u;
+        }
+        pos = (line_end < bytes_len) ? (line_end + 1u) : bytes_len;
+    }
+
+    s61_assert(count <= entries_cap);
+    return count;
+}
+
+uint8_t app_backend_load_folder_file(
+    const char *path,
+    char names_out[][APP_SOUND_TEXT_BYTES_MAX],
+    bool is_folder_out[],
+    uint8_t folder_number_out[],
+    uint8_t entries_cap)
+{
+    s61_assert(names_out != NULL || entries_cap == 0u);
+    if (entries_cap == 0u || path == NULL || path[0] == '\0') {
+        return 0u;
+    }
+
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return 0u;
+    }
+
+    static uint8_t read_buf[APP_BACKEND_PROJECTS_FILE_BYTES_MAX];
+    size_t bytes_read = fread(read_buf, 1u, sizeof(read_buf), fp);
+    (void)fclose(fp);
+    s61_assert(bytes_read <= sizeof(read_buf));
+
+    return app_backend_parse_folder_lua(
+        read_buf, bytes_read, names_out, is_folder_out, folder_number_out, entries_cap);
 }

@@ -360,7 +360,9 @@ static int run_screens_execute_locked(screen_worker_t *w, double *out_start) {
 
 static void *run_screens(void *unused) {
     (void)unused;
+#if defined(__linux__)
     (void)setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5); // MPC's own work goes first
+#endif
 
     // Intentional daemon event loop: runs for the lifetime of the helper process, sleeping on
     // `changed` when idle or disconnected.

@@ -18,6 +18,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#if defined(__APPLE__)
+#define st_mtim st_mtimespec  // Darwin's struct stat names the nanosecond mtime field differently.
+#endif
+
 #define LIB_ARENA_BYTES_MAX ((size_t)64 << 20)
 #define LIB_ALIGN_BYTES ((size_t)16)
 #define LIB_BLOCK_HDR_BYTES ((size_t)32)
@@ -359,7 +363,10 @@ static int (*gz_write)(void *, const void *, unsigned);
 static int (*gz_close)(void *);
 
 int load_zlib(void) {
+    // The MPC is Linux, where this is zlib's name; dylib is tried so the native host tests
+    // (this function is not hardware-specific) also find zlib on macOS.
     void *z = dlopen("libz.so.1", RTLD_NOW);
+    if (!z) z = dlopen("libz.dylib", RTLD_NOW);
     if (!z) return 0;
     void *sym_open = dlsym(z, "gzopen");
     void *sym_read = dlsym(z, "gzread");

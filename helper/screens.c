@@ -1838,7 +1838,10 @@ static void page_fxlist(void) {
     int slot = number_of(S_FX_LIST_SLOT);
     const char *of_pad = strchr(text_of(S_FX_LIST_SLOT), ' ');
     char what[2 * SLOT_SIZE + 24], place[SLOT_SIZE + 8] = "";
-    if (of_pad) snprintf(place, sizeof place, "Pad%s  ", of_pad);
+    if (of_pad) {
+        int keygroup = strncmp(of_pad, " KG", 3) == 0;
+        snprintf(place, sizeof place, "%s%s  ", keygroup ? "" : "Pad", of_pad + keygroup);
+    }
     snprintf(what, sizeof what, "%sAll four slots", place);
     if (!racks && within(slot, 1, FX_SLOTS)) {
         const char *fx = is_set(S_FX_NAME + slot - 1) ? text_of(S_FX_NAME + slot - 1)
@@ -2522,7 +2525,8 @@ static void sequence_band(int song) {
         text(194, y, how[k], F_LABEL, LABEL, LEFT, 0);
         text(234, y, text_of(S_JOB + k), F_LABEL, WHITE, LEFT, 236);
     }
-    if (is_set(S_SEQ_AWAY)) encoder_frame(188, SONG_Y + 1, 286, 34);
+    // Frame only once the pushed job is named; else it frames a row still holding its old value.
+    if (is_set(S_SEQ_AWAY) && is_set(S_JOB + 1)) encoder_frame(188, SONG_Y + 1, 286, 34);
     split_position(part);
     snprintf(value, sizeof value, "%.11s: %.11s: %.11s", part[0], part[1], part[2]);
     if (number_of(S_PLAYING)) icon(I_PLAY, 490, SONG_Y + 10, PLAY);

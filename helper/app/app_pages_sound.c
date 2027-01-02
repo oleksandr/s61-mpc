@@ -15,6 +15,9 @@ S61_STATIC_ASSERT(
 S61_STATIC_ASSERT(APP_LIST_RIGHT_ROWS == 6u, "Right list rows must match S_FX_ITEM");
 S61_STATIC_ASSERT(APP_SOUND_KNOB_COUNT == 8u, "Sound knob count must match S_KNOB_NAME");
 S61_STATIC_ASSERT(
+    APP_FX_SLOT_COUNT * 2u == APP_SOUND_KNOB_COUNT,
+    "Each FX slot must pair a preset knob with a bypass knob (docs/controls.md, \"Effects\")");
+S61_STATIC_ASSERT(
     APP_SOUND_TEXT_BYTES_MAX < SLOT_SIZE,
     "Sound text buffer must fit inside SLOT_SIZE");
 S61_STATIC_ASSERT(APP_SETTINGS_PAGE_COUNT == 7u, "Settings page tabs must match F1-F7");
@@ -45,6 +48,12 @@ static const char *app_pages_sound_project_view_label(
     const app_pages_sound_t *state,
     uint16_t index);
 static void app_pages_sound_sync_project_view_list(app_pages_sound_t *state);
+static bool app_pages_sound_push_browse_row(
+    app_pages_sound_t *state,
+    uint32_t abs_idx,
+    uint8_t *rpc_op_out,
+    uint8_t *rpc_arg_a_out,
+    uint8_t *rpc_arg_b_out);
 static void app_pages_sound_emit_knobs(
     const app_sound_knob_t knobs[APP_SOUND_KNOB_COUNT],
     uint8_t focus_index,
@@ -319,11 +328,21 @@ static app_sound_status_t app_pages_sound_scroll_projects(
 
     list->scroll_offset = scroll;
     list->left_cursor_row = (uint8_t)((uint16_t)abs_next - scroll);
+    // total_item_count must hold the true total (including MAIN's trailing "Look on the
+    // drives" row) while update_scrollbar computes the scrollbar and re-clamps scroll_offset
+    // against it, or both would come out one row short.
     list->total_item_count = total;
     if (state->project_view == APP_PROJECT_VIEW_MAIN) {
         state->project_scroll_offset = scroll;
     }
     app_pages_sound_update_scrollbar(list);
+    // Now restore it to project_catalog_count: app_pages_sound_scroll_list's and push_project's
+    // own guards compare the two to tell a genuine catalog-backed MAIN list apart from one some
+    // other path (e.g. a test's raw MSG_STATE_LIST) populated instead, and that comparison must
+    // keep holding across repeated scrolls.
+    if (state->project_view == APP_PROJECT_VIEW_MAIN) {
+        list->total_item_count = (uint16_t)state->project_catalog_count;
+    }
     return APP_SOUND_OK;
 }
 
@@ -335,10 +354,17 @@ app_sound_status_t app_pages_sound_scroll_list(
     s61_assert(state->list.active_side < APP_LIST_SIDE_COUNT);
 
     app_sound_list_t *list = &state->list;
+    /* The third disjunct catches a small MAIN catalog that app_pages_sound_set_projects just
+     * populated (list.total_item_count == project_catalog_count exactly, the same test
+     * project_view_total/_label use): it must still route through scroll_projects so its total()
+     * can add MAIN's trailing "Look on the drives" row. A list.kind == PROJECTS populated by
+     * some other path (e.g. raw MSG_STATE_LIST in tests, total_item_count from the wire instead)
+     * does not match, and keeps the plain same-page row move below. */
     if (list->kind == APP_LIST_KIND_PROJECTS &&
         list->active_side == APP_LIST_SIDE_LEFT &&
         (state->project_view != APP_PROJECT_VIEW_MAIN ||
-         state->project_catalog_count > APP_LIST_LEFT_ROWS)) {
+         state->project_catalog_count > APP_LIST_LEFT_ROWS ||
+         list->total_item_count == (uint16_t)state->project_catalog_count)) {
         return app_pages_sound_scroll_projects(state, delta);
     }
     uint8_t row_count =
@@ -546,6 +572,18 @@ bool app_pages_sound_project_back(app_pages_sound_t *state)
     s61_assert(state != NULL);
     s61_assert(state->project_view < APP_PROJECT_VIEW_COUNT);
 
+    if (state->project_view == APP_PROJECT_VIEW_BROWSE) {
+        if (state->browse_depth > 0u) {
+            state->browse_depth--;
+            state->browse_folder_number = state->browse_stack[state->browse_depth];
+            state->browse_entry_count = 0u;
+            app_pages_sound_sync_project_view_list(state);
+            return true;
+        }
+        state->project_view = APP_PROJECT_VIEW_MAIN;
+        app_pages_sound_sync_project_view_list(state);
+        return true;
+    }
     if (state->project_view == APP_PROJECT_VIEW_MAIN) {
         return false;
     }
@@ -554,6 +592,60 @@ bool app_pages_sound_project_back(app_pages_sound_t *state)
     app_pages_sound_sync_project_view_list(state);
     s61_assert(state->project_view == APP_PROJECT_VIEW_MAIN);
     return true;
+}
+
+// docs/controls.md, "Projects": "Look on the drives" at the end of the power-on list, reached
+// by pushing that row (app_pages_sound_push_project). Requests folder 0 (the drives) the same
+// way app_pages_sound_open_projects asks for the power-on list: s61helper.c's per-tick sync
+// notices project_view == BROWSE and issues app_backend_request_folder for browse_folder_number.
+void app_pages_sound_open_browse(app_pages_sound_t *state)
+{
+    s61_assert(state != NULL);
+
+    state->project_view = APP_PROJECT_VIEW_BROWSE;
+    state->browse_folder_number = 0u;
+    state->browse_depth = 0u;
+    state->browse_entry_count = 0u;
+    state->active_page = APP_SOUND_PAGE_LIST;
+    state->list.kind = APP_LIST_KIND_PROJECTS;
+    state->list.active_side = APP_LIST_SIDE_LEFT;
+    app_pages_sound_sync_project_view_list(state);
+}
+
+// A FOLDER_THERE answer (helper/instruments.c tell_folder), parsed by the host into plain rows:
+// is_folder[i] tells a sub-folder (folder_numbers[i] is its own walked number, for a later
+// descend) from a project file (resolve_folder_path opens it by row position, not by number).
+void app_pages_sound_set_browse_entries(
+    app_pages_sound_t *state,
+    const char names[][APP_SOUND_TEXT_BYTES_MAX],
+    const bool *is_folder,
+    const uint8_t *folder_numbers,
+    uint8_t count)
+{
+    s61_assert(state != NULL);
+    s61_assert(count == 0u || (names != NULL && is_folder != NULL && folder_numbers != NULL));
+
+    uint8_t bounded = (count > APP_BROWSE_ENTRIES_MAX) ? (uint8_t)APP_BROWSE_ENTRIES_MAX : count;
+    state->browse_entry_count = bounded;
+    for (uint8_t i = 0u; i < bounded; i++) {
+        app_pages_sound_copy_text(
+            state->browse_entries[i], sizeof(state->browse_entries[i]), names[i]);
+        state->browse_is_folder[i] = is_folder[i];
+        state->browse_folder_numbers[i] = folder_numbers[i];
+    }
+    if (state->project_view == APP_PROJECT_VIEW_BROWSE) {
+        app_pages_sound_sync_project_view_list(state);
+    }
+}
+
+// docs/controls.md, "Projects": "it shows both numbers, and you choose Go back or Open it
+// anyway". Remembers the OPEN_PROJECT arg_a a PROJECT_LARGE answer (helper/instruments.c
+// check_project) was about, so push on MEMORY_WARN's row 1 can still send it.
+void app_pages_sound_open_memory_warn(app_pages_sound_t *state, uint8_t project_arg)
+{
+    s61_assert(state != NULL);
+    state->memory_warn_project_arg = project_arg;
+    (void)app_pages_sound_set_project_view(state, APP_PROJECT_VIEW_MEMORY_WARN);
 }
 
 app_sound_status_t app_pages_sound_set_settings_header(
@@ -743,6 +835,75 @@ app_sound_status_t app_pages_sound_set_matrix_field(
     return APP_SOUND_OK;
 }
 
+// Opens or closes the chooser for the field in focus: the list of sources, targets, or shapers
+// that docs/controls.md describes under "Mod matrix". Entering it drops any stale S_CHOICE_NOW
+// from a previous chooser; the caller repopulates rows with app_pages_sound_set_matrix_choice_row.
+app_sound_status_t app_pages_sound_set_matrix_choosing(
+    app_pages_sound_t *state,
+    bool choosing)
+{
+    s61_assert(state != NULL);
+
+    state->matrix.choosing = choosing;
+    if (choosing) {
+        state->matrix.in_fields = true;
+        state->matrix.active_row = APP_SOUND_FOCUS_NONE;
+    }
+    s61_assert(state->matrix.choosing == choosing);
+    return APP_SOUND_OK;
+}
+
+// One row of the chooser's plain-text list (not a point): reuses the row slots that
+// app_pages_sound_set_matrix_row fills with "point|amount|source|destination" otherwise.
+app_sound_status_t app_pages_sound_set_matrix_choice_row(
+    app_pages_sound_t *state,
+    uint8_t row_index,
+    const char *label)
+{
+    s61_assert(state != NULL);
+    s61_assert(label != NULL);
+
+    if (row_index >= APP_MATRIX_VISIBLE_ROWS) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    app_matrix_row_t *row = &state->matrix.rows[row_index];
+    row->is_used = (label[0] != '\0');
+    row->point_number = 0u;
+    row->amount[0] = '\0';
+    row->destination[0] = '\0';
+    app_pages_sound_copy_text(row->source, sizeof(row->source), label);
+
+    uint8_t used = 0u;
+    for (uint8_t i = 0u; i < APP_MATRIX_VISIBLE_ROWS; i++) {
+        if (state->matrix.rows[i].is_used) {
+            used = (uint8_t)(i + 1u);
+        }
+    }
+    state->matrix.row_count = used;
+    if (used == 0u) {
+        state->matrix.cursor_row = 0u;
+    } else if (state->matrix.cursor_row >= used) {
+        state->matrix.cursor_row = (uint8_t)(used - 1u);
+    }
+    return APP_SOUND_OK;
+}
+
+// S_CHOICE_NOW: the chooser row whose value is already in use for the field, or NONE.
+app_sound_status_t app_pages_sound_set_matrix_active_row(
+    app_pages_sound_t *state,
+    uint8_t row_index)
+{
+    s61_assert(state != NULL);
+
+    if (row_index != APP_SOUND_FOCUS_NONE && row_index >= APP_MATRIX_VISIBLE_ROWS) {
+        return APP_SOUND_ERR_RANGE;
+    }
+
+    state->matrix.active_row = row_index;
+    return APP_SOUND_OK;
+}
+
 bool app_pages_sound_matrix_back(app_pages_sound_t *state)
 {
     s61_assert(state != NULL);
@@ -820,6 +981,20 @@ bool app_pages_sound_letters_backspace(app_pages_sound_t *state)
     }
     state->letters.text_len--;
     state->letters.text[state->letters.text_len] = '\0';
+    return true;
+}
+
+// F1 CLEAR: empties the typed text in one step, as the Letters page's own hint promises.
+bool app_pages_sound_letters_clear(app_pages_sound_t *state)
+{
+    s61_assert(state != NULL);
+    s61_assert(state->letters.text_len <= APP_LETTERS_TEXT_MAX);
+
+    if (state->letters.text_len == 0u) {
+        return false;
+    }
+    state->letters.text_len = 0u;
+    state->letters.text[0] = '\0';
     return true;
 }
 
@@ -927,7 +1102,9 @@ app_sound_status_t app_pages_sound_encoder_turn(
         return app_pages_sound_set_settings_focus(state, next);
     }
     if (state->active_page == APP_SOUND_PAGE_MATRIX) {
-        if (state->matrix.in_fields) {
+        // Turn moves through the fields of the framed point, unless a chooser is open over
+        // them: then, as over the points themselves, it moves through the rows shown.
+        if (state->matrix.in_fields && !state->matrix.choosing) {
             state->matrix.field_index = app_pages_sound_clamp_step(
                 state->matrix.field_index, delta, APP_MATRIX_FIELD_COUNT);
             return APP_SOUND_OK;
@@ -951,6 +1128,38 @@ app_sound_status_t app_pages_sound_encoder_turn(
     return app_pages_sound_set_knob_focus(state, next_focus);
 }
 
+// A folder row (descend, by its own walked number) or a project-file row (resolve_folder_path's
+// same 1-based row order, offset past the real projects.lua rows app_backend_parse_projects_lua
+// already flattened ahead of it: project_catalog_count - 1 for "Empty project", + 1 for this row).
+static bool app_pages_sound_push_browse_row(
+    app_pages_sound_t *state,
+    uint32_t abs_idx,
+    uint8_t *rpc_op_out,
+    uint8_t *rpc_arg_a_out,
+    uint8_t *rpc_arg_b_out)
+{
+    s61_assert(state != NULL);
+    if (abs_idx >= (uint32_t)state->browse_entry_count) {
+        return false;
+    }
+    uint16_t idx = (uint16_t)abs_idx;
+    if (state->browse_is_folder[idx]) {
+        if (state->browse_depth < APP_BROWSE_DEPTH_MAX) {
+            state->browse_stack[state->browse_depth] = state->browse_folder_number;
+            state->browse_depth++;
+        }
+        state->browse_folder_number = state->browse_folder_numbers[idx];
+        state->browse_entry_count = 0u;
+        app_pages_sound_sync_project_view_list(state);
+        return false;
+    }
+    uint32_t lua_index = (uint32_t)state->project_catalog_count + (uint32_t)idx;
+    *rpc_op_out = APP_SOUND_RPC_OP_OPEN_PROJECT;
+    *rpc_arg_a_out = (lua_index > 255u) ? 255u : (uint8_t)lua_index;
+    *rpc_arg_b_out = state->list.left_cursor_row;
+    return true;
+}
+
 static bool app_pages_sound_push_project(
     app_pages_sound_t *state,
     uint8_t *rpc_op_out,
@@ -959,10 +1168,14 @@ static bool app_pages_sound_push_project(
 {
     s61_assert(state != NULL);
     const app_sound_list_t *list = &state->list;
+    uint32_t abs_idx = (uint32_t)list->scroll_offset + (uint32_t)list->left_cursor_row;
+    if (state->project_view == APP_PROJECT_VIEW_BROWSE) {
+        return app_pages_sound_push_browse_row(
+            state, abs_idx, rpc_op_out, rpc_arg_a_out, rpc_arg_b_out);
+    }
     if (list->left_row_count == 0u) {
         return false;
     }
-    uint32_t abs_idx = (uint32_t)list->scroll_offset + (uint32_t)list->left_cursor_row;
     if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW) {
         if (abs_idx == 1u) {
             *rpc_op_out = APP_SOUND_RPC_OP_SAVE_VERSION;
@@ -978,6 +1191,7 @@ static bool app_pages_sound_push_project(
     if (state->project_view == APP_PROJECT_VIEW_MEMORY_WARN) {
         if (abs_idx == 1u) {
             *rpc_op_out = APP_SOUND_RPC_OP_OPEN_PROJECT;
+            *rpc_arg_a_out = state->memory_warn_project_arg;
             return true;
         }
         (void)app_pages_sound_project_back(state);
@@ -986,6 +1200,12 @@ static bool app_pages_sound_push_project(
     if (state->project_view == APP_PROJECT_VIEW_MAIN && abs_idx == 0u) {
         *rpc_op_out = APP_SOUND_RPC_OP_EMPTY_PROJECT;
         return true;
+    }
+    if (state->project_view == APP_PROJECT_VIEW_MAIN &&
+        list->total_item_count == (uint16_t)state->project_catalog_count &&
+        abs_idx == (uint32_t)state->project_catalog_count) {
+        app_pages_sound_open_browse(state);
+        return false;
     }
     *rpc_op_out = APP_SOUND_RPC_OP_OPEN_PROJECT;
     *rpc_arg_a_out = (abs_idx > 255u) ? 255u : (uint8_t)abs_idx;
@@ -1031,9 +1251,12 @@ bool app_pages_sound_encoder_push(
             state->matrix.field_index = 0u;
             return false;
         }
+        // Push on a field asks the caller to open its chooser; push on a chooser row asks it
+        // to apply the marked source, target, or shaper, and closes the chooser either way.
         *rpc_op_out = APP_SOUND_RPC_OP_SELECT_ITEM;
         *rpc_arg_a_out = state->matrix.cursor_row;
         *rpc_arg_b_out = state->matrix.field_index;
+        state->matrix.choosing = false;
         return true;
     }
     if (state->active_page == APP_SOUND_PAGE_LETTERS) {
@@ -1060,6 +1283,42 @@ bool app_pages_sound_encoder_push(
     *rpc_op_out = APP_SOUND_RPC_OP_SELECT_ITEM;
     *rpc_arg_a_out = (uint8_t)list->kind;
     *rpc_arg_b_out = cursor;
+    return true;
+}
+
+// docs/controls.md, "Effects": knobs 1/3/5/7 show each of the 4 slots' preset, knobs 2/4/6/8
+// its on/off state. The bypass knobs are wired here; the preset knobs ("loads when you stop
+// turning") are not, because nothing yet picks which preset to write into next.xfx once
+// FX_PRESET's NOW/NEXT round trip runs (see docs/development.md). The Track page's own
+// Effects knob row (app_controller.c, knob_show_effects) calls this too, mirroring this flow.
+bool app_pages_sound_fx_knob_turn(
+    const app_pages_sound_t *state,
+    uint8_t knob_index,
+    int8_t delta,
+    uint8_t *rpc_op_out,
+    uint8_t *rpc_arg_a_out,
+    uint8_t *rpc_arg_b_out)
+{
+    s61_assert(state != NULL);
+    s61_assert(rpc_op_out != NULL);
+    s61_assert(rpc_arg_a_out != NULL);
+    s61_assert(rpc_arg_b_out != NULL);
+
+    if (knob_index >= APP_SOUND_KNOB_COUNT || delta == 0) {
+        return false;
+    }
+    bool is_bypass_knob = (knob_index % 2u) == 1u;
+    if (!is_bypass_knob) {
+        return false;
+    }
+
+    uint8_t slot_index = (uint8_t)(knob_index / 2u);
+    s61_assert(slot_index < APP_FX_SLOT_COUNT);
+    bool next_enabled = !state->fx_slots[slot_index].is_enabled;
+
+    *rpc_op_out = APP_SOUND_RPC_OP_FX_BYPASS;
+    *rpc_arg_a_out = slot_index;
+    *rpc_arg_b_out = next_enabled ? 1u : 0u;
     return true;
 }
 
@@ -1283,9 +1542,16 @@ static uint16_t app_pages_sound_project_view_total(const app_pages_sound_t *stat
     if (state->project_view == APP_PROJECT_VIEW_MEMORY_WARN) {
         return 2u;
     }
+    if (state->project_view == APP_PROJECT_VIEW_BROWSE) {
+        return (uint16_t)state->browse_entry_count;
+    }
+    // MAIN: the catalog plus its trailing "Look on the drives" row, but only once
+    // app_pages_sound_set_projects (or a scroll since) set list.total_item_count to match: some
+    // other path (e.g. a test's raw MSG_STATE_LIST) may have populated kind == PROJECTS from the
+    // wire instead, with its own unrelated total_item_count, and must keep showing exactly that.
     if (state->project_catalog_count > 0u &&
         state->list.total_item_count == (uint16_t)state->project_catalog_count) {
-        return (uint16_t)state->project_catalog_count;
+        return (uint16_t)(state->project_catalog_count + 1u);
     }
     return (uint16_t)state->list.left_row_count;
 }
@@ -1318,9 +1584,15 @@ static const char *app_pages_sound_project_view_label(
         }
         return (index == 1u) ? "Open it anyway" : "";
     }
+    if (state->project_view == APP_PROJECT_VIEW_BROWSE) {
+        return (index < state->browse_entry_count) ? state->browse_entries[index] : "";
+    }
     bool use_catalog = (state->project_catalog_count > 0u &&
                         state->list.total_item_count == (uint16_t)state->project_catalog_count);
     if (use_catalog) {
+        if (index == (uint16_t)state->project_catalog_count) {
+            return "Look on the drives";
+        }
         return (index < state->project_catalog_count) ? state->project_catalog[index] : "";
     }
     return (index < state->list.left_row_count) ? state->list.left_rows[index] : "";
@@ -1332,19 +1604,30 @@ static void app_pages_sound_sync_project_view_list(app_pages_sound_t *state)
     app_sound_list_t *list = &state->list;
     uint16_t total = 0u;
     if (state->project_view == APP_PROJECT_VIEW_MAIN) {
-        total = (uint16_t)state->project_catalog_count;
+        // total() includes MAIN's trailing "Look on the drives" row; list.total_item_count
+        // does not, so that it keeps matching project_catalog_count for the guard
+        // app_pages_sound_project_view_total/_label/push_project/scroll_list all share (and so
+        // that the project_view_label calls in the loop below see the guard already correct).
+        total = (uint16_t)(state->project_catalog_count + 1u);
+        list->total_item_count = (uint16_t)state->project_catalog_count;
     } else if (state->project_view == APP_PROJECT_VIEW_DEMOS) {
         total = (uint16_t)state->demo_count;
+        list->total_item_count = total;
     } else if (state->project_view == APP_PROJECT_VIEW_TEMPLATES) {
         total = (uint16_t)state->template_count;
+        list->total_item_count = total;
     } else if (state->project_view == APP_PROJECT_VIEW_CONFIRM_NEW) {
         total = 3u;
+        list->total_item_count = total;
+    } else if (state->project_view == APP_PROJECT_VIEW_BROWSE) {
+        total = (uint16_t)state->browse_entry_count;
+        list->total_item_count = total;
     } else {
         total = 2u;
+        list->total_item_count = total;
     }
 
     uint8_t visible = (total > APP_LIST_LEFT_ROWS) ? (uint8_t)APP_LIST_LEFT_ROWS : (uint8_t)total;
-    list->total_item_count = total;
     list->left_row_count = visible;
     list->scroll_offset = 0u;
     list->left_cursor_row = 0u;
@@ -1402,6 +1685,10 @@ static void app_pages_sound_project_view_meta(
             *hint_out = "The MPC may run out of memory.";
             *button_out = "OPEN";
         }
+    } else if (view == APP_PROJECT_VIEW_BROWSE) {
+        *title_out = "Drives";
+        *hint_out = "Push to open a folder or project. Tilt left to go back.";
+        *button_out = "OPEN";
     } else {
         *title_out = "Open";
         *hint_out = "Push encoder to open project.";
@@ -1657,7 +1944,12 @@ static void app_pages_sound_render_matrix(
 
     for (uint8_t i = 0u; i < APP_MATRIX_VISIBLE_ROWS; i++) {
         const app_matrix_row_t *row = &matrix->rows[i];
-        if (row->is_used) {
+        if (!row->is_used) {
+            sink(sink_ctx, (uint16_t)(S_CHOICE + i), "");
+        } else if (matrix->choosing) {
+            // The chooser shows one plain name a row: no point number, amount, or arrow.
+            sink(sink_ctx, (uint16_t)(S_CHOICE + i), row->source);
+        } else {
             (void)snprintf(
                 text_buf, sizeof(text_buf), "%u|%.7s|%.16s|%.16s",
                 (unsigned)row->point_number,
@@ -1665,8 +1957,6 @@ static void app_pages_sound_render_matrix(
                 row->source,
                 row->destination);
             sink(sink_ctx, (uint16_t)(S_CHOICE + i), text_buf);
-        } else {
-            sink(sink_ctx, (uint16_t)(S_CHOICE + i), "");
         }
     }
 

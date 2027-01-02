@@ -65,6 +65,8 @@ Install the project toolchain with [mise](https://mise.jdx.dev) (using [mise.tom
 mise trust && mise install
 ```
 
+Works the same on Linux and macOS: ALSA and the Linux `usbdevfs` headers the C sources need are vendored (`third_party/alsa-include`) or reused from zig's own bundled sysroot, never a host system path, so nothing extra needs installing for `make build`/`make test`/`make verify`. `make coverage` is the one exception: it needs real GNU gcov for its `--json-format` output, which macOS's own `gcc`/`gcov` (clang aliases) don't support, so run `brew install gcc` first there.
+
 Build both MPC generations (Gen 1 `arm-linux-gnueabihf.2.31` / `cortex_a17` and Gen 2 `aarch64-linux-gnu.2.31` / `cortex_a55`) and verify ELF/GLIBC compliance with zero files copied from an MPC:
 
 ```sh
@@ -72,7 +74,7 @@ mise exec -- make build
 mise exec -- make verify
 ```
 
-`tools/build.py` cross-compiles both targets for `v0.9.3` with zero files copied from an MPC (compiling `screens.c` at `-O3`, loading ALSA dynamically via `dlopen("libasound.so.2")` inside `transport_alsa.c`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, enforces the zero-`malloc` ELF symbol gate, and verifies version sync and `GLIBC <= 2.31`. You can also pass `TOOLCHAIN=gcc` if you prefer GNU cross-compilers.
+`tools/build.py` cross-compiles both targets with zero files copied from an MPC (compiling `screens.c` at `-O3`, loading ALSA dynamically via `dlopen("libasound.so.2")` inside `transport_alsa.c`), applies `-fvisibility=hidden` + `--gc-sections` + `tools/exports.map` to `libs61launch*.so`, enforces the zero-`malloc` ELF symbol gate, and verifies version sync and `GLIBC <= 2.31`. You can also pass `TOOLCHAIN=gcc` if you prefer GNU cross-compilers.
 
 ## Testing
 
@@ -92,18 +94,6 @@ Measure gcov line and branch coverage across the 13 TigerStyle C core modules (`
 
 ```sh
 mise exec -- make coverage
-```
-
-Run the legacy `helper/test.sh` suite (run as root on Linux to include the `vhci_hcd` / `usbhid` virtual USB keyboard test):
-
-```sh
-make test-legacy
-```
-
-Run both suites:
-
-```sh
-make test-all
 ```
 
 ## Remote Deployment & ABI Probe
@@ -137,6 +127,6 @@ ssh root@<mpc-address> journalctl -f
 
 **Helper problems.** The helper logs to `/tmp/s61helper.log` on the MPC. A healthy log shows the sequencer port opening, the version, the USB device the helper reads, **controls taken over**, and the time the first picture took. After a fault, a second process starts the helper again. You can also run `./s61helper64 --probe` (or `./s61helper --probe` on Gen 1) over SSH for a one-shot diagnostic report of binary arch, detected S49/S61 USB model, ALSA sequencer port, and framebuffer capture stats without taking over the keyboard.
 
-**The version.** `helper/version.h` and `setup.version` in `kompleteKontrolS61Controls.lua` hold the same number. `make verify` and `helper/test.sh` compare them, and the Setup page tells when a running helper has another version than the scripts.
+**The version.** `helper/version.h` and `BUNDLE_VERSION` in `kompleteKontrolS61Controls.lua` hold the same number. `make verify` compares them, and the Setup page tells when a running helper has another version than the scripts.
 
 **The scripts stop loading after an MPC crash.** The MPC turns enhancements off when it restarts from a crash. Turn on **Enable Enhancements** and **Unverified Controller Scripts** again.

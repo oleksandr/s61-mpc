@@ -72,6 +72,20 @@ protocol.MSG_CMD_WINDOW_ACTION = 0x2C
 protocol.MSG_CMD_SELECT_TRACK = 0x2D
 protocol.MSG_STATE_TRACK_META = 0x2E
 
+-- 0x2F..0x35: encoder/cursor forwarding for MPC mode, popup button
+-- mirroring, CurrentMode/CurrentPopup sync, and the SwallowKeys handshake.
+protocol.MSG_CMD_NAV_DIAL = 0x2F
+protocol.MSG_CMD_NAV_BUTTON = 0x30
+protocol.MSG_STATE_POPUP_BUTTONS = 0x31
+protocol.MSG_CMD_POPUP_BUTTON = 0x32
+protocol.MSG_STATE_ENGINE_MODE = 0x33
+protocol.MSG_CMD_SWALLOW_KEYS = 0x34
+protocol.MSG_STATE_SWALLOW_KEYS = 0x35
+
+-- 0x36..0x37: Clip Tools RPC and project time-signature state.
+protocol.MSG_CMD_CLIP_TOOL = 0x36
+protocol.MSG_STATE_TIME_SIGNATURE = 0x37
+
 -- Operational error codes.
 protocol.ERR_BAD_TYPE = "bad_type"
 protocol.ERR_BAD_MSG_TYPE = "bad_msg_type"

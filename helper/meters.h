@@ -58,6 +58,9 @@ void meters_read_mixer(struct picture *p, struct strip strips[METER_STRIPS]);
 // 1 if the picture shows the Main page with nothing over its meters.
 int meters_main_shown(struct picture *p);
 
+// Width of its channel strips: 0 = another page, 1 = narrow, 2 = wide. No Lua consumer yet.
+int meters_main_width(struct picture *p);
+
 // Read the Main page: 0 = the current track, 1 = the main output. The strips there can be narrow
 // or wide, and one of the two can be missing: the MPC shows a return or a single pad in its place.
 void meters_read_main(struct picture *p, struct strip strips[2]);

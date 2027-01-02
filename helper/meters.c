@@ -496,6 +496,14 @@ int meters_main_shown(struct picture *p) {
     return main_page_of(p) != NULL;
 }
 
+// 0 = another page, 1 = narrow strips, 2 = wide strips. No Lua consumer yet.
+int meters_main_width(struct picture *p) {
+    s61_assert(p != NULL);
+    s61_assert(p->pixels != NULL);
+    const struct main_page *page = main_page_of(p);
+    return page == NULL ? 0 : page == &wide ? 2 : 1;
+}
+
 // 1 if the right strip has the icon of a return: a line on top that turns down at its right end.
 static int is_return(struct picture *p, const struct main_page *page) {
     s61_assert(p != NULL);

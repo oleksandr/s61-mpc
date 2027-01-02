@@ -18,36 +18,116 @@ static const char APP_OPTIONS_FILE_PREFIX[] = "S61 options 1:";
 static const char APP_OPTIONS_TMP_SUFFIX[] = ".tmp";
 
 /*
+ * Human-readable choice labels (docs/controls.md, "Options"). Several options share one
+ * screen list: Scene/Pattern/Instance pick among the same 12 screens, as do their Shift
+ * partners and MIDI's own 12.
+ */
+static const char *const APP_CHOICES_SCREENS_MAIN[] = {
+    "Arrange", "Grid View", "Sequences", "MIDI Learn", "Clip Launch", "Step Sequencer",
+    "List Edit", "Track View", "Track Mute", "Pad Mixer", "Sample Edit", "Sounds"
+};
+static const char *const APP_CHOICES_SCREENS_MIDI[] = {
+    "Sampler", "Sample Edit", "Arrange", "Grid View", "Sequences", "MIDI Learn",
+    "Clip Launch", "Step Sequencer", "List Edit", "Track Mute", "Pad Mixer", "Sounds"
+};
+static const char *const APP_CHOICES_SCREENS_SHIFT[] = {
+    "Arrange", "Grid View", "Song", "List Edit", "Sampler", "Looper",
+    "Track View", "Track Mute", "Pad Mute", "Sample Edit", "Next Sequence", "XYFX"
+};
+static const char *const APP_CHOICES_SCREENS_SHIFT_MIDI[] = {
+    "Sample Edit", "Sampler", "Arrange", "Grid View", "Song", "List Edit",
+    "Looper", "Track View", "Track Mute", "Pad Mute", "Next Sequence", "XYFX"
+};
+static const char *const APP_CHOICES_SHIFT_KEYS[] = {"Record arm", "Monitor", "Mute", "Solo"};
+static const char *const APP_CHOICES_SPEED[] = {"Slow", "Normal", "Fast"};
+static const char *const APP_CHOICES_FIRST_PAGE[] = {
+    "Track", "Effects", "Q-Links 1-8", "Q-Links 9-16"
+};
+static const char *const APP_CHOICES_STRIP[] = {"Roll", "Fader", "Off"};
+static const char *const APP_CHOICES_KEYS[] = {"Scale", "Notes only", "Off", "Blue"};
+static const char *const APP_CHOICES_KEY_LEVEL[] = {"Low", "Medium", "High"};
+static const char *const APP_CHOICES_BUTTON_LEVEL[] = {"Low", "Medium"};
+static const char *const APP_CHOICES_IDLE[] = {"1 min", "3 min", "10 min", "Never"};
+static const char *const APP_CHOICES_MIXER_PAGE[] = {"Mixer page", "Knob page"};
+static const char *const APP_CHOICES_OFF_ON[] = {"Off", "On"};
+static const char *const APP_CHOICES_ON_OFF[] = {"On", "Off"};
+static const char *const APP_CHOICES_REC[] = {"Record", "Overdub"};
+static const char *const APP_CHOICES_MONITOR[] = {"Off", "In", "Auto", "Merge"};
+static const char *const APP_CHOICES_AUTOMATION[] = {"Read", "Write", "Off"};
+static const char *const APP_CHOICES_RECORD_TO[] = {"Arrangement", "Clip"};
+static const char *const APP_CHOICES_CLIPS_SCREEN[] = {"Track Mixer", "Clip Launch"};
+
+/*
  * Persisted option specifications matching kompleteKontrolS61Controls.lua.
- * Order matches the 20 slots persisted in options.txt.
+ * Order matches the slots persisted in options.txt; new options are appended at the end.
  */
 static const app_option_spec_t APP_OPTION_SPECS[APP_OPTION_COUNT_MAX] = {
-    [APP_OPTION_SHIFT_KEYS] = {"Shift + F1-F8", 0u, 3u, 0u},
-    [APP_OPTION_SCENE] = {"Scene", 0u, 11u, 0u},
-    [APP_OPTION_PATTERN] = {"Pattern", 0u, 11u, 1u},
-    [APP_OPTION_INSTANCE] = {"Instance", 0u, 11u, 2u},
-    [APP_OPTION_MIDI] = {"MIDI", 0u, 11u, 0u},
-    [APP_OPTION_SPEED] = {"Speed", 0u, 2u, 1u},
-    [APP_OPTION_FIRST_PAGE] = {"First page", 0u, 3u, 0u},
-    [APP_OPTION_DRUM_STRIP] = {"Drum tracks", 0u, 2u, 0u},
-    [APP_OPTION_OTHER_STRIP] = {"Other tracks", 0u, 2u, 1u},
-    [APP_OPTION_KEYS] = {"Keys show", 0u, 3u, 0u},
-    [APP_OPTION_KEY_LEVEL] = {"Key brightness", 0u, 2u, 0u},
-    [APP_OPTION_BUTTON_LEVEL] = {"Button brightness", 0u, 1u, 0u},
-    [APP_OPTION_IDLE] = {"Idle screen after", 0u, 3u, 1u},
-    [APP_OPTION_MIXER_PAGE] = {"In the Track Mixer", 0u, 7u, 0u},
-    [APP_OPTION_KEYS_BEFORE] = {"Keys before Off", 0u, 1u, 0u},
-    [APP_OPTION_REC] = {"Rec", 0u, 1u, 0u},
-    [APP_OPTION_SHIFT_SCENE] = {"Shift + Scene", 0u, 11u, 0u},
-    [APP_OPTION_SHIFT_PATTERN] = {"Shift + Pattern", 0u, 11u, 1u},
-    [APP_OPTION_SHIFT_INSTANCE] = {"Shift + Instance", 0u, 11u, 2u},
-    [APP_OPTION_SHIFT_MIDI] = {"Shift + MIDI", 0u, 11u, 0u}
+    [APP_OPTION_SHIFT_KEYS] = {
+        "Shift + F1-F8", 0u, 3u, 0u, APP_CHOICES_SHIFT_KEYS,
+        {"What Shift + F1-F8 does", "on most pages"}},
+    [APP_OPTION_SCENE] = {
+        "Scene", 0u, 11u, 0u, APP_CHOICES_SCREENS_MAIN, {"What Scene opens", ""}},
+    [APP_OPTION_PATTERN] = {
+        "Pattern", 0u, 11u, 1u, APP_CHOICES_SCREENS_MAIN, {"What Pattern opens", ""}},
+    [APP_OPTION_INSTANCE] = {
+        "Instance", 0u, 11u, 2u, APP_CHOICES_SCREENS_MAIN, {"What Instance opens", ""}},
+    [APP_OPTION_MIDI] = {
+        "MIDI", 0u, 11u, 0u, APP_CHOICES_SCREENS_MIDI, {"What MIDI opens", ""}},
+    [APP_OPTION_SPEED] = {
+        "Speed", 0u, 2u, 1u, APP_CHOICES_SPEED, {"Knob turn step size", ""}},
+    [APP_OPTION_FIRST_PAGE] = {
+        "First page", 0u, 3u, 0u, APP_CHOICES_FIRST_PAGE, {"Page at power-on", "or reconnect"}},
+    [APP_OPTION_DRUM_STRIP] = {
+        "Drum tracks", 0u, 2u, 0u, APP_CHOICES_STRIP, {"Touch strip on", "drum tracks"}},
+    [APP_OPTION_OTHER_STRIP] = {
+        "Other tracks", 0u, 2u, 1u, APP_CHOICES_STRIP, {"Touch strip on", "other tracks"}},
+    [APP_OPTION_KEYS] = {
+        "Keys show", 0u, 3u, 0u, APP_CHOICES_KEYS, {"What the keys show", ""}},
+    [APP_OPTION_KEY_LEVEL] = {
+        "Key brightness", 0u, 2u, 0u, APP_CHOICES_KEY_LEVEL, {"Key light brightness", ""}},
+    [APP_OPTION_BUTTON_LEVEL] = {
+        "Button brightness", 0u, 1u, 0u, APP_CHOICES_BUTTON_LEVEL,
+        {"Button light brightness", ""}},
+    [APP_OPTION_IDLE] = {
+        "Idle screen after", 0u, 3u, 1u, APP_CHOICES_IDLE, {"Idle screen shows after", ""}},
+    [APP_OPTION_MIXER_PAGE] = {
+        "In the Track Mixer", 0u, 1u, 0u, APP_CHOICES_MIXER_PAGE,
+        {"What the Track Mixer", "button opens"}},
+    [APP_OPTION_KEYS_BEFORE] = {
+        "Keys before Off", 0u, 1u, 0u, APP_CHOICES_OFF_ON, {"Reserved, unused", ""}},
+    [APP_OPTION_REC] = {
+        "Rec", 0u, 1u, 0u, APP_CHOICES_REC, {"Rec button's default;", "Shift + Rec swaps it"}},
+    [APP_OPTION_SHIFT_SCENE] = {
+        "Shift + Scene", 0u, 11u, 0u, APP_CHOICES_SCREENS_SHIFT,
+        {"What Shift + Scene opens", ""}},
+    [APP_OPTION_SHIFT_PATTERN] = {
+        "Shift + Pattern", 0u, 11u, 1u, APP_CHOICES_SCREENS_SHIFT,
+        {"What Shift + Pattern opens", ""}},
+    [APP_OPTION_SHIFT_INSTANCE] = {
+        "Shift + Instance", 0u, 11u, 2u, APP_CHOICES_SCREENS_SHIFT,
+        {"What Shift + Instance opens", ""}},
+    [APP_OPTION_SHIFT_MIDI] = {
+        "Shift + MIDI", 0u, 11u, 0u, APP_CHOICES_SCREENS_SHIFT_MIDI,
+        {"What Shift + MIDI opens", ""}},
+    [APP_OPTION_MONITOR] = {
+        "Monitor", 0u, 3u, 0u, APP_CHOICES_MONITOR, {"Current track's monitor", ""}},
+    [APP_OPTION_RECORD_ARM] = {
+        "Record arm", 0u, 1u, 0u, APP_CHOICES_OFF_ON, {"Current track's record arm", ""}},
+    [APP_OPTION_AUTOMATION] = {
+        "Automation", 0u, 2u, 0u, APP_CHOICES_AUTOMATION, {"Current track's automation", ""}},
+    [APP_OPTION_RECORD_TO] = {
+        "Record to", 0u, 1u, 0u, APP_CHOICES_RECORD_TO, {"Where F1-F8 records a clip", ""}},
+    [APP_OPTION_CLIPS_SCREEN] = {
+        "The MPC, for clips", 0u, 1u, 0u, APP_CHOICES_CLIPS_SCREEN,
+        {"The MPC's screen while", "Clips is open"}},
+    [APP_OPTION_PROJECTS_AT_START] = {
+        "Projects at start", 0u, 1u, 0u, APP_CHOICES_ON_OFF, {"List projects", "at power-on"}}
 };
 
 static const app_setup_tab_t APP_SETUP_TABS[APP_SETUP_TAB_COUNT] = {
     {"Track", 4u, {
-        APP_OPTION_INDEX_NONE, APP_OPTION_INDEX_NONE,
-        APP_OPTION_INDEX_NONE, APP_OPTION_INDEX_NONE, APP_OPTION_INDEX_NONE
+        APP_OPTION_MONITOR, APP_OPTION_RECORD_ARM,
+        APP_OPTION_AUTOMATION, APP_OPTION_RECORD_TO, APP_OPTION_INDEX_NONE
     }},
     {"Buttons", 5u, {
         APP_OPTION_REC, APP_OPTION_SCENE, APP_OPTION_PATTERN,
@@ -71,19 +151,22 @@ static const app_setup_tab_t APP_SETUP_TABS[APP_SETUP_TAB_COUNT] = {
     }},
     {"Screens", 4u, {
         APP_OPTION_IDLE, APP_OPTION_MIXER_PAGE,
-        APP_OPTION_MIXER_PAGE, APP_OPTION_MIXER_PAGE, APP_OPTION_INDEX_NONE
+        APP_OPTION_CLIPS_SCREEN, APP_OPTION_PROJECTS_AT_START, APP_OPTION_INDEX_NONE
     }}
 };
 
 S61_STATIC_ASSERT(
-    APP_OPTION_COUNT_MAX == 20u,
-    "Persisted option slot count must be 20");
+    APP_OPTION_COUNT_MAX == 26u,
+    "Persisted option slot count must be 26");
+S61_STATIC_ASSERT(
+    APP_OPTION_SYNC_COUNT_MAX <= APP_OPTION_COUNT_MAX,
+    "The synced option prefix cannot exceed the persisted option count");
 S61_STATIC_ASSERT(
     APP_OPTIONS_SYNC_BYTES_MAX == 22u,
-    "Sync payload must be 2-byte header plus 20 option values");
+    "Sync payload must be 2-byte header plus the original 20 option values");
 S61_STATIC_ASSERT(
     APP_OPTIONS_FILE_BYTES_MAX >= 128u,
-    "Options file line buffer must fit all 20 options plus framing");
+    "Options file line buffer must fit all 26 options plus framing");
 
 static bool app_options_value_in_range(uint8_t option_index, uint8_t value)
 {
@@ -127,6 +210,18 @@ const app_option_spec_t *app_options_spec(uint8_t option_index)
     const app_option_spec_t *spec = &APP_OPTION_SPECS[option_index];
     s61_assert(spec->name != NULL);
     return spec;
+}
+
+const char *app_options_choice_text(uint8_t option_index, uint8_t value)
+{
+    const app_option_spec_t *spec = app_options_spec(option_index);
+    s61_assert(value >= spec->value_min);
+    s61_assert(value <= spec->value_max);
+    s61_assert(spec->choices != NULL);
+
+    const char *text = spec->choices[value - spec->value_min];
+    s61_assert(text != NULL);
+    return text;
 }
 
 app_options_status_t app_options_set(
@@ -553,8 +648,11 @@ app_options_status_t app_options_encode_sync(
     }
 
     target_bytes[0] = APP_OPTIONS_SYNC_VERSION;
-    target_bytes[1] = APP_OPTION_COUNT_MAX;
-    memcpy(target_bytes + APP_OPTIONS_SYNC_HEADER_BYTES, options->values, APP_OPTION_COUNT_MAX);
+    target_bytes[1] = APP_OPTION_SYNC_COUNT_MAX;
+    memcpy(
+        target_bytes + APP_OPTIONS_SYNC_HEADER_BYTES,
+        options->values,
+        APP_OPTION_SYNC_COUNT_MAX);
 
     *out_bytes_len = APP_OPTIONS_SYNC_BYTES_MAX;
     s61_assert(*out_bytes_len == APP_OPTIONS_SYNC_BYTES_MAX);
@@ -578,7 +676,7 @@ app_options_status_t app_options_decode_sync(
     }
 
     uint8_t option_count = source_bytes[1];
-    if (option_count == 0u || option_count > APP_OPTION_COUNT_MAX) {
+    if (option_count == 0u || option_count > APP_OPTION_SYNC_COUNT_MAX) {
         return APP_OPTIONS_ERR_CORRUPT;
     }
     if (source_bytes_len != (uint16_t)(APP_OPTIONS_SYNC_HEADER_BYTES + option_count)) {

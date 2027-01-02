@@ -26,6 +26,10 @@ enum {
     APP_MATRIX_FIELD_COUNT = 6u,
     APP_MATRIX_OPTION_SLOTS = 5u,
     APP_LETTERS_ROW_COUNT = 3u,
+    /* docs/controls.md, "Projects": "Look on the drives" browse, one folder.lua listing
+     * (helper/instruments.c tell_folder) at a time. */
+    APP_BROWSE_ENTRIES_MAX = 64u,
+    APP_BROWSE_DEPTH_MAX = 8u,
 
     APP_SOUND_RPC_OP_EMPTY_PROJECT = 1u,
     APP_SOUND_RPC_OP_OPEN_PROJECT = 2u,
@@ -33,7 +37,12 @@ enum {
     APP_SOUND_RPC_OP_SAVE_VERSION = 4u,
     APP_SOUND_RPC_OP_BROWSE_DRIVES = 5u,
     APP_SOUND_RPC_OP_FX_BYPASS = 6u,
-    APP_SOUND_RPC_OP_FX_PRESET = 7u
+    APP_SOUND_RPC_OP_FX_PRESET = 7u,
+    /* Sent on each cursor move while the List page shows the keygroups list (APP_LIST_KIND_
+     * KEYGROUPS): arg_a = the row now marked. Tells the script which keygroup the MPC's Pad
+     * Mixer Effects-tab column must show next (lua/mpc_adapter.lua's pad_mixer_target_keygroup,
+     * read by dispatch_pad_mixer_column), ahead of the INSERTS page it opens for that keygroup. */
+    APP_SOUND_RPC_OP_SELECT_KEYGROUP = 8u
 };
 
 typedef enum {
@@ -58,7 +67,8 @@ typedef enum {
     APP_PROJECT_VIEW_TEMPLATES = 2u,
     APP_PROJECT_VIEW_CONFIRM_NEW = 3u,
     APP_PROJECT_VIEW_MEMORY_WARN = 4u,
-    APP_PROJECT_VIEW_COUNT = 5u
+    APP_PROJECT_VIEW_BROWSE = 5u,
+    APP_PROJECT_VIEW_COUNT = 6u
 } app_project_view_t;
 
 typedef enum {
@@ -178,6 +188,17 @@ typedef struct {
     char project_demos[APP_PROJECT_SUBCATALOG_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
     uint8_t template_count;
     char project_templates[APP_PROJECT_SUBCATALOG_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    /* "Look on the drives" (docs/controls.md, "Projects"): one folder.lua listing, the stack of
+     * folder numbers above it (for "L" ascend), and the pending arg_a for a MEMORY_WARN opened
+     * from here (see app_pages_sound_open_memory_warn). */
+    uint8_t browse_folder_number;
+    uint8_t browse_depth;
+    uint8_t browse_stack[APP_BROWSE_DEPTH_MAX];
+    uint8_t browse_entry_count;
+    bool browse_is_folder[APP_BROWSE_ENTRIES_MAX];
+    uint8_t browse_folder_numbers[APP_BROWSE_ENTRIES_MAX];
+    char browse_entries[APP_BROWSE_ENTRIES_MAX][APP_SOUND_TEXT_BYTES_MAX + 1u];
+    uint8_t memory_warn_project_arg;
     app_sound_knob_t knobs[APP_SOUND_KNOB_COUNT];
     uint8_t focus_knob_index;
     char sound_title[APP_SOUND_TEXT_BYTES_MAX + 1u];
@@ -261,6 +282,17 @@ app_sound_status_t app_pages_sound_set_project_view(
 
 bool app_pages_sound_project_back(app_pages_sound_t *state);
 
+void app_pages_sound_open_browse(app_pages_sound_t *state);
+
+void app_pages_sound_set_browse_entries(
+    app_pages_sound_t *state,
+    const char names[][APP_SOUND_TEXT_BYTES_MAX],
+    const bool *is_folder,
+    const uint8_t *folder_numbers,
+    uint8_t count);
+
+void app_pages_sound_open_memory_warn(app_pages_sound_t *state, uint8_t project_arg);
+
 app_sound_status_t app_pages_sound_set_settings_header(
     app_pages_sound_t *state,
     const char *title,
@@ -310,6 +342,19 @@ app_sound_status_t app_pages_sound_set_matrix_field(
     const char *name,
     const char *value);
 
+app_sound_status_t app_pages_sound_set_matrix_choosing(
+    app_pages_sound_t *state,
+    bool choosing);
+
+app_sound_status_t app_pages_sound_set_matrix_choice_row(
+    app_pages_sound_t *state,
+    uint8_t row_index,
+    const char *label);
+
+app_sound_status_t app_pages_sound_set_matrix_active_row(
+    app_pages_sound_t *state,
+    uint8_t row_index);
+
 bool app_pages_sound_matrix_back(app_pages_sound_t *state);
 
 void app_pages_sound_letters_open(
@@ -323,6 +368,8 @@ app_sound_status_t app_pages_sound_letters_move_row(
 
 bool app_pages_sound_letters_backspace(app_pages_sound_t *state);
 
+bool app_pages_sound_letters_clear(app_pages_sound_t *state);
+
 bool app_pages_sound_letters_space(app_pages_sound_t *state);
 
 bool app_pages_sound_letters_append_selected(app_pages_sound_t *state);
@@ -333,6 +380,14 @@ app_sound_status_t app_pages_sound_encoder_turn(
 
 bool app_pages_sound_encoder_push(
     app_pages_sound_t *state,
+    uint8_t *rpc_op_out,
+    uint8_t *rpc_arg_a_out,
+    uint8_t *rpc_arg_b_out);
+
+bool app_pages_sound_fx_knob_turn(
+    const app_pages_sound_t *state,
+    uint8_t knob_index,
+    int8_t delta,
     uint8_t *rpc_op_out,
     uint8_t *rpc_arg_a_out,
     uint8_t *rpc_arg_b_out);

@@ -91,12 +91,14 @@ int sequences_shown(struct picture *p) {
          is_color(p, 20, 700, BACK) || is_color(p, 330, 700, BACK))) {
         return SEQ_KEYBOARD;
     }
-    // A window dims all of this.
+    // A window dims all of this, but the MPC also shows its Main page between sequences: tell the
+    // two apart so the script knows which one to wait out.
     if (!is_color(p, 14, 130, HEAD) || !is_color(p, 230, 130, HEAD) ||
         !is_color(p, 415, 130, HEAD) || !is_color(p, 200, 98, BACK) ||
         !is_color(p, 6, 400, BACK) || !is_color(p, 428, 300, BACK) ||
         !is_color(p, 428, 650, BACK) || !is_color(p, 428, 725, BACK)) {
-        return SEQ_NOTHING;
+        int width = meters_main_width(p);
+        return width == 0 ? SEQ_NOTHING : width == 1 ? SEQ_MAIN : SEQ_MAIN_WIDE;
     }
     for (int i = 0; i < SEQUENCE_ROWS; ++i) {
         if (!is_color(p, 14, row_y[i] + 10, LINE) && !is_color(p, 15, row_y[i] + 10, MARKED)) {
@@ -695,14 +697,15 @@ static int name_like(int which) {
 // return { screen = "song", current = 1, finish = 3, song = 1,
 //   rows = { number, sequence, repeats, bars, tempo, ... },
 //   pads = { number, name, bars, tempo, ... } }
-// screen: next, song, keys or none. A name is the number of the first sequence with that name,
-// 0 = none, -1 = not read yet. Tempos are in hundredths, and -1 is a value that could not be read.
+// screen: next, song, keys, main, wide or none. A name is the number of the first sequence with
+// that name, 0 = none, -1 = not read yet. Tempos are in hundredths, and -1 is a value that could
+// not be read.
 int sequences_write(const char *path, const struct sequence_view *view) {
     s61_assert(path != NULL);
     s61_assert(view != NULL);
     s61_assert(view->screen >= SEQ_NOTHING);
-    s61_assert(view->screen <= SEQ_KEYBOARD);
-    static const char *const screens[] = {"none", "next", "song", "keys"};
+    s61_assert(view->screen <= SEQ_MAIN_WIDE);
+    static const char *const screens[] = {"none", "next", "song", "keys", "main", "wide"};
     char new_path[300];
     int path_len = snprintf(new_path, sizeof new_path, "%s.new", path);
     if (path_len < 0 || (size_t)path_len >= sizeof new_path) return 0;

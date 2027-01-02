@@ -191,8 +191,9 @@ static void test_hid_knobs_wraparound_and_tremble(void)
     app_daemon_t daemon;
     test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
 
-    /* Baseline: knob 0 at 996. First report must emit zero knob commands. */
-    uint16_t knobs[APP_BANK_TRACK_COUNT] = {996u, 500u, 0u, 0u, 0u, 0u, 0u, 0u};
+    /* Baseline: knob 1 (Volume; knob 0 is Preset, docs/controls.md "Knobs") at 996. First
+     * report must emit zero knob commands. */
+    uint16_t knobs[APP_BANK_TRACK_COUNT] = {500u, 996u, 0u, 0u, 0u, 0u, 0u, 0u};
     uint8_t rep[32];
     test_make_controls_report(rep, knobs, 0u, 36u);
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
@@ -201,18 +202,18 @@ static void test_hid_knobs_wraparound_and_tremble(void)
     s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
 
     /* Tremble within deadband (+/- 3 counts) -> must emit nothing. */
-    knobs[0] = 999u;
+    knobs[1] = 999u;
     test_make_controls_report(rep, knobs, 0u, 36u);
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
     s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
 
-    knobs[0] = 993u;
+    knobs[1] = 993u;
     test_make_controls_report(rep, knobs, 0u, 36u);
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
     s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
 
     /* Forward 10-bit wraparound: 996 -> 12 (+16 counts = +2 clicks, +8 volume). */
-    knobs[0] = 12u;
+    knobs[1] = 12u;
     test_make_controls_report(rep, knobs, 0u, 36u);
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
     s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
@@ -222,7 +223,7 @@ static void test_hid_knobs_wraparound_and_tremble(void)
     s61_assert(rx.payload_bytes[2] == 108u);
 
     /* Backward 10-bit wraparound: 12 -> 996 (-16 counts = -2 clicks, back to 100). */
-    knobs[0] = 996u;
+    knobs[1] = 996u;
     test_make_controls_report(rep, knobs, 0u, 36u);
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
     s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
@@ -431,23 +432,33 @@ static void test_hid_global_buttons_and_strip_cmd(void)
     app_daemon_t daemon;
     test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
 
-    static const uint8_t flag_bits[9] = {
+    /* APP_DAEMON_FLAG_BIT_BROWSER is excluded from this generic forward-on-press loop:
+     * app_controller now makes Browser stateful (docs/controls.md, "Buttons": "second
+     * press -> MPC Browser"), so its first press opens a local list instead of forwarding.
+     * See the dedicated Browser block below. */
+    static const uint8_t flag_bits[8] = {
         APP_DAEMON_FLAG_BIT_ARP, APP_DAEMON_FLAG_BIT_QUANTIZE, APP_DAEMON_FLAG_BIT_AUTO,
         APP_DAEMON_FLAG_BIT_SCALE, APP_DAEMON_FLAG_BIT_TEMPO, APP_DAEMON_FLAG_BIT_CLEAR,
-        APP_DAEMON_FLAG_BIT_BROWSER, APP_DAEMON_FLAG_BIT_MIDI, APP_DAEMON_FLAG_BIT_FIXED_VEL
+        APP_DAEMON_FLAG_BIT_MIDI, APP_DAEMON_FLAG_BIT_FIXED_VEL
     };
-    static const uint8_t mpc_ids[9] = {
+    static const uint8_t mpc_ids[8] = {
         LAYOUT_MPC_BUTTON_ARP, LAYOUT_MPC_BUTTON_QUANTIZE, LAYOUT_MPC_BUTTON_AUTO,
         LAYOUT_MPC_BUTTON_SCALE, LAYOUT_MPC_BUTTON_TEMPO, LAYOUT_MPC_BUTTON_ERASE,
-        LAYOUT_MPC_BUTTON_BROWSER, LAYOUT_MPC_BUTTON_MIDI, LAYOUT_MPC_BUTTON_FIXED_VEL
+        LAYOUT_MPC_BUTTON_MIDI, LAYOUT_MPC_BUTTON_FIXED_VEL
     };
 
     uint8_t rep[32];
     transport_message_t rx;
-    for (uint8_t i = 0u; i < 9u; i++) {
+    for (uint8_t i = 0u; i < 8u; i++) {
         test_make_controls_report(rep, NULL, 0u, 36u);
         test_set_flag_bit(rep, flag_bits[i]);
         s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+        if (flag_bits[i] == APP_DAEMON_FLAG_BIT_FIXED_VEL) {
+            /* Enabling Fixed Velocity sends CMD_SWALLOW_KEYS(on=1) before the button press. */
+            s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+            s61_assert(rx.message_type == MSG_CMD_SWALLOW_KEYS);
+            s61_assert(rx.payload_bytes[0] == 1u);
+        }
         s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
         s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
         s61_assert(rx.payload_bytes[0] == mpc_ids[i]);
@@ -460,6 +471,28 @@ static void test_hid_global_buttons_and_strip_cmd(void)
         s61_assert(rx.payload_bytes[0] == mpc_ids[i]);
         s61_assert(rx.payload_bytes[1] == 0u);
     }
+
+    /* APP_DAEMON_FLAG_BIT_BROWSER: first press opens the local list without forwarding;
+     * a second press while already listing forwards to the MPC Browser. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_BROWSER);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_EMPTY);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_BROWSER);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+    s61_assert(rx.payload_bytes[0] == LAYOUT_MPC_BUTTON_BROWSER);
+    s61_assert(rx.payload_bytes[1] == 1u);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[1] == 0u);
 
     /* Touch strip emits MSG_CMD_STRIP_ACTION (FADER, then OFF on release). */
     uint8_t strip[10];
@@ -538,6 +571,177 @@ static void test_hid_mute_solo_and_fixed_vel(void)
     test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
     s61_assert(daemon.fixed_velocity == 0u);
+}
+
+/* Task C: Fixed Velocity must keep the MPC's key-swallow state in lockstep, including across
+ * a lost connection (docs/controls.md; helper/protocol.h MSG_CMD_SWALLOW_KEYS). */
+static void test_hid_fixed_velocity_swallow_keys(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t rep[32];
+    transport_message_t rx;
+
+    /* Enable at full velocity -> CMD_SWALLOW_KEYS(on=1) precedes the button press. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.fixed_velocity == APP_DAEMON_FIXED_VEL_FULL);
+    s61_assert(daemon.controller.fixed_vel_active);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_SWALLOW_KEYS);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_SWALLOW_KEYS_ON_OFFSET] == 1u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+
+    /* Release and re-press at the same level toggles off -> CMD_SWALLOW_KEYS(on=0). */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.fixed_velocity == 0u);
+    s61_assert(!daemon.controller.fixed_vel_active);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_SWALLOW_KEYS);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_SWALLOW_KEYS_ON_OFFSET] == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_PRESS_BUTTON);
+
+    /* A lost connection must not leave keys swallowed behind it. Release the button first:
+     * the toggle fires on the press edge, and the last report above left it held. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    (void)transport_recv(&mpc_side, &rx);
+
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_FIXED_VEL);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.fixed_velocity == APP_DAEMON_FIXED_VEL_FULL);
+    (void)transport_recv(&mpc_side, &rx);
+    (void)transport_recv(&mpc_side, &rx);
+
+    transport_close(&mpc_side);
+    s61_assert(app_daemon_step(&daemon) == APP_DAEMON_ERR_TRANSPORT);
+    s61_assert(daemon.fixed_velocity == 0u);
+    s61_assert(!daemon.controller.fixed_vel_active);
+}
+
+/* Task A: tilt up/down/left/right per controller-owned page (docs/controls.md, "4-D encoder").
+ * Covers bank shift (Track/Q-Links/Mixer), mixer knob row (Mixer/Clips), Clips track select
+ * (with MSG_CMD_SELECT_TRACK), and Setup row-step/tab-switch. */
+static void test_hid_tilt_dispatch_per_page(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t rep[32];
+    transport_message_t rx;
+
+    /* Tilt bits are edge-triggered: a bare report with no flag bits releases whichever
+     * bit the previous report pressed, so the next press registers as a fresh edge. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    /* Track page: tilt down shifts the bank forward by 8; tilt up shifts it back. */
+    daemon.controller.active_page = APP_PAGE_TRACK;
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.first_track_index == APP_BANK_TRACK_COUNT);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_UP);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.first_track_index == 0u);
+
+    /* Q-Links page: same bank-shift behavior as Track. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    daemon.controller.active_page = APP_PAGE_QLINKS;
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.first_track_index == APP_BANK_TRACK_COUNT);
+    daemon.controller.first_track_index = 0u;
+
+    /* Mixer page: tilt up/down picks the knob row; tilt left/right shifts the bank. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    daemon.controller.active_page = APP_PAGE_MIXER;
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.mixer_row == 1u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.first_track_index == APP_BANK_TRACK_COUNT);
+    daemon.controller.first_track_index = 0u;
+
+    /* Clips page: tilt up/down picks the knob row (shared with Mixer); tilt left/right
+     * selects a track and tells the MPC via MSG_CMD_SELECT_TRACK. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    daemon.controller.active_page = APP_PAGE_CLIPS;
+    daemon.controller.mixer_row = 0u;
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.mixer_row == 1u);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.current_track_index == 1u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_SELECT_TRACK);
+    s61_assert(rx.payload_bytes[0] == 1u);
+
+    /* Setup page: tilt up/down steps the picked row; tilt left/right switches tabs. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    daemon.controller.active_page = APP_PAGE_SETUP;
+    uint8_t row_before = daemon.controller.setup_nav.row_index_by_tab[0];
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.row_index_by_tab[0] >= row_before);
+
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_RIGHT);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.setup_nav.tab_index == 1u);
+}
+
+/* Task B: Shift held (docs/controls.md, "Hold Shift to work the MPC from any page") forwards
+ * a cursor tilt to mpc.controlSurface via MSG_CMD_NAV_BUTTON instead of local navigation. */
+static void test_hid_tilt_mpc_mode_forwarding(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+
+    uint8_t rep[32];
+    transport_message_t rx;
+
+    daemon.controller.active_page = APP_PAGE_TRACK;
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_SHIFT);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_CURSOR_DOWN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.first_track_index == 0u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.message_type == MSG_CMD_NAV_BUTTON);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_NAV_BUTTON_NAV_BUTTON_ID_OFFSET] == APP_NAV_BTN_CURSOR_DOWN);
+    s61_assert(rx.payload_bytes[LAYOUT_CMD_NAV_BUTTON_PRESSED_OFFSET] == 1u);
 }
 
 static void test_hid_cursor_projects_letters_and_matrix(void)
@@ -717,6 +921,76 @@ static void test_hid_flag_bit_hardware_conformance(void)
     s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
 }
 
+/* Task A: Plug-in (bit 33), Pattern (bit 27), and Scene (bit 26) each have their own real HID
+ * bit (helper/app/app_daemon.h), matching the baseline fork's modeButtons/mpcButtons table, and
+ * each reaches app_controller.c's dispatch. */
+static void test_hid_plugin_pattern_scene_bits(void)
+{
+    s61_assert(APP_DAEMON_FLAG_BIT_SCENE == 26u);
+    s61_assert(APP_DAEMON_FLAG_BIT_PATTERN == 27u);
+    s61_assert(APP_DAEMON_FLAG_BIT_PLUGIN == 33u);
+
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+    uint8_t rep[32];
+    transport_message_t rx;
+
+    /* Scene opens Arrange. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_SCENE);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.active_page == APP_PAGE_ARRANGE);
+    s61_assert(daemon.controller.arrange.active_page == APP_ARRANGE_PAGE_ARRANGE);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    /* Pattern opens Notes: a different screen than Scene, from a different bit. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_PATTERN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.active_page == APP_PAGE_ARRANGE);
+    s61_assert(daemon.controller.arrange.active_page == APP_ARRANGE_PAGE_NOTES);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+
+    /* Plug-in opens the Sound Settings page and taps Program Edit on the MPC. */
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_PLUGIN);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(daemon.controller.active_page == APP_PAGE_SOUND);
+    s61_assert(daemon.controller.sound.active_page == APP_SOUND_PAGE_SETTINGS);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_PROGRAM_EDIT && rx.payload_bytes[1] == 1u);
+    s61_assert(transport_recv(&mpc_side, &rx) == TRANSPORT_STATUS_OK);
+    s61_assert(rx.payload_bytes[0] == APP_MPC_BTN_PROGRAM_EDIT && rx.payload_bytes[1] == 0u);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+}
+
+/* Task A: Instance (bit 36) must not also flip encoder_mpc_mode. A prior constant aliased
+ * "encoder mode" to bit 36 too; it is removed, since no real hardware bit backs it. */
+static void test_hid_instance_does_not_toggle_encoder_mode(void)
+{
+    transport_mem_pair_t pair;
+    transport_t mpc_side;
+    transport_t daemon_side;
+    app_daemon_t daemon;
+    test_daemon_setup(&pair, &mpc_side, &daemon_side, &daemon);
+    uint8_t rep[32];
+
+    s61_assert(!daemon.controller.encoder_mpc_mode);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    test_set_flag_bit(rep, APP_DAEMON_FLAG_BIT_INSTANCE);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(!daemon.controller.encoder_mpc_mode);
+    test_make_controls_report(rep, NULL, 0u, 36u);
+    s61_assert(app_daemon_on_hid_report(&daemon, rep, sizeof(rep)) == APP_DAEMON_OK);
+    s61_assert(!daemon.controller.encoder_mpc_mode);
+}
+
 int main(void)
 {
     test_hid_buttons_and_malformed();
@@ -727,9 +1001,14 @@ int main(void)
     test_bounded_drain_under_queue_flood();
     test_hid_global_buttons_and_strip_cmd();
     test_hid_mute_solo_and_fixed_vel();
+    test_hid_fixed_velocity_swallow_keys();
+    test_hid_tilt_dispatch_per_page();
+    test_hid_tilt_mpc_mode_forwarding();
     test_hid_cursor_projects_letters_and_matrix();
     test_hid_knob_touch_and_idle_wake();
     test_hid_flag_bit_hardware_conformance();
-    (void)printf("PASS  test_app_daemon (all 11 suites)\n");
+    test_hid_plugin_pattern_scene_bits();
+    test_hid_instance_does_not_toggle_encoder_mode();
+    (void)printf("PASS  test_app_daemon (all 16 suites)\n");
     return 0;
 }

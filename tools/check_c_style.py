@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """Enforce TigerStyle C function-length (<= 70 lines) and line-width rules.
 
-- TigerStyle core C files (helper/app/*.c, protocol.c, transport_*.c,
-  s61helper.c) are checked strictly: zero functions > 70 lines.
-- Legacy C files are checked against tools/legacy_length_baseline.json:
-  per-file offender counts may only shrink, never grow.
+Every tracked C file is checked strictly: zero functions > 70 lines.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,7 +14,6 @@ from typing import Final
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 HELPER_DIR: Final[Path] = REPO_ROOT / "helper"
-BASELINE_PATH: Final[Path] = REPO_ROOT / "tools" / "legacy_length_baseline.json"
 FUNC_LINES_MAX: Final[int] = 70
 
 CORE_FILES: Final[tuple[str, ...]] = (
@@ -35,9 +30,6 @@ CORE_FILES: Final[tuple[str, ...]] = (
     "helper/app/app_daemon.c",
     "helper/app/app_runtime.c",
     "helper/app/app_backend.c",
-)
-
-LEGACY_FILES: Final[tuple[str, ...]] = (
     "helper/display.c",
     "helper/effects.c",
     "helper/instruments.c",
@@ -88,35 +80,12 @@ def find_long_functions(path: Path) -> list[tuple[int, int, str]]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check TigerStyle C function lengths.")
-    parser.add_argument(
-        "--update-baseline",
-        action="store_true",
-        help="Write legacy offender counts to tools/legacy_length_baseline.json",
-    )
-    args = parser.parse_args(argv)
-
-    if args.update_baseline:
-        counts = {rel: len(find_long_functions(REPO_ROOT / rel)) for rel in LEGACY_FILES}
-        BASELINE_PATH.write_text(
-            json.dumps(counts, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        print(f"OK   wrote {BASELINE_PATH.name} ({sum(counts.values())} legacy offenders)")
-        return 0
+    parser.parse_args(argv)
 
     errors: list[str] = []
     for rel in CORE_FILES:
         for start, length, header in find_long_functions(REPO_ROOT / rel):
             errors.append(f"{rel}:{start}: {length} lines (> {FUNC_LINES_MAX}): {header}")
-
-    baseline: dict[str, int] = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    for rel in LEGACY_FILES:
-        count = len(find_long_functions(REPO_ROOT / rel))
-        allowed = baseline.get(rel, 0)
-        if count > allowed:
-            errors.append(
-                f"{rel}: {count} functions > {FUNC_LINES_MAX} lines (baseline allows {allowed})"
-            )
 
     if errors:
         for err in errors:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -59,7 +60,6 @@ ALSA_VENDORED_INCLUDE_DIR: Final[Path] = REPO_ROOT / "third_party" / "alsa-inclu
 ZIG_ENV_LIB_DIR_RE: Final[re.Pattern[str]] = re.compile(r'\.lib_dir\s*=\s*"([^"]+)"')
 
 COMMAND_TIMEOUT_SECONDS: Final[int] = 120
-TEST_TIMEOUT_SECONDS: Final[int] = 180
 TIGER_TEST_TIMEOUT_SECONDS: Final[int] = 60
 GLIBC_VERSION_MAX_ZIG: Final[tuple[int, ...]] = (2, 31)
 TEXT_READ_BYTES_MAX: Final[int] = 4 * 1024 * 1024
@@ -142,7 +142,6 @@ ELF_MACHINE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Machine:\s+(.+?)\s*$",
 HEAP_SYM_RE: Final[re.Pattern[str]] = re.compile(r"\*UND\*.*\b(malloc|calloc|realloc|free)\b")
 
 invariant(COMMAND_TIMEOUT_SECONDS > 0, "COMMAND_TIMEOUT_SECONDS must be positive")
-invariant(TEST_TIMEOUT_SECONDS >= COMMAND_TIMEOUT_SECONDS, "TEST_TIMEOUT_SECONDS too small")
 invariant(TIGER_TEST_TIMEOUT_SECONDS > 0, "TIGER_TEST_TIMEOUT_SECONDS must be positive")
 invariant(len(HELPER_SOURCES) == 25, "HELPER_SOURCES count mismatch")
 
@@ -158,6 +157,10 @@ class TigerCTestSpec:
     link_flags: tuple[str, ...]
     uses_screens_obj: bool
     optional: bool
+    # True only for a test whose own logic (not just a missing header) depends on a
+    # Linux-only kernel facility with no macOS equivalent at all (e.g. memfd_create),
+    # so it cannot run natively on a macOS dev host regardless of cross-compile headers.
+    linux_only: bool = False
 
 
 TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
@@ -381,9 +384,53 @@ TIGER_C_TEST_SPECS: Final[tuple[TigerCTestSpec, ...]] = (
         uses_screens_obj=True,
         optional=False,
     ),
+    # test_levels, test_effects, and test_instruments each #include their production .c file
+    # directly (legacy helper/test.sh white-box style: a single translation unit gets access
+    # to static internals), so no extra_sources entry is needed for levels.c/effects.c/
+    # instruments.c themselves. levels.c, effects.c, and instruments.c each already
+    # self-define _GNU_SOURCE, so no extra_cflags is needed for that either.
+    # test_levels.c simulates the MPC app as a second process sharing file-backed memory via
+    # memfd_create(2), a real Linux-only syscall with no macOS equivalent (unlike the missing
+    # declarations elsewhere in this file, which cross-compile headers alone can fix) — it only
+    # ever ran on "a PC (Linux or WSL...)", per its own header comment, predating this harness.
+    TigerCTestSpec(
+        name="test_levels",
+        primary_source="helper/test_levels.c",
+        extra_sources=("helper/sequences.c",),
+        extra_cflags=(),
+        link_flags=("-lm", "-lpthread"),
+        uses_screens_obj=False,
+        optional=False,
+        linux_only=True,
+    ),
+    TigerCTestSpec(
+        name="test_effects",
+        primary_source="helper/test_effects.c",
+        extra_sources=(
+            "helper/instruments.c",
+            "helper/notes.c",
+        ),
+        # notes.c, compiled here as its own translation unit, does not self-define
+        # _GNU_SOURCE the way effects.c/instruments.c/library.c do, so glibc's strict -std=c11
+        # headers hide PATH_MAX and usleep() without this (matches test_file_parsers_pbt, which
+        # compiles notes.c the same way).
+        extra_cflags=('-DEFFECTS_FOLDER="fx"', '-DEFFECTS_ROOT="root"', "-D_GNU_SOURCE="),
+        link_flags=("-ldl", "-lpthread"),
+        uses_screens_obj=False,
+        optional=False,
+    ),
+    TigerCTestSpec(
+        name="test_instruments",
+        primary_source="helper/test_instruments.c",
+        extra_sources=(),
+        extra_cflags=('-DEFFECTS_FOLDER="fx"', '-DEFFECTS_ROOT="root"'),
+        link_flags=("-ldl",),
+        uses_screens_obj=False,
+        optional=False,
+    ),
 )
 
-invariant(len(TIGER_C_TEST_SPECS) == 17, "TIGER_C_TEST_SPECS count mismatch")
+invariant(len(TIGER_C_TEST_SPECS) == 20, "TIGER_C_TEST_SPECS count mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -499,7 +546,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verbose=config.verbose,
         )
         if config.run_tests:
-            run_test_suite(repo_root=REPO_ROOT, verbose=config.verbose)
+            run_tiger_tests(repo_root=REPO_ROOT, verbose=config.verbose)
     except BuildError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -519,7 +566,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BuildConfig:
     parser.add_argument(
         "--test",
         action="store_true",
-        help="Run helper/test.sh and all Phase 1-3 TigerStyle test suites.",
+        help="Run all Phase 1-3 TigerStyle test suites after building.",
     )
     parser.add_argument(
         "--tiger-tests-only",
@@ -819,28 +866,6 @@ def build_targets(*, config: BuildConfig, repo_root: Path) -> None:
             )
 
 
-def run_test_suite(*, repo_root: Path, verbose: bool) -> None:
-    """Execute legacy helper/test.sh and all Phase 1-3 TigerStyle test suites."""
-    invariant(isinstance(repo_root, Path), "repo_root must be a Path")
-    test_script = repo_root / "helper" / "test.sh"
-    if not test_script.is_file():
-        raise BuildError(f"missing test script: {test_script}")
-
-    print("RUN  helper/test.sh")
-    helper_res = _run_command(
-        ["sh", str(test_script)],
-        cwd=repo_root,
-        timeout_seconds=TEST_TIMEOUT_SECONDS,
-        verbose=verbose,
-    )
-    if helper_res.output.strip():
-        print(helper_res.output.rstrip())
-    if helper_res.returncode != 0:
-        raise BuildError(f"helper/test.sh failed with exit code {helper_res.returncode}")
-
-    run_tiger_tests(repo_root=repo_root, verbose=verbose)
-
-
 def run_tiger_tests(*, repo_root: Path, verbose: bool) -> None:
     """Compile and run all Phase 1-3 TigerStyle C, Lua, and Python test suites."""
     invariant(isinstance(repo_root, Path), "repo_root must be a Path")
@@ -958,6 +983,9 @@ def _run_single_tiger_c_test(
         if spec.optional:
             return
         raise BuildError(f"missing required TigerStyle test source: {primary_path}")
+    if spec.linux_only and platform.system() != "Linux":
+        print(f"SKIP {spec.name} (Linux-only; cross-compiled and run under Linux in CI)")
+        return
 
     source_paths: list[str] = [str(primary_path)]
     for rel_src in spec.extra_sources:

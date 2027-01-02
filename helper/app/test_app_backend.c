@@ -340,6 +340,126 @@ static void test_load_projects_file(void)
     s61_assert(app_backend_load_projects_file(tmp_path, names, 0u) == 0u);
 }
 
+// docs/controls.md, "Projects": "Look on the drives". helper/instruments.c's 'S n' (tell_folder):
+// app_backend_request_folder follows the same bound as every nav/request command (the folder
+// number rides the same biased byte as a delta), and drain_answers must recognize its 3 answers.
+static void test_request_folder_and_drain_answers(void)
+{
+    fake_backend_env_t env;
+    (void)memset(&env, 0, sizeof(env));
+    app_backend_t be;
+    app_backend_init(&be, &g_fake_ops, &env);
+
+    s61_assert(!be.folder_ready);
+    s61_assert(!be.folder_failed);
+    s61_assert(!be.project_large);
+
+    s61_assert(app_backend_request_folder(&be, 0u));
+    s61_assert(env.cmds[0].len == 2u);
+    s61_assert(env.cmds[0].bytes[0] == (uint8_t)'S');
+    s61_assert(env.cmds[0].bytes[1] == 64u);
+
+    s61_assert(app_backend_request_folder(&be, (uint8_t)APP_BACKEND_ARG_MAX));
+    s61_assert(env.cmds[1].bytes[1] == 127u);
+
+    s61_assert(!app_backend_request_folder(&be, (uint8_t)(APP_BACKEND_ARG_MAX + 1)));
+    s61_assert(be.commands_dropped_count == 1u);
+
+    fake_push_answer(&env, FOLDER_THERE);
+    s61_assert(app_backend_drain_answers(&be, 8u) == 1u);
+    s61_assert(be.folder_ready);
+    s61_assert(!be.folder_failed);
+
+    fake_push_answer(&env, FOLDER_FAILED);
+    s61_assert(app_backend_drain_answers(&be, 8u) == 1u);
+    s61_assert(!be.folder_ready);
+    s61_assert(be.folder_failed);
+
+    fake_push_answer(&env, PROJECT_LARGE);
+    s61_assert(app_backend_drain_answers(&be, 8u) == 1u);
+    s61_assert(!be.folder_ready);
+    s61_assert(be.project_large);
+
+    // Requesting again clears all 3, matching app_backend_request_projects resetting
+    // projects_ready before the new answer lands.
+    s61_assert(app_backend_request_folder(&be, 1u));
+    s61_assert(!be.folder_ready);
+    s61_assert(!be.folder_failed);
+    s61_assert(!be.project_large);
+}
+
+// The folder.lua helper/instruments.c tell_folder writes: { "name", number } for a sub-folder,
+// { "name", "path", "when", number } for a project file (the field right after the name tells
+// them apart, same as lua/mpc_adapter.lua's resolve_folder_path).
+static void test_parse_folder_lua(void)
+{
+    static const char lua_doc[] =
+        "return { number = 1,\n"
+        "{ \"Samples\", 3 },\n"
+        "{ \"My Song\", \"/media/usb/My Song.xpj\", \"Apr 18, 12:34\", 4 },\n"
+        "{ \"Live \\\"Set\\\" \\\\ 2026\", \"/media/usb/live.xpj\", \"Apr 18, 12:35\", 5 },\n"
+        "}\n";
+
+    char names[8][APP_SOUND_TEXT_BYTES_MAX];
+    bool is_folder[8];
+    uint8_t folder_numbers[8];
+    uint8_t count = app_backend_parse_folder_lua(
+        (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, is_folder, folder_numbers, 8u);
+
+    s61_assert(count == 3u);
+    s61_assert(strcmp(names[0], "Samples") == 0);
+    s61_assert(is_folder[0]);
+    s61_assert(folder_numbers[0] == 3u);
+    s61_assert(strcmp(names[1], "My Song") == 0);
+    s61_assert(!is_folder[1]);
+    s61_assert(strcmp(names[2], "Live \"Set\" \\ 2026") == 0);
+    s61_assert(!is_folder[2]);
+
+    uint8_t capped = app_backend_parse_folder_lua(
+        (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, is_folder, folder_numbers, 1u);
+    s61_assert(capped == 1u);
+    s61_assert(strcmp(names[0], "Samples") == 0);
+
+    s61_assert(app_backend_parse_folder_lua(NULL, 0u, names, is_folder, folder_numbers, 8u) == 0u);
+    s61_assert(app_backend_parse_folder_lua(
+        (const uint8_t *)lua_doc, sizeof(lua_doc) - 1u, names, is_folder, folder_numbers, 0u)
+        == 0u);
+}
+
+static void test_load_folder_file(void)
+{
+    const char *tmp_path = "/tmp/test_s61_folder_lua.tmp";
+    FILE *fp = fopen(tmp_path, "wb");
+    s61_assert(fp != NULL);
+    static const char body[] =
+        "return { number = 0,\n"
+        "{ \"Internal SSD\", 1 },\n"
+        "{ \"USB Drive\", 2 },\n"
+        "}\n";
+    s61_assert(fwrite(body, 1u, sizeof(body) - 1u, fp) == sizeof(body) - 1u);
+    s61_assert(fclose(fp) == 0);
+
+    char names[8][APP_SOUND_TEXT_BYTES_MAX];
+    bool is_folder[8];
+    uint8_t folder_numbers[8];
+    uint8_t count = app_backend_load_folder_file(tmp_path, names, is_folder, folder_numbers, 8u);
+    (void)remove(tmp_path);
+
+    s61_assert(count == 2u);
+    s61_assert(strcmp(names[0], "Internal SSD") == 0);
+    s61_assert(is_folder[0]);
+    s61_assert(folder_numbers[0] == 1u);
+    s61_assert(strcmp(names[1], "USB Drive") == 0);
+    s61_assert(is_folder[1]);
+    s61_assert(folder_numbers[1] == 2u);
+
+    uint8_t missing = app_backend_load_folder_file(
+        "/tmp/nonexistent_s61_folder_999999.lua", names, is_folder, folder_numbers, 8u);
+    s61_assert(missing == 0u);
+    s61_assert(app_backend_load_folder_file(NULL, names, is_folder, folder_numbers, 8u) == 0u);
+    s61_assert(app_backend_load_folder_file(tmp_path, names, is_folder, folder_numbers, 0u) == 0u);
+}
+
 int main(void)
 {
     test_init_and_idempotent_projects();
@@ -351,6 +471,9 @@ int main(void)
     test_parse_escapes_and_oversized_names();
     test_parse_empty_corrupt_and_truncated();
     test_load_projects_file();
+    test_request_folder_and_drain_answers();
+    test_parse_folder_lua();
+    test_load_folder_file();
     (void)printf("test_app_backend: all assertions passed\n");
     return 0;
 }

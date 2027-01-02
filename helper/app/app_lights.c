@@ -66,10 +66,14 @@ void app_lights_set_encoder_ring(
         APP_LIGHTS_ENCODER_DIR_RIGHT
     };
 
+    /* docs/controls.md: "A bright light marks a direction you can tilt, and a dim one does
+     * nothing." Brightness 1 is the hardware's dim-but-lit level (see app_controller.c's
+     * APP_COLOR_WHITE_DIM / APP_COLOR_RED_DIM for the same convention on these hues); brightness 0
+     * would read as fully off. */
     uint8_t hue = is_mpc_mode ? APP_LIGHTS_COLOR_RED_HUE : APP_LIGHTS_COLOR_WHITE_HUE;
     for (uint8_t dir_index = 0u; dir_index < 4u; dir_index++) {
         bool is_active = (direction_mask & encoder_dir_bits[dir_index]) != 0u;
-        uint8_t brightness = is_active ? 3u : 0u;
+        uint8_t brightness = is_active ? 3u : 1u;
         uint8_t color_value = (uint8_t)(hue * 4u + brightness);
         s61_assert(color_value <= APP_LIGHTS_COLOR_DIRECT_MAX);
         lights->button_desired[encoder_light_indices[dir_index]] = color_value;

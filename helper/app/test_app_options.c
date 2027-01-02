@@ -1,3 +1,8 @@
+#ifdef __APPLE__
+/* Darwin's unistd.h hides mkdtemp() when _POSIX_C_SOURCE is set without this,
+ * even though mkdtemp is POSIX.1-2008: see sys/cdefs.h's __DARWIN_C_LEVEL. */
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -101,7 +106,7 @@ static void test_atomic_save_reload_and_dirty_check(const char *dir_path)
     app_options_init(&saved);
     s61_assert(app_options_set(&saved, APP_OPTION_SHIFT_KEYS, 3u) == APP_OPTIONS_OK);
     s61_assert(app_options_set(&saved, APP_OPTION_SCENE, 11u) == APP_OPTIONS_OK);
-    s61_assert(app_options_set(&saved, APP_OPTION_MIXER_PAGE, 7u) == APP_OPTIONS_OK);
+    s61_assert(app_options_set(&saved, APP_OPTION_MIXER_PAGE, 1u) == APP_OPTIONS_OK);
     s61_assert(app_options_set(&saved, APP_OPTION_SHIFT_MIDI, 9u) == APP_OPTIONS_OK);
 
     s61_assert(app_options_save_file(&saved, file_path) == APP_OPTIONS_OK);
@@ -155,7 +160,7 @@ static void test_corrupt_and_truncated_file_recovery(const char *dir_path)
         "S61 options 1: .\n",
         "S61 options 1: 0 1 2 .\nextra",
         "S61 options 1: -1 0 .\n",
-        "S61 options 1: 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 .\n"
+        "S61 options 1: 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 .\n"
     };
 
     for (size_t index = 0u; index < sizeof(corrupt_cases) / sizeof(corrupt_cases[0]); index++) {
@@ -301,6 +306,54 @@ static void test_setup_tab_navigation(void)
     s61_assert(nav.row_index_by_tab[1] == 0u);
 }
 
+/* Task A: Track (tab 0) and Screens (tab 6) must have 4 distinct real options each, not
+ * APP_OPTION_INDEX_NONE placeholders or repeats of one option (docs/controls.md, "Options"). */
+static void test_track_and_screens_tabs_have_distinct_options(void)
+{
+    const app_setup_tab_t *track_tab = app_setup_tab_get(0u);
+    s61_assert(strcmp(track_tab->title, "Track") == 0);
+    s61_assert(track_tab->row_count == 4u);
+    s61_assert(track_tab->option_indices[0] == APP_OPTION_MONITOR);
+    s61_assert(track_tab->option_indices[1] == APP_OPTION_RECORD_ARM);
+    s61_assert(track_tab->option_indices[2] == APP_OPTION_AUTOMATION);
+    s61_assert(track_tab->option_indices[3] == APP_OPTION_RECORD_TO);
+
+    const app_setup_tab_t *screens_tab = app_setup_tab_get(6u);
+    s61_assert(strcmp(screens_tab->title, "Screens") == 0);
+    s61_assert(screens_tab->row_count == 4u);
+    s61_assert(screens_tab->option_indices[0] == APP_OPTION_IDLE);
+    s61_assert(screens_tab->option_indices[1] == APP_OPTION_MIXER_PAGE);
+    s61_assert(screens_tab->option_indices[2] == APP_OPTION_CLIPS_SCREEN);
+    s61_assert(screens_tab->option_indices[3] == APP_OPTION_PROJECTS_AT_START);
+
+    uint8_t seen[APP_SETUP_TAB_OPTIONS_MAX];
+    for (uint8_t i = 0u; i < screens_tab->row_count; i++) {
+        seen[i] = screens_tab->option_indices[i];
+        for (uint8_t j = 0u; j < i; j++) {
+            s61_assert(seen[j] != seen[i]);
+        }
+    }
+}
+
+static void test_choice_text_matches_docs(void)
+{
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_SPEED, 0u), "Slow") == 0);
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_SPEED, 1u), "Normal") == 0);
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_SPEED, 2u), "Fast") == 0);
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_MIXER_PAGE, 0u), "Mixer page") == 0);
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_MIXER_PAGE, 1u), "Knob page") == 0);
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_RECORD_ARM, 0u), "Off") == 0);
+    s61_assert(strcmp(app_options_choice_text(APP_OPTION_PROJECTS_AT_START, 0u), "On") == 0);
+
+    for (uint8_t index = 0u; index < APP_OPTION_COUNT_MAX; index++) {
+        const app_option_spec_t *spec = app_options_spec(index);
+        for (uint8_t value = spec->value_min; value <= spec->value_max; value++) {
+            s61_assert(app_options_choice_text(index, value) != NULL);
+        }
+        s61_assert(spec->hint_lines[0] != NULL);
+    }
+}
+
 int main(void)
 {
     char dir_template[] = "/tmp/s61_test_options_XXXXXX";
@@ -314,6 +367,8 @@ int main(void)
     test_save_error_cleans_up_tmp(dir_path);
     test_sync_and_set_binary_codec();
     test_setup_tab_navigation();
+    test_track_and_screens_tabs_have_distinct_options();
+    test_choice_text_matches_docs();
 
     s61_assert(rmdir(dir_path) == 0);
     (void)printf("test_app_options: all tests passed\n");

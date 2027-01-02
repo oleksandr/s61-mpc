@@ -620,6 +620,7 @@ static void show_list_right(int count, int e) {
     for (int i = 0; i < ITEMS; i++) show(S_FX_ITEM + i, item[i] ? item[i] : "");
 }
 
+static int of_keygroups;                     /* the pads read last are keygroups */
 static void show_list(void) {
     s61_assert(list.slot >= 0);
     s61_assert(list.slot < SLOTS);
@@ -630,7 +631,9 @@ static void show_list(void) {
     int all = snprintf(place, sizeof place, "%d", list.slot + 1);
     s61_assert(all > 0);
     s61_assert((size_t)all < sizeof place);
-    if (pad >= 0) {
+    if (pad >= 0 && of_keygroups) {
+        snprintf(place + all, sizeof place - (size_t)all, " KG %d", pad + 1);
+    } else if (pad >= 0) {
         snprintf(place + all, sizeof place - (size_t)all, " %c%02d",
             'A' + pad / 16, pad % 16 + 1);
     }
@@ -897,16 +900,19 @@ static int show_pad(int number) {
 // Tell the script what the MPC shows of a pad's effects.
 static int tell_pad(void) {
     int seen = levels_pad_effects();
-    int page = seen >= PAD_PAGE;
-    int window = !page && seen >= PAD_WINDOW;
+    int page = seen & PAD_PAGE;
+    int window = seen & PAD_WINDOW;
     int total = 0;
     int before = window ? before_rack(&total) : 0;
     s61_assert(before >= 0);
     s61_assert(total >= before);
     FILE *f = fopen(INSERTS ".new", "w");
     if (!f) return EFFECTS_FAILED;
+    fprintf(f, "return { ");
+    if (seen & PAD_MIXER) fprintf(f, "column = %d, ", seen - PAD_MIXER);
+    if (seen & PAD_EVERY) fprintf(f, "every = true, ");
     fprintf(f,
-        "return { page = %s, on = %d, all = %s, window = %s, "
+        "page = %s, on = %d, all = %s, window = %s, "
         "named = %s, before = %d, total = %d }\n",
         page ? "true" : "false", page ? seen & 15 : 0,
         page && (seen & PAD_ALL) ? "true" : "false",
@@ -1259,6 +1265,7 @@ static int tell_sound(void) {
     const char *keygroups = member(program, "keygroup");
     const char *links = member(keygroups, "modlinksData");
     int legacy = true_at(member(keygroups, "legacyMode"));
+    of_keygroups = keygroups && *keygroups == '{';
     keep_pad(p ? data : NULL, 0, NULL);
     FILE *f = fopen(SOUND ".new", "w");
     if (f) {
@@ -1267,11 +1274,10 @@ static int tell_sound(void) {
         if (put_points(f, links, "points = { ")) fputs("},\n", f);
         int number = 0;
         const char *shared = legacy ? NULL : member(keygroups, "synthSection");
-        int is_kg = keygroups && *keygroups == '{';
         for (p = p && *p == '[' ? space(p + 1) : NULL;
              p && *p == '{' && number < SOUND_PARTS_MAX; p = space(p + 1)) {
             keep_pad(data, number, p);
-            put_sound(f, number++, p, is_kg, shared);
+            put_sound(f, number++, p, of_keygroups, shared);
             const char *end = behind(p);
             if (!end || *(p = space(end)) != ',') break;
         }
@@ -1419,10 +1425,36 @@ static void *run(void *unused) {
     return NULL;
 }
 
+// Whether a stat of EFFECTS_FOLDER describes a directory this process may trust: not
+// a symlink, owned by owner, closed to group and other writes. owner is geteuid() in
+// effects_folder_ready; a parameter lets a test supply a mismatched one without a
+// second real account.
+static int effects_folder_stat_is_safe(const struct stat *info, uid_t owner) {
+    if (S_ISLNK(info->st_mode)) return 0;
+    if (!S_ISDIR(info->st_mode)) return 0;
+    if (info->st_uid != owner) return 0;
+    if ((info->st_mode & (S_IWGRP | S_IWOTH)) != 0) return 0;
+    return 1;
+}
+
+// EFFECTS_FOLDER's parent (/tmp) takes writes from anyone local, so another user could
+// have planted a symlink there, or loosened its bits, before this process starts. Either
+// would let that user read or swap the effects files this program writes and the script
+// loads unchecked, so a folder that already exists is trusted only after this check, and
+// a new one is made closed (0700) rather than left at whatever mkdir would default to.
+static int effects_folder_ready(void) {
+    struct stat info;
+    if (lstat(EFFECTS_FOLDER, &info) != 0) {
+        if (errno != ENOENT) return 0;
+        return mkdir(EFFECTS_FOLDER, 0700) == 0;
+    }
+    return effects_folder_stat_is_safe(&info, geteuid());
+}
+
 int effects_start(void) {
     pthread_t thread;
     if (!load_zlib()) return 0;
-    if (mkdir(EFFECTS_FOLDER, 0700) != 0 && errno != EEXIST) return 0;
+    if (!effects_folder_ready()) return 0;
     if (pipe2(answers, O_CLOEXEC | O_NONBLOCK) != 0) return 0;
     notes_start();
     projects_start();

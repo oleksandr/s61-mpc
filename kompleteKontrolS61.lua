@@ -126,9 +126,22 @@ function kompleteKontrolS61.KeyHeard()
     end
 end
 
+-- Count of real keys held down right now, tracked regardless of SwallowKeys
+-- state, so the helper can wait for "no keys held" before it starts swallowing.
+kompleteKontrolS61.held_count = 0
+
+function kompleteKontrolS61.HeldKeyCount()
+    return kompleteKontrolS61.held_count
+end
+
 -- Only while SwallowKeys is on. Should the helper be gone, release keys after 16 unheard notes.
 function kompleteKontrolS61.HandleMIDINoteOn(_channel, _note, velocity)
-    if kompleteKontrolS61.unheard == nil or velocity == 0 then
+    if velocity == 0 then
+        return
+    end
+    kompleteKontrolS61.held_count = kompleteKontrolS61.held_count + 1
+    kompleteKontrolS61.KeyHeard()
+    if kompleteKontrolS61.unheard == nil then
         return
     end
     kompleteKontrolS61.unheard = kompleteKontrolS61.unheard + 1
@@ -138,6 +151,9 @@ function kompleteKontrolS61.HandleMIDINoteOn(_channel, _note, velocity)
 end
 
 function kompleteKontrolS61.HandleMIDINoteOff(_channel, _note, _velocity)
+    if kompleteKontrolS61.held_count > 0 then
+        kompleteKontrolS61.held_count = kompleteKontrolS61.held_count - 1
+    end
 end
 
 function kompleteKontrolS61.HandleMIDICC(_channel, _cc, _value)
@@ -155,6 +171,7 @@ end
 
 function kompleteKontrolS61.OnUnload()
     kompleteKontrolS61.SwallowKeys(false)
+    kompleteKontrolS61.held_count = 0
     local timer = safe_field(kompleteKontrolS61, "timer")
     local stop = safe_field(timer, "Stop")
     if is_callable(stop) then

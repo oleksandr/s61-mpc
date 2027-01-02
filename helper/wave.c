@@ -194,6 +194,73 @@ static int is_our_file(const struct picture *p) {
     return count == LETTERS;
 }
 
+// The Pad Mixer's window with a keygroup's effects: the lines between the slots reach the right
+// edge of the screen, not just the panel.
+enum { KEYGROUP_LINE = 0x353536, KEYGROUP_ON_X = 1176, KEYGROUP_HEAD = 0x2F2F34 };
+static int keygroup_effects(const struct picture *p) {
+    s61_assert(p != NULL);
+    s61_assert(p->pixels != NULL);
+
+    int on = PAD_PAGE;
+    if (!is_about(p, 1270, 100, KEYGROUP_HEAD) || !is_about(p, 1270, 711, 0)) {
+        return 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        int y = INSERT_LINES_Y + i * INSERT_H;
+        if (!is_about(p, 110, y, KEYGROUP_LINE) || !is_about(p, 1270, y, KEYGROUP_LINE) ||
+            !is_about(p, 90, y, 0) || !is_about(p, 1270, y + 2, 0)) {
+            return 0;
+        }
+        on += is_lit(p, KEYGROUP_ON_X, INSERT_ON_Y + i * INSERT_H) << i;
+    }
+    return on + (is_lit(p, KEYGROUP_ON_X, ALL_ON_Y) ? PAD_ALL : 0);
+}
+
+// The Pad Mixer with its Effects tab open: the line over that tab is red, and the head of the
+// chosen column has the track's color, neither a column's nor the panel's background.
+enum {
+    MIXER_TAB_LINE = 0x242428, MIXER_TAB_RED = 0xD31145, MIXER_TAB_Y = 741, MIXER_TAB_X = 106,
+    MIXER_TAB_W = 213, MIXER_EFFECTS = 3, MIXER_COLUMN_W = 160, MIXER_HEAD_Y = 90,
+    MIXER_COLUMN = 0x1E1D1E, MIXER_NO_COLUMN = 0x171717
+};
+static int mixer_column(const struct picture *p) {
+    s61_assert(p != NULL);
+    s61_assert(p->pixels != NULL);
+
+    int chosen = -1;
+    for (int i = 0; i < 5; i++) {
+        int want = i == MIXER_EFFECTS ? MIXER_TAB_RED : MIXER_TAB_LINE;
+        if (!is_about(p, MIXER_TAB_X + i * MIXER_TAB_W, MIXER_TAB_Y, want)) {
+            return 0;
+        }
+    }
+    for (int i = 0; i < 8; i++) {
+        int x = MIXER_COLUMN_W / 2 + i * MIXER_COLUMN_W;
+        if (is_about(p, x, MIXER_HEAD_Y, MIXER_COLUMN) ||
+            is_about(p, x, MIXER_HEAD_Y, MIXER_NO_COLUMN)) {
+            continue;
+        }
+        if (chosen >= 0) {
+            return 0;
+        }
+        chosen = i;
+    }
+    return chosen < 0 ? 0 : PAD_MIXER + chosen;
+}
+
+// The line beside the Keygroup field and the one under the track's name: another page of Track
+// Edit, of the kind that has no insert effects of its own drawn over it.
+static int edit_page(const struct picture *p) {
+    s61_assert(p != NULL);
+    s61_assert(p->pixels != NULL);
+
+    if (!is_about(p, 350, 50, 0x6A6A6C) || !is_about(p, 349, 50, 0x171717) ||
+        !is_about(p, 351, 50, 0x171717) || !is_about(p, 200, 91, 0x2F2F34)) {
+        return 0;
+    }
+    return PAD_EDIT + (is_all(p) ? PAD_EVERY : 0);
+}
+
 int wave_pad_effects(struct picture *p) {
     s61_assert(p != NULL);
     s61_assert(p->pixels != NULL);
@@ -203,20 +270,27 @@ int wave_pad_effects(struct picture *p) {
         is_about(p, 400, 702, WINDOW_LINE) && is_about(p, 172, 690, WINDOW_LINE)) {
         return PAD_WINDOW + is_our_file(p);
     }
+    int other = keygroup_effects(p);
+    if (!other) {
+        other = mixer_column(p);
+    }
+    if (other) {
+        return other;
+    }
     int on = PAD_PAGE;
     if (!is_about(p, 1064, 300, INSERT_LINE) || !is_about(p, 1064, 700, INSERT_LINE)) {
-        return 0;
+        return edit_page(p);
     }
     for (int i = 0; i < 4; i++) {
         int y = INSERT_LINES_Y + i * INSERT_H;
         if (!is_about(p, 90, y, INSERT_LINE) ||
             !is_about(p, 1050, y, INSERT_LINE) ||
             is_about(p, 1050, y + 2, INSERT_LINE)) {
-            return 0;
+            return edit_page(p);
         }
         on += is_lit(p, INSERT_ON_X, INSERT_ON_Y + i * INSERT_H) << i;
     }
-    return on + (is_lit(p, INSERT_ON_X, ALL_ON_Y) ? PAD_ALL : 0);
+    return on + (is_lit(p, INSERT_ON_X, ALL_ON_Y) ? PAD_ALL : 0) + (is_all(p) ? PAD_EVERY : 0);
 }
 
 void wave_copy(struct picture *p, uint32_t *rows) {

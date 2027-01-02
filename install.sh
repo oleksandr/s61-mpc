@@ -7,6 +7,7 @@
 set -eu
 
 FOLDER="Komplete-Kontrol-S61-MK2"
+# shellcheck disable=SC1007 # CDPATH=<empty> scoped to this one `cd`, not an assignment.
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DEVICES_DIR=""
 ARCH_OVERRIDE=""
