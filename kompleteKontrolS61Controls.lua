@@ -2282,18 +2282,52 @@ end
 -- from HandleTimer. Runs on its own coroutine with the hook installed only
 -- there, never on the main thread, so nothing can leave it armed past this
 -- call even if some step between install and clear were skipped.
-local SANDBOXED_DOFILE_INSTRUCTION_LIMIT = 200000
+local SANDBOXED_DOFILE_STEP_LIMIT = 200000
 
-local function sandboxed_dofile_hook()
-    error("sandboxed_dofile: instruction limit exceeded", 0)
+-- A loop such as `for i = 1, 40 do s = s .. s end` costs only a handful of
+-- steps per turn yet doubles a string each time, so a step count checked
+-- only occasionally would already see a multi-gigabyte string by its first
+-- look. Checking every single step catches the size right as it crosses
+-- the limit below, not some number of doublings later.
+local SANDBOXED_DOFILE_HOOK_INTERVAL = 1
+local SANDBOXED_DOFILE_MEMORY_GROWTH_KB_MAX = 4096
+
+-- A fresh closure per call (steps and baseline_kb are call-local) so two
+-- calls, even nested ones, never share a counter.
+local function sandboxed_dofile_hook_factory(baseline_kb)
+    local steps = 0
+    return function()
+        steps = steps + SANDBOXED_DOFILE_HOOK_INTERVAL
+        if steps >= SANDBOXED_DOFILE_STEP_LIMIT
+            or collectgarbage("count") - baseline_kb > SANDBOXED_DOFILE_MEMORY_GROWTH_KB_MAX then
+            error("sandboxed_dofile: resource limit exceeded", 0)
+        end
+    end
 end
 
 -- A string method call such as ("x"):rep(2^31) is one bytecode step no
--- matter how much C-level work rep() then does, so the instruction count
--- above cannot bound it. Clearing the shared string metatable's __index for
--- the call turns every such method into "attempt to call a nil value"
--- instead: no legitimate file here calls one, every format is a plain
--- literal table or value.
+-- matter how much C-level work rep() then does, so neither check above can
+-- bound it: the step ceiling never sees the step coming, and the memory
+-- check only runs between steps, after rep() has already finished growing
+-- the string. Clearing the shared string metatable's __index for the call
+-- turns every such method into "attempt to call a nil value" instead; no
+-- legitimate file here calls one, every format is a plain literal table or
+-- value.
+-- The setup below (coroutine.create, sethook, ...) cannot itself fail for
+-- the well-typed arguments this always passes, but it runs inside its own
+-- pcall anyway so the metatable restore after it is unconditional, not
+-- dependent on every one of those calls staying error-free. coroutine.resume
+-- never raises on its own -- a chunk's own error already comes back as
+-- `results[1] == false`, not a thrown error -- so only a true setup failure
+-- takes this path.
+local function sandboxed_dofile_run(chunk)
+    local co = coroutine.create(chunk)
+    local baseline_kb = collectgarbage("count")
+    local hook = sandboxed_dofile_hook_factory(baseline_kb)
+    debug.sethook(co, hook, "", SANDBOXED_DOFILE_HOOK_INTERVAL)
+    return table.pack(coroutine.resume(co))
+end
+
 local function sandboxed_dofile(path)
     local chunk, err = loadfile(path, "t", {})
     if not chunk then
@@ -2304,11 +2338,12 @@ local function sandboxed_dofile(path)
     if string_mt then
         string_mt.__index = nil
     end
-    local co = coroutine.create(chunk)
-    debug.sethook(co, sandboxed_dofile_hook, "", SANDBOXED_DOFILE_INSTRUCTION_LIMIT)
-    local results = table.pack(coroutine.resume(co))
+    local setup_ok, results = pcall(sandboxed_dofile_run, chunk)
     if string_mt then
         string_mt.__index = old_index
+    end
+    if not setup_ok then
+        return false, results
     end
     return table.unpack(results, 1, results.n)
 end
