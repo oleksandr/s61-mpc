@@ -2276,12 +2276,25 @@ end
 -- is a literal table/values, never a function call), but it can touch
 -- nothing else. Same (ok, ...) shape as `pcall(dofile, path)`, so it is a
 -- drop-in replacement at each call site.
+-- Generous for a plain data file (the biggest, a 64-entry folder listing,
+-- takes a few hundred instructions); aborts a planted infinite loop instead
+-- of hanging the MPC engine's own thread, since the chunk runs synchronously
+-- from HandleTimer.
+local SANDBOXED_DOFILE_INSTRUCTION_LIMIT = 200000
+
+local function sandboxed_dofile_hook()
+    error("sandboxed_dofile: instruction limit exceeded", 0)
+end
+
 local function sandboxed_dofile(path)
     local chunk, err = loadfile(path, "t", {})
     if not chunk then
         return false, err
     end
-    return pcall(chunk)
+    debug.sethook(sandboxed_dofile_hook, "", SANDBOXED_DOFILE_INSTRUCTION_LIMIT)
+    local results = table.pack(pcall(chunk))
+    debug.sethook()
+    return table.unpack(results, 1, results.n)
 end
 
 -- "Look on the drives" (docs/controls.md, "Projects") past the power-on
