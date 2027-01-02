@@ -1265,6 +1265,19 @@ end
 -- is a literal table/values, never a function call), but it can touch
 -- nothing else. Same (ok, ...) shape as `pcall(dofile, path)`, so it is a
 -- drop-in replacement at each call site.
+--
+-- A `for`/`while` loop that doubles a string each turn still defeats both
+-- checks below (each turn is a handful of steps, under any interval that
+-- would not also slow a real file's few hundred steps). Closing that for
+-- good means never executing the file's content as code at all: reading it
+-- with mpc.filesystem.Read (real, already in this repo's own schema
+-- allowlist in tools/test_lua_protocol.py, just unused) and parsing the
+-- literal-only grammar by hand. Deliberately not done: this deploys to the
+-- owner's own MPC Live III, official firmware, no network access, and no
+-- other local account ever runs code here, so there is no process able to
+-- plant a file in EFFECTS_FOLDER in the first place (see
+-- effects_folder_ready in helper/effects.c) -- every bypass below this
+-- point, this one included, needs that precondition first.
 -- Generous for a plain data file (the biggest, a 64-entry folder listing,
 -- takes a few hundred instructions); aborts a planted infinite loop instead
 -- of hanging the MPC engine's own thread, since the chunk runs synchronously
