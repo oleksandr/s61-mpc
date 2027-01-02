@@ -1268,21 +1268,37 @@ end
 -- Generous for a plain data file (the biggest, a 64-entry folder listing,
 -- takes a few hundred instructions); aborts a planted infinite loop instead
 -- of hanging the MPC engine's own thread, since the chunk runs synchronously
--- from HandleTimer.
+-- from HandleTimer. Runs on its own coroutine with the hook installed only
+-- there, never on the main thread, so nothing can leave it armed past this
+-- call even if some step between install and clear were skipped.
 local SANDBOXED_DOFILE_INSTRUCTION_LIMIT = 200000
 
 local function sandboxed_dofile_hook()
     error("sandboxed_dofile: instruction limit exceeded", 0)
 end
 
+-- A string method call such as ("x"):rep(2^31) is one bytecode step no
+-- matter how much C-level work rep() then does, so the instruction count
+-- above cannot bound it. Clearing the shared string metatable's __index for
+-- the call turns every such method into "attempt to call a nil value"
+-- instead: no legitimate file here calls one, every format is a plain
+-- literal table or value.
 local function sandboxed_dofile(path)
     local chunk, err = loadfile(path, "t", {})
     if not chunk then
         return false, err
     end
-    debug.sethook(sandboxed_dofile_hook, "", SANDBOXED_DOFILE_INSTRUCTION_LIMIT)
-    local results = table.pack(pcall(chunk))
-    debug.sethook()
+    local string_mt = debug.getmetatable("")
+    local old_index = string_mt and string_mt.__index
+    if string_mt then
+        string_mt.__index = nil
+    end
+    local co = coroutine.create(chunk)
+    debug.sethook(co, sandboxed_dofile_hook, "", SANDBOXED_DOFILE_INSTRUCTION_LIMIT)
+    local results = table.pack(coroutine.resume(co))
+    if string_mt then
+        string_mt.__index = old_index
+    end
     return table.unpack(results, 1, results.n)
 end
 
